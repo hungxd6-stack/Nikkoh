@@ -1,4 +1,5 @@
 import {
+  ContractAppendixItem,
   ContractPaymentScenario,
   PartnerKnowledgeProfile,
   PartnerKnowledgeTemplate,
@@ -24,6 +25,11 @@ import {
 } from './clientPayments';
 import { findStrictMatchingClientTemplate } from './inlineFormHighlights';
 import { normalizeVietnameseNFC } from './vietnameseNfc';
+import {
+  COMPANY_ADDRESS,
+  COMPANY_LEGAL_NAME,
+  COMPANY_TAX_ID,
+} from './companyInfo';
 
 // ============================================================================
 // 1. PHÂN QUYỀN NGHIÊM NGẶT (RBAC) CHO HỢP ĐỒNG CĐT, CẢNH BÁO & GIAO VIỆC
@@ -720,17 +726,197 @@ function mergeUniqueTemplates(list: ProjectDocumentTemplate[]): ProjectDocumentT
 const PARTNER_KNOWLEDGE_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';
 
 export const DEFAULT_NIKKOH_LEGAL_INFO: PartnerLegalInfo = {
-  companyName: 'Công ty Cổ phần Xây dựng và Thương mại Nikkoh',
+  companyName: COMPANY_LEGAL_NAME,
   companyNameEn: 'NIKKOH CONSTRUCTION AND TRADING JSC',
-  taxCode: '',
-  address: '',
-  addressEn: '',
+  taxCode: COMPANY_TAX_ID,
+  address: COMPANY_ADDRESS,
+  addressEn: '1st Floor, Newtech Building, No. 125 Hoang Van Thai, Phuong Liet Ward, Hanoi',
   representative: '',
   title: 'Giám đốc',
   titleEn: 'Director',
   bankAccount: '',
   bankName: '',
 };
+
+/**
+ * Tổng hợp thông tin pháp nhân chuẩn của Nhà thầu Nikkoh từ Database:
+ * Kết hợp hằng số công ty (Tên, MST, Địa chỉ) + Hồ sơ đối tác đã lưu + Giám đốc công ty.
+ */
+export function resolveStandardNikkohLegalInfo(
+  partnerProfile?: PartnerKnowledgeProfile | null,
+  users?: UserAccount[]
+): PartnerLegalInfo {
+  const allKb = loadPartnerKnowledgeBase();
+  const learnedNikkoh = allKb.reduce<PartnerLegalInfo>((acc, p) => {
+    const nl = p.nikkohLegal;
+    if (!nl) return acc;
+    return {
+      companyName: acc.companyName || nl.companyName,
+      companyNameEn: acc.companyNameEn || nl.companyNameEn,
+      taxCode: acc.taxCode || nl.taxCode,
+      address: acc.address || nl.address,
+      addressEn: acc.addressEn || nl.addressEn,
+      representative: acc.representative || nl.representative,
+      title: acc.title || nl.title,
+      titleEn: acc.titleEn || nl.titleEn,
+      bankAccount: acc.bankAccount || nl.bankAccount,
+      bankName: acc.bankName || nl.bankName,
+      phone: acc.phone || nl.phone,
+      email: acc.email || nl.email,
+    };
+  }, {});
+
+  const superAdmin = (users ?? []).find((u) => u.role === 'SUPER_ADMIN');
+  const currentNl = partnerProfile?.nikkohLegal;
+
+  return {
+    companyName:
+      currentNl?.companyName?.trim() ||
+      DEFAULT_NIKKOH_LEGAL_INFO.companyName ||
+      learnedNikkoh.companyName,
+    companyNameEn:
+      currentNl?.companyNameEn?.trim() ||
+      learnedNikkoh.companyNameEn ||
+      DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn,
+    taxCode:
+      currentNl?.taxCode?.trim() ||
+      DEFAULT_NIKKOH_LEGAL_INFO.taxCode ||
+      learnedNikkoh.taxCode,
+    address:
+      currentNl?.address?.trim() ||
+      DEFAULT_NIKKOH_LEGAL_INFO.address ||
+      learnedNikkoh.address,
+    addressEn:
+      currentNl?.addressEn?.trim() ||
+      learnedNikkoh.addressEn ||
+      DEFAULT_NIKKOH_LEGAL_INFO.addressEn,
+    representative:
+      currentNl?.representative?.trim() ||
+      learnedNikkoh.representative ||
+      superAdmin?.name ||
+      '',
+    title:
+      currentNl?.title?.trim() ||
+      learnedNikkoh.title ||
+      DEFAULT_NIKKOH_LEGAL_INFO.title,
+    titleEn:
+      currentNl?.titleEn?.trim() ||
+      learnedNikkoh.titleEn ||
+      DEFAULT_NIKKOH_LEGAL_INFO.titleEn,
+    bankAccount: currentNl?.bankAccount?.trim() || learnedNikkoh.bankAccount || '',
+    bankName: currentNl?.bankName?.trim() || learnedNikkoh.bankName || '',
+    phone: currentNl?.phone?.trim() || learnedNikkoh.phone || '',
+    email: currentNl?.email?.trim() || learnedNikkoh.email || '',
+  };
+}
+
+/**
+ * Tạo nội dung chuẩn Bảng BOQ trúng thầu để đính kèm thành Phụ lục Hợp đồng.
+ */
+export function buildBoqAppendixContent(project: Project): string {
+  const cm = project.contractManagement;
+  const q = cm?.winningQuotation;
+  const items = q?.boqItems ?? [];
+  if (items.length === 0) return '';
+
+  const subtotal =
+    items.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0) || q?.subtotal || 0;
+  const vatRate = q?.vatRate ?? project.clientVatRatePercent ?? 8;
+  const vatAmount = q?.vatAmount ?? Math.round((subtotal * vatRate) / 100);
+  const afterVat = q?.totalAfterVat ?? q?.winningBidValue ?? project.contractValue ?? subtotal + vatAmount;
+
+  const fmtNum = (n: number) => Math.round(n || 0).toLocaleString('vi-VN');
+  const header = '| STT | Hạng mục công việc / Diễn giải | Quy cách / Nhãn hiệu | ĐVT | Khối lượng | Đơn giá (VNĐ) | Thành tiền (VNĐ) |';
+  const sep = '| --- | --- | --- | --- | --- | --- | --- |';
+  const rows = items.map(
+    (it, idx) =>
+      `| ${it.stt || idx + 1} | ${it.description} | ${it.specAndBrand || '-'} | ${it.unit} | ${it.quantity} | ${fmtNum(
+        it.unitPrice
+      )} | ${fmtNum(it.totalPrice)} |`
+  );
+
+  return [
+    `Dự án / Công trình: ${project.name} (${project.code})`,
+    `Chủ đầu tư: ${project.client}`,
+    `Địa điểm thi công: ${project.location || 'Theo Hợp đồng'}`,
+    '',
+    header,
+    sep,
+    ...rows,
+    '',
+    `Giá trị trước thuế GTGT: ${fmtNum(subtotal)} VNĐ`,
+    `Thuế GTGT (${vatRate}%): ${fmtNum(vatAmount)} VNĐ`,
+    `TỔNG GIÁ TRỊ SAU THUẾ GTGT: ${fmtNum(afterVat)} VNĐ`,
+    `Bằng chữ: ${numberToVietnameseCurrencyWords(afterVat)}`,
+  ].join('\n');
+}
+
+/**
+ * Tạo nội dung chuẩn Bảng Tiến độ thi công từ dữ liệu dự án để đính kèm thành Phụ lục Hợp đồng.
+ */
+export function buildScheduleAppendixContent(project: Project): string {
+  const pre = project.preliminarySchedule;
+  const tasks = project.scheduleTasks ?? [];
+  const startStr = pre?.constructionStart || project.startDate;
+  const endStr = pre?.constructionEnd || project.endDate;
+  const daysFromQ = project.contractManagement?.winningQuotation?.constructionDays;
+
+  let durationLabel = daysFromQ ? `${daysFromQ} ngày` : '';
+  if (!durationLabel && startStr && endStr) {
+    const diffMs = new Date(endStr).getTime() - new Date(startStr).getTime();
+    if (Number.isFinite(diffMs) && diffMs > 0) {
+      durationLabel = `${Math.max(1, Math.round(diffMs / 86400000) + 1)} ngày`;
+    }
+  }
+
+  const lines: string[] = [
+    `Dự án / Công trình: ${project.name} (${project.code})`,
+    `Chủ đầu tư: ${project.client}`,
+    `Thời gian khởi công dự kiến: ${startStr ? formatDateVN(startStr) : 'Theo thông báo khởi công'}`,
+    `Thời gian hoàn thành bàn giao dự kiến: ${endStr ? formatDateVN(endStr) : 'Theo tiến độ phê duyệt'}`,
+    ...(durationLabel ? [`Tổng thời gian thi công: ${durationLabel}`] : []),
+    '',
+  ];
+
+  const milestoneRows: string[] = [];
+  if (pre?.milestones && pre.milestones.length > 0) {
+    pre.milestones.forEach((m, idx) => {
+      milestoneRows.push(
+        `| ${idx + 1} | ${m.title} | ${m.startDate ? formatDateVN(m.startDate) : '-'} | ${
+          m.endDate ? formatDateVN(m.endDate) : '-'
+        } | ${m.note || (m.category === 'PREP' ? 'Chuẩn bị' : 'Thi công')} |`
+      );
+    });
+  } else if (tasks.length > 0) {
+    tasks.slice(0, 80).forEach((t, idx) => {
+      milestoneRows.push(
+        `| ${idx + 1} | ${t.name} | ${t.plannedStart ? formatDateVN(t.plannedStart) : '-'} | ${
+          t.plannedEnd ? formatDateVN(t.plannedEnd) : '-'
+        } | ${t.wbs || '-'} |`
+      );
+    });
+  } else {
+    const prepRows: Array<[string, string | undefined, string | undefined, string]> = [
+      ['Chuẩn bị & ký Hợp đồng', pre?.prepContractStart, pre?.prepContractEnd, 'Chuẩn bị'],
+      ['Triển khai & duyệt Shop-drawing', pre?.shopDrawingStart, pre?.shopDrawingEnd, 'Thiết kế'],
+      ['Đăng ký thi công & BQL tòa nhà', pre?.registrationStart, pre?.registrationEnd, 'Thủ tục'],
+      ['Thi công lắp đặt & hoàn thiện công trình', startStr, endStr, 'Thi công chính'],
+    ];
+    prepRows.forEach(([title, s, e, note], idx) => {
+      milestoneRows.push(
+        `| ${idx + 1} | ${title} | ${s ? formatDateVN(s) : '-'} | ${
+          e ? formatDateVN(e) : '-'
+        } | ${note} |`
+      );
+    });
+  }
+
+  lines.push('| STT | Hạng mục / Mốc công việc | Ngày bắt đầu | Ngày kết thúc | Ghi chú |');
+  lines.push('| --- | --- | --- | --- | --- |');
+  lines.push(...milestoneRows);
+
+  return lines.join('\n');
+}
 
 export const PARTNER_KB_UPDATED_EVENT = 'nikkoh:partner-kb-updated';
 
@@ -1314,6 +1500,7 @@ export function exportStandardDocumentToPdfPrint(params: {
   content: string;
   project: Project;
   verifiedAt: string;
+  appendices?: ContractAppendixItem[];
 }): void {
   if (typeof document === 'undefined') return;
   const esc = (s: string) =>
@@ -1431,6 +1618,39 @@ export function exportStandardDocumentToPdfPrint(params: {
     };
   };
 
+  const sortedAppendices = [...(params.appendices ?? [])].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0)
+  );
+  const appendicesHtml = sortedAppendices
+    .map((app, idx) => {
+      const code = `PHỤ LỤC ${String(idx + 1).padStart(2, '0')}`;
+      const bodyRes = app.content?.trim()
+        ? formatStructuredBodyHtml(app.content)
+        : { html: '', hasEmbeddedSignature: false };
+      const imgBlock = app.imageDataUrl
+        ? `<div class="appendix-img-wrap"><img src="${app.imageDataUrl}" alt="${esc(app.title)}" /></div>`
+        : '';
+      const fileHint =
+        app.fileName && app.sourceType === 'UPLOADED_FILE'
+          ? `<p class="appendix-file-note">Tài liệu đính kèm: ${esc(app.fileName)}</p>`
+          : '';
+      const appendixSig = bodyRes.hasEmbeddedSignature
+        ? ''
+        : `<p class="para keep-with-next" style="font-style:italic;margin-top:12px;">Phụ lục này là bộ phận không tách rời của Hợp đồng và có hiệu lực pháp lý như Hợp đồng.</p>
+           <div class="sig sig-keep">
+             <div>ĐẠI DIỆN BÊN A<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:64px"></div></div>
+             <div>ĐẠI DIỆN BÊN B<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:64px"></div></div>
+           </div>`;
+      return `<section class="appendix-page">
+        <h3 class="doc-title keep-with-next">${esc(code)}: ${esc((app.title || 'Đính kèm').toUpperCase())}</h3>
+        ${fileHint}
+        ${imgBlock}
+        <div class="content">${bodyRes.html}</div>
+        ${appendixSig}
+      </section>`;
+    })
+    .join('');
+
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
@@ -1448,13 +1668,13 @@ export function exportStandardDocumentToPdfPrint(params: {
     doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(params.title)}</title>
       <style>
         @page { size: A4 portrait; margin: 16mm 15mm; }
-        body { font-family: 'Times New Roman', serif; font-size: 12.5pt; line-height: 1.5; color: #111; margin: 0; padding: 0; }
+        body { font-family: 'Times New Roman', serif; font-size: 12pt; line-height: 1.48; color: #111; margin: 0; padding: 0; }
         p, li { orphans: 3; widows: 3; }
         h1, h2, h3, .section-heading, .keep-with-next { break-after: avoid; page-break-after: avoid; }
         .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px; margin-bottom: 14px; }
         .badge { display: inline-block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 9pt; }
         .motto { text-align: center; font-weight: bold; margin: 2px 0; }
-        .doc-title { text-align: center; font-weight: bold; font-size: 14pt; margin: 10px 0 8px; text-transform: uppercase; }
+        .doc-title { text-align: center; font-weight: bold; font-size: 13.5pt; margin: 10px 0 8px; text-transform: uppercase; }
         .section-heading { font-weight: bold; margin: 10px 0 4px; }
         .para { margin: 2px 0; text-align: justify; }
         .spacer { height: 6px; }
@@ -1464,10 +1684,14 @@ export function exportStandardDocumentToPdfPrint(params: {
         .std-table th, .std-table td { border: 1px solid #334155; padding: 5px 7px; vertical-align: top; }
         .std-table th { background: #f1f5f9; font-weight: bold; text-align: center; }
         .sig-keep { break-inside: avoid !important; page-break-inside: avoid !important; margin-top: 10px; }
-        .sig { margin-top: 28px; display: flex; justify-content: space-between; font-weight: bold; break-inside: avoid !important; page-break-inside: avoid !important; }
+        .sig { margin-top: 24px; display: flex; justify-content: space-between; font-weight: bold; break-inside: avoid !important; page-break-inside: avoid !important; }
         .sig div { width: 46%; text-align: center; }
+        .appendix-page { break-before: page; page-break-before: always; padding-top: 4px; font-family: 'Times New Roman', serif; font-size: 12pt; }
+        .appendix-file-note { text-align: center; font-style: italic; font-size: 10.5pt; color: #475569; margin: 0 0 8px; }
+        .appendix-img-wrap { text-align: center; margin: 8px 0 12px; }
+        .appendix-img-wrap img { max-width: 100%; max-height: 220mm; border: 1px solid #cbd5e1; }
         /* Tự động co nhẹ mật độ A4 khi tràn 1–8 dòng sang trang cuối */
-        body.compact-a4 { font-size: 11.6pt; line-height: 1.34; }
+        body.compact-a4 { font-size: 11.4pt; line-height: 1.34; }
         body.compact-a4 .meta { margin-bottom: 8px; padding-bottom: 4px; }
         body.compact-a4 .doc-title { margin: 6px 0 5px; font-size: 13pt; }
         body.compact-a4 .section-heading { margin: 6px 0 2px; }
@@ -1490,16 +1714,19 @@ export function exportStandardDocumentToPdfPrint(params: {
         <div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
       </div>`
       }
+      ${appendicesHtml}
     </body></html>`);
     doc.close();
 
-    // Đo chiều cao thực tế trên khổ rộng 210mm: nếu tràn nhẹ 1–8 dòng (10px..235px) sang trang cuối thì kích hoạt compact-a4
-    const A4_PRINT_PAGE_PX = 1002; // 297mm - 32mm margins at 96dpi
-    const bodyHeight = doc.body?.scrollHeight ?? 0;
-    if (bodyHeight > A4_PRINT_PAGE_PX) {
-      const remainder = bodyHeight % A4_PRINT_PAGE_PX;
-      if (remainder >= 10 && remainder <= 235) {
-        doc.body.classList.add('compact-a4');
+    // Đo chiều cao thực tế trên khổ rộng 210mm: nếu chỉ có hợp đồng chính và tràn nhẹ 1–8 dòng sang trang cuối thì kích hoạt compact-a4
+    if (sortedAppendices.length === 0) {
+      const A4_PRINT_PAGE_PX = 1002; // 297mm - 32mm margins at 96dpi
+      const bodyHeight = doc.body?.scrollHeight ?? 0;
+      if (bodyHeight > A4_PRINT_PAGE_PX) {
+        const remainder = bodyHeight % A4_PRINT_PAGE_PX;
+        if (remainder >= 10 && remainder <= 235) {
+          doc.body.classList.add('compact-a4');
+        }
       }
     }
 

@@ -16,9 +16,10 @@ const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache danh sách model sống trong 30 phút
 
 export const GEMINI_FALLBACK_SEED_MODELS = [
-  'gemini-4-carbon',
+  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.5-flash',
+  'gemini-4-carbon',
 ] as const;
 
 export const GEMINI_VISION_MODEL = GEMINI_FALLBACK_SEED_MODELS[0];
@@ -30,18 +31,21 @@ function scoreActiveGeminiModel(modelId: string): number {
   const lower = modelId.toLowerCase();
   let score = 0;
 
-  // Ưu tiên cao nhất: gemini-4-carbon
-  if (lower.includes('gemini-4-carbon')) score += 10_000;
-  else if (lower.includes('carbon')) score += 9_000;
+  // Ưu tiên hàng đầu các model dòng flash-lite và flash để tiết kiệm chi phí & tốc độ tối đa
+  if (lower.includes('flash-lite')) score += 20_000;
+  else if (lower.includes('flash')) score += 15_000;
+  else if (lower.includes('hydrogen')) score += 12_000;
+  // Chỉ fallback sang dòng carbon hoặc pro khi toàn bộ các model flash không khả dụng
+  else if (lower.includes('gemini-4-carbon') || lower.includes('carbon')) score += 1_000;
+  else if (lower.includes('pro')) score += 500;
+  else score += 2_000;
 
   const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
   const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
 
-  score += major > 0 ? major * 1000 + minor * 100 : 3400;
-  if (lower.includes('flash')) score += 400;
-  else if (lower.includes('gemini')) score += 200;
-  if (lower.includes('latest') || lower.includes('hydrogen')) score += 120;
+  score += major > 0 ? major * 100 + minor * 10 : 340;
+  if (lower.includes('latest')) score += 25;
   if (lower.includes('preview') || lower.includes('exp')) score -= 15;
   return score;
 }
@@ -153,10 +157,11 @@ export async function getActiveGeminiModels(
           })
           .map((m) => (m.name || '').replace(/^models\//i, '').trim());
 
-        // Ưu tiên thế hệ Gemini 3+ hoặc alias không đánh số (vd: gemini-flash-latest); chỉ dùng bản cũ hơn nếu không còn model nào khác
+        // Ưu tiên giữ mọi model flash đang hoạt động và thế hệ Gemini 3+ (flash-lite & flash luôn đứng đầu)
         const modernItems = validItems.filter((name) => {
-          const vm = name.toLowerCase().match(/^gemini-(\d+)/);
-          return !vm || Number(vm[1]) >= 3;
+          const lowerName = name.toLowerCase();
+          const vm = lowerName.match(/^gemini-(\d+)/);
+          return !vm || Number(vm[1]) >= 3 || (Number(vm[1]) >= 2 && lowerName.includes('flash'));
         });
 
         const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(

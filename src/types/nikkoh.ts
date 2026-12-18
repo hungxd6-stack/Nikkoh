@@ -1172,6 +1172,8 @@ export interface ContractDraftAuditReport {
   passed?: boolean;
   standardSavedAt?: string;
   standardSavedByName?: string;
+  autoFilledCount?: number;
+  autoReplacements?: DocumentTextReplacement[];
   summary: string;
   extractedPartner?: {
     partnerName?: string;
@@ -1377,6 +1379,27 @@ export interface WinningQuotationData {
   source?: 'PROJECT_INIT' | 'CONTRACT_REVISION';
 }
 
+export type ContractAppendixSourceType =
+  | 'BOQ'
+  | 'SCHEDULE'
+  | 'UPLOADED_FILE'
+  | 'CUSTOM_TEXT';
+
+export interface ContractAppendixItem {
+  id: string;
+  order: number;
+  title: string;
+  sourceType: ContractAppendixSourceType;
+  fileName?: string;
+  fileUrl?: string;
+  mimeType?: string;
+  fileFormat?: OfficeTemplateFormat | 'pdf' | 'image' | 'other';
+  content: string;
+  imageDataUrl?: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
 export interface ContractDraftWorkspaceData {
   fileName?: string;
   fileUrl?: string;
@@ -1390,6 +1413,8 @@ export interface ContractDraftWorkspaceData {
   trackChangesHistory?: DocumentTrackChangeEntry[];
   textReplacements?: DocumentTextReplacement[];
   inlineIssues?: StageFormCheckIssue[];
+  /** Danh sách Phụ lục Hợp đồng đính kèm theo thứ tự 01, 02, 03... */
+  appendices?: ContractAppendixItem[];
   lastAuditAt?: string;
   auditSummary?: string;
   savedStandardAt?: string;

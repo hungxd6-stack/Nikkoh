@@ -22,6 +22,7 @@ import {
   PreliminaryScheduleData,
   Project,
   StageFormCheckIssue,
+  UserAccount,
   WinningBidBoqItem,
   WinningQuotationData,
 } from '../types/nikkoh';
@@ -47,6 +48,7 @@ import {
   DEFAULT_NIKKOH_LEGAL_INFO,
   findPartnerKnowledgeProfileByName,
   numberToVietnameseCurrencyWords,
+  resolveStandardNikkohLegalInfo,
 } from '../utils/contractWorkflow';
 import {
   applyReplacementsToDocxBuffer,
@@ -244,6 +246,9 @@ function buildTaskPromptAndSchema(
   if (task === 'CONTRACT_AUDIT') {
     const preparedBy =
       contractBaseline && contractBaseline.preparedBy === 'NIKKOH' ? 'NIKKOH' : 'CLIENT';
+    const autoFillFromDatabase = Boolean(
+      contractBaseline && contractBaseline.autoFillFromDatabase
+    );
     const hasBaseline = Boolean(contractBaseline && Object.keys(contractBaseline).length > 1);
     const baselineBlock = hasBaseline
       ? `\nDữ liệu dự án & Báo giá trúng thầu tham chiếu:\n${JSON.stringify(
@@ -256,12 +261,28 @@ function buildTaskPromptAndSchema(
       preparedBy === 'NIKKOH'
         ? `4. unfavorableClauses: ⚠️ các thiếu sót điều khoản chuẩn bảo vệ quyền lợi Nikkoh (VD: thiếu mốc tạm ứng/thanh toán rõ ràng, thiếu điều kiện nghiệm thu & phạt chậm thanh toán, thiếu giới hạn bảo hành, thiếu điều khoản phát sinh/bất khả kháng hoặc thiếu chỗ ký tá đóng dấu). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".`
         : `4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng) và thiếu sót bảo vệ Nikkoh. Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".`;
+
+    const autoFillBlock = autoFillFromDatabase
+      ? `
+CHẾ ĐỘ ĐỒNG BỘ HỢP ĐỒNG MẪU TỪ DATABASE (BẮT BUỘC):
+Người dùng đang tải lên một Hợp đồng Mẫu / Dự thảo (có thể đang mang tên nhà thầu cũ, chủ đầu tư cũ, dự án cũ, giá trị cũ hoặc chứa các ô trống "...", "___", "{{...}}").
+Hãy QUÉT TOÀN BỘ VĂN BẢN và trả về đầy đủ mảng "autoReplacements" để tự động thay thế thông tin chủ thể/dự án cũ bằng dữ liệu chuẩn trong JSON tham chiếu:
+  a) Thông tin Nhà thầu (Bên B — Nikkoh): đối chiếu Tên công ty nhà thầu cũ/mẫu, MST, Địa chỉ, Số tài khoản, Ngân hàng, Người đại diện pháp luật & Chức vụ -> thay bằng đúng giá trị trong "nikkohLegal".
+  b) Thông tin Chủ đầu tư (Bên A): đối chiếu Tên CĐT cũ/mẫu, MST, Địa chỉ, Người đại diện & Chức vụ, STK, Ngân hàng CĐT -> thay bằng đúng giá trị "clientName", "clientTaxCode", "clientAddress", "clientRepresentative", "clientRepTitle", "clientBankAccount", "clientBankName".
+  c) Thông tin Công trình / Dự án & Giá trị trúng thầu: đối chiếu Tên công trình/dự án cũ, Địa điểm thi công cũ, Giá trị hợp đồng trước VAT / % VAT / Tiền VAT / Giá trị sau VAT (cả bằng số và bằng chữ), Thời gian thi công -> thay bằng đúng giá trị "projectName", "location", "winningSubtotalVND", "winningVatRatePercent", "winningVatAmountVND", "winningAfterVatVND", "winningAfterVatWordsVn", "projectConstructionStart", "projectConstructionEnd", "projectConstructionDays".
+  d) Quy tắc "autoReplacements":
+     - Mỗi phần tử gồm: "label" (tên trường ngắn gọn), "oldText" (chuỗi NGUYÊN VĂN 100% xuất hiện trong văn bản gốc, dài 2–220 ký tự), "newText" (giá trị mới chuẩn từ Database, khớp đúng ngôn ngữ Việt/Anh của vị trí đó), "category" ("NIKKOH" | "CLIENT" | "PROJECT" | "VALUE" | "SCHEDULE").
+     - CHỈ đưa vào "autoReplacements" những giá trị thực sự có trong JSON tham chiếu (KHÔNG bịa, KHÔNG tự điền Số HĐ mới nếu JSON đang để trống hoặc Ngày ký chưa có — hãy để lại các ô trống chưa có dữ liệu như Số HĐ / Ngày ký để Kế toán điền và báo vào "spellingErrors").
+     - TUYỆT ĐỐI KHÔNG báo lại các giá trị đã thay trong "autoReplacements" vào "mismatchErrors".
+`
+      : `QUY TẮC BẢO TOÀN NGUYÊN VĂN & CHỐNG BÁO LỖI GIẢ (BẮT BUỘC):
+- TUYỆT ĐỐI KHÔNG tự ý bắt lỗi hoặc ép thay thế tên công ty (VD: "CÔNG TY TNHH SCJ VIỆT NAM"), số hợp đồng riêng trong file (VD: "01/20263011/HĐTC/SCJ-NK"), số điện thoại, hay tiêu đề hợp đồng của file đang kiểm tra bằng tên/mã dự án tham chiếu trong JSON nếu file đang kiểm tra dùng pháp nhân hợp lệ của riêng hợp đồng đó!`;
+
     return {
       prompt: `Bạn là chuyên gia pháp lý & kiểm soát chất lượng tài liệu trước khi in bản cứng của Công ty Cổ phần Nikkoh Việt Nam (Bên B).
 Nguồn dự thảo: ${preparedBy === 'NIKKOH' ? 'DO NIKKOH CHUẨN BỊ (Kiểm tra chất lượng trước khi in & gửi CĐT)' : 'DO CHỦ ĐẦU TƯ / TỔNG THẦU CHUẨN BỊ (Kiểm tra chất lượng & rà soát rủi ro điều khoản bất lợi)'}.${baselineBlock}
-QUY TẮC BẢO TOÀN NGUYÊN VĂN & CHỐNG BÁO LỖI GIẢ (BẮT BUỘC):
-- TUYỆT ĐỐI KHÔNG tự ý bắt lỗi hoặc ép thay thế tên công ty (VD: "CÔNG TY TNHH SCJ VIỆT NAM"), số hợp đồng riêng trong file (VD: "01/20263011/HĐTC/SCJ-NK"), số điện thoại, hay tiêu đề hợp đồng của file đang kiểm tra bằng tên/mã dự án tham chiếu trong JSON nếu file đang kiểm tra dùng pháp nhân hợp lệ của riêng hợp đồng đó!
-- CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sót ô trống ("...", "___", "{{...}}"), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
+${autoFillBlock}
+- CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sót ô trống ("...", "___", "{{...}}", Số HĐ / Ngày ký chưa điền), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
 - Mỗi lỗi trong các mảng PHẢI có đầy đủ 4 trường sau:
   * "excerpt": CỤM TỪ / CÂU NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam" hoặc trọn câu điều khoản bị sai/bất lợi, KHÔNG dùng từ đơn lẻ chung chung như "Đại diện" và KHÔNG rút gọn bằng dấu "...").
   * "exactErrorPhrase": Cụm từ/câu bị lỗi nằm trong excerpt cần thay thế (hoặc bằng chính excerpt nếu cần sửa lại cả câu điều khoản).
@@ -270,7 +291,7 @@ QUY TẮC BẢO TOÀN NGUYÊN VĂN & CHỐNG BÁO LỖI GIẢ (BẮT BUỘC):
 - Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót chỗ trống thực sự ("...", "[...]", "{{...}}").
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống).
 2. formatErrors: đánh số điều khoản nhảy số/trùng lặp, tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
 3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, tổng % các đợt thanh toán khác 100%, mâu thuẫn STK/MST/tên công ty giữa các trang trong chính hợp đồng, hoặc lệch giá trị/đơn giá BOQ.
 ${clauseInstruction}
@@ -288,6 +309,18 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
         type: 'OBJECT',
         properties: {
           extractedText: { type: 'STRING' },
+          autoReplacements: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                label: { type: 'STRING' },
+                oldText: { type: 'STRING' },
+                newText: { type: 'STRING' },
+                category: { type: 'STRING' },
+              },
+            },
+          },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -1263,6 +1296,8 @@ export async function auditContractDraftWithAi(params: {
   fileUrl?: string;
   preparedBy?: 'NIKKOH' | 'CLIENT';
   project?: Project;
+  users?: UserAccount[];
+  autoFillFromDatabase?: boolean;
   onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: ContractDraftAuditReport; error?: string }> {
   let input: AiDocumentInput = {};
@@ -1276,24 +1311,124 @@ export async function auditContractDraftWithAi(params: {
     return { ok: false, error: 'Vui lòng tải file Hợp đồng hoặc dán nội dung dự thảo.' };
   }
 
+  // Tầng 1 (khi bật đồng bộ từ Database / Hợp đồng mẫu): quét biến {{...}} & quy tắc đã học từ AI Training
+  const rawBaseText = input.documentText || '';
+  const tier1Replacements: Array<DocumentTextReplacement & { label?: string }> = [];
+  let workingText = rawBaseText;
+
+  if (params.autoFillFromDatabase && params.project && workingText.trim()) {
+    const project = params.project;
+    const winningAmount =
+      project.contractManagement?.winningQuotation?.totalAfterVat ||
+      project.contractManagement?.winningQuotation?.winningBidValue ||
+      project.contractValue;
+
+    const tokenMatches = Array.from(new Set(workingText.match(/\{\{[A-Za-z0-9_]+\}\}/g) ?? []));
+    if (tokenMatches.length > 0) {
+      const rendered = renderTemplateWithProjectData(workingText, project, {
+        stageLabel: 'Hợp đồng thi công chính thức',
+        percent: 100,
+        amount: winningAmount,
+      });
+      for (const tok of tokenMatches) {
+        const singleVal = renderTemplateWithProjectData(tok, project, {
+          stageLabel: 'Hợp đồng thi công chính thức',
+          percent: 100,
+          amount: winningAmount,
+        });
+        if (singleVal && singleVal !== tok && !/^\[.+\]$/.test(singleVal)) {
+          tier1Replacements.push({
+            oldText: tok,
+            newText: singleVal,
+            source: 'user',
+            label: `Biến mẫu ${tok}`,
+          });
+        }
+      }
+      workingText = rendered;
+    }
+
+    const aiProfiles = findMatchingFinalizedAiTrainingProfiles(
+      project.client,
+      project.packageType || project.name
+    );
+    const activeProfile = aiProfiles[0];
+    if (activeProfile && (activeProfile.fieldRules?.length ?? 0) > 0) {
+      const dataset = buildDatasetFromProject(project);
+      const lowerFileName = fileName.toLowerCase();
+      const syntheticFormat: AiTrainingDocument['fileFormat'] =
+        detectOfficeFormat(fileName, params.file?.type) ??
+        (lowerFileName.endsWith('.pdf')
+          ? 'pdf'
+          : lowerFileName.endsWith('.rtf')
+          ? 'rtf'
+          : 'other');
+      const syntheticDoc: AiTrainingDocument = {
+        id: `live-contract-${Date.now()}`,
+        slot: 'CONTRACT',
+        language: detectDocumentLanguage(fileName, workingText),
+        fileName,
+        fileFormat: syntheticFormat,
+        mimeType: params.file?.type || 'text/plain',
+        fileSize: workingText.length,
+        extractedText: workingText,
+        detectedHighlights: [],
+        uploadedAt: new Date().toISOString(),
+        uploadedByName: 'AI Auto-Fill Contract',
+      };
+      const det = buildDeterministicReplacementsForDocument(
+        syntheticDoc,
+        activeProfile.fieldRules,
+        dataset
+      );
+      for (const r of det.replacements) {
+        if (workingText.includes(r.oldText)) {
+          const matchedRule = activeProfile.fieldRules.find(
+            (fr) => fr.sampleValue.trim() === r.oldText
+          );
+          tier1Replacements.push({
+            oldText: r.oldText,
+            newText: r.newText,
+            source: 'user',
+            label: matchedRule?.fieldLabel || 'Quy tắc AI Training',
+          });
+        }
+      }
+      if (det.filledText) {
+        workingText = det.filledText;
+      }
+    }
+  }
+
+  const aiInputPayload: AiDocumentInput =
+    workingText && input.documentText ? { ...input, documentText: workingText } : input;
+
   const contractBaseline: Record<string, unknown> = params.project
     ? {
-        ...buildContractBaseline(params.project, {
-          title: `Dự thảo Hợp đồng — ${params.project.name}`,
-          stageLabel: '01. Chuẩn bị Hợp đồng',
-          amount:
-            params.project.contractManagement?.winningQuotation?.totalAfterVat ||
-            params.project.contractManagement?.winningQuotation?.winningBidValue ||
-            params.project.contractValue,
-          percent: 100,
-        }),
+        ...buildContractBaseline(
+          params.project,
+          {
+            title: `Dự thảo Hợp đồng — ${params.project.name}`,
+            stageLabel: '01. Chuẩn bị Hợp đồng',
+            amount:
+              params.project.contractManagement?.winningQuotation?.totalAfterVat ||
+              params.project.contractManagement?.winningQuotation?.winningBidValue ||
+              params.project.contractValue,
+            percent: 100,
+          },
+          params.users
+        ),
         preparedBy: params.preparedBy ?? 'CLIENT',
+        autoFillFromDatabase: Boolean(params.autoFillFromDatabase),
       }
-    : { preparedBy: params.preparedBy ?? 'CLIENT' };
+    : {
+        preparedBy: params.preparedBy ?? 'CLIENT',
+        autoFillFromDatabase: Boolean(params.autoFillFromDatabase),
+      };
 
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'CONTRACT_AUDIT',
-    ...input,
+    ...aiInputPayload,
     fileName,
     contractBaseline,
     onProgress: params.onProgress,
@@ -1416,14 +1551,55 @@ export async function auditContractDraftWithAi(params: {
     ? 'EXPLICIT_DOCS'
     : 'UNSPECIFIED_DOCS';
 
+  // Kết hợp Tầng 1 + AI autoReplacements (nếu bật đồng bộ Hợp đồng mẫu)
+  const verbatimOriginalText = rawBaseText || cleanStr(res.data.extractedText) || '';
+  const mergedAutoReplacements: Array<DocumentTextReplacement & { label?: string; category?: string }> = [];
+  const seenAutoOld = new Set<string>();
+  const pushAutoRep = (item: { oldText?: string; newText?: string; label?: string; category?: string }) => {
+    const oldText = cleanVietnameseDiacritics((item.oldText || '').trim());
+    const newText = cleanVietnameseDiacritics((item.newText || '').trim());
+    if (!oldText || !newText || oldText === newText) return;
+    if (oldText.length < 2 || oldText.length > 240 || newText.length > 360) return;
+    if (seenAutoOld.has(oldText)) return;
+    seenAutoOld.add(oldText);
+    mergedAutoReplacements.push({
+      oldText,
+      newText,
+      source: 'user',
+      label: item.label ? cleanVietnameseDiacritics(item.label) : undefined,
+      category: item.category,
+    });
+  };
+
+  for (const r of tier1Replacements) {
+    pushAutoRep(r);
+  }
+  if (params.autoFillFromDatabase && Array.isArray(res.data.autoReplacements)) {
+    for (const rawItem of res.data.autoReplacements) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const obj = rawItem as Record<string, unknown>;
+      const oldText = cleanStr(obj.oldText) || '';
+      const newText = cleanStr(obj.newText) || '';
+      if (verbatimOriginalText && !verbatimOriginalText.includes(oldText) && !workingText.includes(oldText)) {
+        continue;
+      }
+      pushAutoRep({
+        oldText,
+        newText,
+        label: cleanStr(obj.label) || 'Thông tin chủ thể / Dự án (DB)',
+        category: cleanStr(obj.category),
+      });
+    }
+  }
+
   return {
     ok: true,
     data: {
       scannedAt: new Date().toISOString(),
       fileName,
       fileUrl: params.fileUrl,
-      draftTextPreview: extractedText,
-      extractedText,
+      draftTextPreview: verbatimOriginalText,
+      extractedText: verbatimOriginalText,
       originalFileFormat: params.file
         ? detectOfficeFormat(params.file.name, params.file.type) ?? undefined
         : undefined,
@@ -1431,6 +1607,12 @@ export async function auditContractDraftWithAi(params: {
       formatErrors,
       mismatchErrors,
       unfavorableClauses,
+      autoFilledCount: mergedAutoReplacements.length,
+      autoReplacements: mergedAutoReplacements.map(({ oldText, newText, source }) => ({
+        oldText,
+        newText,
+        source,
+      })),
       totalErrors,
       passed,
       summary:
@@ -1476,6 +1658,49 @@ export async function auditContractDraftWithAi(params: {
             }
           : undefined,
     },
+  };
+}
+
+/**
+ * Áp dụng danh sách thay thế tự động từ Database (Nikkoh + CĐT + Dự án) vào văn bản hợp đồng mẫu
+ * và tạo danh sách thẻ `auto_filled` highlight màu xanh dương nhạt để Kế toán / Giám đốc kiểm tra trực tiếp.
+ */
+export function applyAutoFillToContractDraftText(params: {
+  rawText: string;
+  autoReplacements?: DocumentTextReplacement[];
+}): {
+  filledContent: string;
+  appliedReplacements: DocumentTextReplacement[];
+  autoFilledIssues: StageFormCheckIssue[];
+} {
+  let working = cleanVietnameseDiacritics(params.rawText || '');
+  const appliedReplacements: DocumentTextReplacement[] = [];
+  const labelMap: Record<string, string> = {};
+  const sorted = [...(params.autoReplacements ?? [])].sort(
+    (a, b) => (b.oldText?.length ?? 0) - (a.oldText?.length ?? 0)
+  );
+
+  for (const rep of sorted) {
+    const oldText = cleanVietnameseDiacritics((rep.oldText || '').trim());
+    const newText = cleanVietnameseDiacritics((rep.newText || '').trim());
+    if (!oldText || !newText || oldText === newText) continue;
+    if (working.includes(oldText)) {
+      working = working.split(oldText).join(newText);
+      appliedReplacements.push({ oldText, newText, source: 'user' });
+      labelMap[`${oldText}::${newText}`] = 'Tự động đồng bộ từ Database Nikkoh / CĐT / Dự án';
+    }
+  }
+
+  const autoFilledIssues = buildAutoFilledInlineIssues(
+    appliedReplacements,
+    '✨ Tự động điền từ Database (Kiểm tra & sửa nếu cần)',
+    labelMap
+  );
+
+  return {
+    filledContent: working,
+    appliedReplacements,
+    autoFilledIssues,
   };
 }
 
@@ -1986,7 +2211,8 @@ export interface FormAutoFillAndCheckResult extends FormCrossCheckResult {
 
 function buildContractBaseline(
   project: Project,
-  form: { title: string; stageLabel: string; amount?: number; percent?: number }
+  form: { title: string; stageLabel: string; amount?: number; percent?: number },
+  users?: UserAccount[]
 ): Record<string, unknown> {
   const schedule = calculateClientPaymentSchedule(project);
   const cm = project.contractManagement;
@@ -2018,16 +2244,32 @@ function buildContractBaseline(
       summary: n.summary,
     }));
 
-  const effectiveNikkohLegal: PartnerLegalInfo = {
-    ...DEFAULT_NIKKOH_LEGAL_INFO,
-    ...(partnerProfile?.nikkohLegal ?? {}),
-    companyName:
-      partnerProfile?.nikkohLegal?.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName,
-    companyNameEn:
-      partnerProfile?.nikkohLegal?.companyNameEn || DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn,
-    title: partnerProfile?.nikkohLegal?.title || DEFAULT_NIKKOH_LEGAL_INFO.title,
-    titleEn: partnerProfile?.nikkohLegal?.titleEn || DEFAULT_NIKKOH_LEGAL_INFO.titleEn,
-  };
+  const effectiveNikkohLegal = resolveStandardNikkohLegalInfo(partnerProfile, users);
+
+  const wq = cm?.winningQuotation;
+  const winningSubtotalVND = Math.round(
+    wq?.subtotal ?? wq?.winningBidValue ?? project.contractValue ?? 0
+  );
+  const winningVatRatePercent = wq?.vatRate ?? project.clientVatRatePercent ?? 8;
+  const winningVatAmountVND = Math.round(
+    wq?.vatAmount ?? (winningSubtotalVND * winningVatRatePercent) / 100
+  );
+  const winningAfterVatVND = Math.round(
+    wq?.totalAfterVat ?? winningSubtotalVND + winningVatAmountVND
+  );
+
+  const projectConstructionStart =
+    project.preliminarySchedule?.constructionStart || project.startDate || '';
+  const projectConstructionEnd =
+    project.preliminarySchedule?.constructionEnd || project.endDate || '';
+  let projectConstructionDays: number | null = wq?.constructionDays ?? null;
+  if (!projectConstructionDays && projectConstructionStart && projectConstructionEnd) {
+    const t1 = Date.parse(projectConstructionStart);
+    const t2 = Date.parse(projectConstructionEnd);
+    if (Number.isFinite(t1) && Number.isFinite(t2) && t2 >= t1) {
+      projectConstructionDays = Math.max(1, Math.round((t2 - t1) / 86_400_000) + 1);
+    }
+  }
 
   return {
     projectCode: project.code,
@@ -2045,6 +2287,8 @@ function buildContractBaseline(
     clientRepTitleEn: partnerProfile?.partnerLegal?.titleEn || '',
     clientBankAccount: partnerProfile?.partnerLegal?.bankAccount || cm?.clientBankAccount || '',
     clientBankName: partnerProfile?.partnerLegal?.bankName || cm?.clientBankName || '',
+    clientPhone: partnerProfile?.partnerLegal?.phone || '',
+    clientEmail: partnerProfile?.partnerLegal?.email || '',
     nikkohLegal: effectiveNikkohLegal,
     authorizedSignatories,
     latestClientChangeNotices,
@@ -2052,16 +2296,28 @@ function buildContractBaseline(
       cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '',
     signedDate: cm?.signedDate || project.initiationData?.clientContract?.signedDate || '',
     originalContractValueVND: project.contractValue,
-    winningQuotationValueVND: cm?.winningQuotation?.winningBidValue ?? project.contractValue,
-    winningQuotationScopeOfWork: cm?.winningQuotation?.scopeOfWork || '',
+    winningQuotationValueVND: wq?.winningBidValue ?? project.contractValue,
+    winningSubtotalVND,
+    winningVatRatePercent,
+    winningVatAmountVND,
+    winningAfterVatVND,
+    winningAfterVatWordsVn:
+      winningAfterVatVND > 0 ? numberToVietnameseCurrencyWords(winningAfterVatVND) : '',
+    winningAfterVatWordsEn:
+      winningAfterVatVND > 0 ? numberToEnglishCurrencyWords(winningAfterVatVND) : '',
+    winningPaymentTerms: wq?.paymentTerms || '',
+    winningQuotationScopeOfWork: wq?.scopeOfWork || '',
     winningQuotationBoqCount: boqBaseline.length,
     boqBaseline,
+    projectConstructionStart,
+    projectConstructionEnd,
+    projectConstructionDays,
     actualOriginalContractValueVND:
       project.clientPaymentTerms?.actualOriginalContractValue ?? project.contractValue,
     effectiveSettlementValueVND: schedule.effectiveContractValue,
     settlementAddenda: project.clientPaymentTerms?.settlementAddenda ?? [],
     settlementSheetSummary: cm?.settlementSheetSummary || '',
-    vatRatePercent: project.clientVatRatePercent ?? 8,
+    vatRatePercent: winningVatRatePercent,
     warrantyDurationMonths: project.warrantyDurationMonths ?? 12,
     warrantyRetentionPercent: project.warrantyRetentionPercent ?? 5,
     advance1Percent: schedule.validation.advance1Percent,

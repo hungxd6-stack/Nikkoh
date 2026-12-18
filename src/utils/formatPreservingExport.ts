@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import {
+  ContractAppendixItem,
   DocumentTextReplacement,
   DocumentTrackChangeEntry,
   OfficeTemplateFormat,
@@ -884,14 +885,287 @@ function applyWordPaginationAndSignatureProtection(xml: string): string {
   return xml.replace(bodyMatch[0], `${bodyOpen}${rebuilt.join('')}${bodyClose}`);
 }
 
+function extractPreferredWordFontAndSizeXml(docXml: string): {
+  rFontsXml: string;
+  szXml: string;
+} {
+  const fontMatch = docXml.match(/<w:rFonts\b[^>]*\/>/);
+  const szMatch = docXml.match(/<w:sz\b[^>]*w:val="(\d+)"[^>]*\/>/);
+  const szVal = szMatch ? Number(szMatch[1]) : 24;
+  const clampedSz = Number.isFinite(szVal) && szVal >= 20 && szVal <= 28 ? szVal : 24;
+  return {
+    rFontsXml:
+      fontMatch?.[0] ||
+      '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>',
+    szXml: `<w:sz w:val="${clampedSz}"/><w:szCs w:val="${clampedSz}"/>`,
+  };
+}
+
+function buildAppendixWordParagraph(params: {
+  text: string;
+  rFontsXml: string;
+  szXml: string;
+  bold?: boolean;
+  italic?: boolean;
+  align?: 'left' | 'center' | 'right' | 'both';
+  keepNext?: boolean;
+  keepLines?: boolean;
+  pageBreakBefore?: boolean;
+  spaceBefore?: number;
+  spaceAfter?: number;
+}): string {
+  const pPrParts: string[] = [];
+  if (params.pageBreakBefore) pPrParts.push('<w:pageBreakBefore/>');
+  if (params.keepNext) pPrParts.push('<w:keepNext/>');
+  if (params.keepLines) pPrParts.push('<w:keepLines/>');
+  pPrParts.push('<w:widowControl/>');
+  pPrParts.push(
+    `<w:spacing w:before="${params.spaceBefore ?? 40}" w:after="${params.spaceAfter ?? 60}" w:line="276" w:lineRule="auto"/>`
+  );
+  if (params.align) pPrParts.push(`<w:jc w:val="${params.align}"/>`);
+  const rPrParts = [
+    params.rFontsXml,
+    params.bold ? '<w:b/><w:bCs/>' : '',
+    params.italic ? '<w:i/><w:iCs/>' : '',
+    params.szXml,
+  ]
+    .filter(Boolean)
+    .join('');
+  const cleanText = cleanVietnameseDiacritics(params.text || '');
+  return `<w:p><w:pPr>${pPrParts.join('')}</w:pPr><w:r><w:rPr>${rPrParts}</w:rPr><w:t xml:space="preserve">${encodeXmlText(
+    cleanText
+  )}</w:t></w:r></w:p>`;
+}
+
+function buildAppendixWordDataTable(
+  rows: string[][],
+  rFontsXml: string,
+  szXml: string
+): string {
+  if (rows.length === 0) return '';
+  const colCount = Math.max(1, ...rows.map((r) => r.length));
+  const totalWidth = 9600;
+  const colWidth = Math.floor(totalWidth / colCount);
+  const tblGrid = Array.from({ length: colCount })
+    .map(() => `<w:gridCol w:w="${colWidth}"/>`)
+    .join('');
+
+  const trXml = rows
+    .map((cells, rIdx) => {
+      const isHeader = rIdx === 0;
+      const trPr = `<w:trPr><w:cantSplit/>${isHeader ? '<w:tblHeader/>' : ''}</w:trPr>`;
+      const tcXml = Array.from({ length: colCount })
+        .map((_, cIdx) => {
+          const val = cleanVietnameseDiacritics(cells[cIdx] ?? '');
+          const isNumeric = /^[\d.,]+(\s*(VNĐ|VND|%|đ|tháng|ngày))?$/i.test(val.trim());
+          const align = isHeader ? 'center' : isNumeric ? 'right' : 'left';
+          const shd = isHeader ? '<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>' : '';
+          const tcPr = `<w:tcPr><w:tcW w:w="${colWidth}" w:type="dxa"/>${shd}<w:tcMar><w:top w:w="70" w:type="dxa"/><w:bottom w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar></w:tcPr>`;
+          const pXml = buildAppendixWordParagraph({
+            text: val,
+            rFontsXml,
+            szXml: '<w:sz w:val="21"/><w:szCs w:val="21"/>',
+            bold: isHeader,
+            align,
+            keepLines: true,
+            spaceBefore: 20,
+            spaceAfter: 20,
+          });
+          return `<w:tc>${tcPr}${pXml}</w:tc>`;
+        })
+        .join('');
+      return `<w:tr>${trPr}${tcXml}</w:tr>`;
+    })
+    .join('');
+
+  return `<w:tbl><w:tblPr><w:tblW w:w="${totalWidth}" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="475569"/><w:left w:val="single" w:sz="4" w:space="0" w:color="475569"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="475569"/><w:right w:val="single" w:sz="4" w:space="0" w:color="475569"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/></w:tblBorders></w:tblPr><w:tblGrid>${tblGrid}</w:tblGrid>${trXml}</w:tbl>`;
+}
+
+function buildAppendixSignatureBlockXml(rFontsXml: string, szXml: string): string {
+  const colW = 4800;
+  const makeCell = (sideTitle: string) => {
+    const p1 = buildAppendixWordParagraph({
+      text: sideTitle,
+      rFontsXml,
+      szXml,
+      bold: true,
+      align: 'center',
+      keepNext: true,
+      keepLines: true,
+      spaceBefore: 40,
+      spaceAfter: 20,
+    });
+    const p2 = buildAppendixWordParagraph({
+      text: '(Ký, ghi rõ họ tên và đóng dấu)',
+      rFontsXml,
+      szXml: '<w:sz w:val="20"/><w:szCs w:val="20"/>',
+      italic: true,
+      align: 'center',
+      keepLines: true,
+      spaceBefore: 0,
+      spaceAfter: 820,
+    });
+    return `<w:tc><w:tcPr><w:tcW w:w="${colW}" w:type="dxa"/></w:tcPr>${p1}${p2}</w:tc>`;
+  };
+  const anchorLine = buildAppendixWordParagraph({
+    text: 'Phụ lục này là bộ phận không tách rời của Hợp đồng và có hiệu lực pháp lý như Hợp đồng.',
+    rFontsXml,
+    szXml,
+    italic: true,
+    align: 'left',
+    keepNext: true,
+    keepLines: true,
+    spaceBefore: 140,
+    spaceAfter: 100,
+  });
+  const sigTable = `<w:tbl><w:tblPr><w:tblW w:w="9600" w:type="dxa"/><w:tblBorders><w:top w:val="none"/><w:left w:val="none"/><w:bottom w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="${colW}"/><w:gridCol w:w="${colW}"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr>${makeCell(
+    'ĐẠI DIỆN BÊN A'
+  )}${makeCell('ĐẠI DIỆN BÊN B')}</w:tr></w:tbl>`;
+  return `${anchorLine}${sigTable}`;
+}
+
+function buildAppendicesWordXml(
+  appendices: ContractAppendixItem[],
+  docXml: string
+): string {
+  if (!appendices || appendices.length === 0) return '';
+  const sorted = [...appendices].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const { rFontsXml, szXml } = extractPreferredWordFontAndSizeXml(docXml);
+  const parts: string[] = [];
+
+  sorted.forEach((app, idx) => {
+    const code = `PHỤ LỤC ${String(idx + 1).padStart(2, '0')}`;
+    const titleUpper = cleanVietnameseDiacritics(app.title || 'Đính kèm').toUpperCase();
+    parts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+    parts.push(
+      buildAppendixWordParagraph({
+        text: `${code}: ${titleUpper}`,
+        rFontsXml,
+        szXml: '<w:sz w:val="26"/><w:szCs w:val="26"/>',
+        bold: true,
+        align: 'center',
+        keepNext: true,
+        keepLines: true,
+        spaceBefore: 60,
+        spaceAfter: 120,
+      })
+    );
+    if (app.fileName && app.sourceType === 'UPLOADED_FILE') {
+      parts.push(
+        buildAppendixWordParagraph({
+          text: `(Tài liệu đính kèm gốc: ${app.fileName})`,
+          rFontsXml,
+          szXml: '<w:sz w:val="20"/><w:szCs w:val="20"/>',
+          italic: true,
+          align: 'center',
+          keepNext: true,
+          spaceBefore: 0,
+          spaceAfter: 100,
+        })
+      );
+    }
+
+    const bodyText = cleanVietnameseDiacritics(app.content || '').replace(/\r\n/g, '\n');
+    const lines = bodyText.split('\n');
+    let pendingTable: string[][] = [];
+    const flushTbl = () => {
+      if (pendingTable.length === 0) return;
+      const valid = pendingTable.filter((r) => !r.every((c) => /^[-:\s]+$/.test(c)));
+      if (valid.length > 0) {
+        parts.push(buildAppendixWordDataTable(valid, rFontsXml, szXml));
+      }
+      pendingTable = [];
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (trimmed.includes('|') && trimmed.split('|').length >= 3) {
+        const cells = trimmed
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+        pendingTable.push(cells);
+        continue;
+      }
+      flushTbl();
+      if (!trimmed) {
+        parts.push(
+          buildAppendixWordParagraph({
+            text: '',
+            rFontsXml,
+            szXml,
+            spaceBefore: 20,
+            spaceAfter: 20,
+          })
+        );
+        continue;
+      }
+      const isHeading =
+        /^(PHỤ LỤC|ĐIỀU\s+\d+|Điều\s+\d+|[IVX]+\.\s+|TỔNG\s+CỘNG)/i.test(trimmed);
+      parts.push(
+        buildAppendixWordParagraph({
+          text: trimmed,
+          rFontsXml,
+          szXml,
+          bold: isHeading,
+          align: isHeading ? 'left' : 'both',
+          keepNext: isHeading && !/^TỔNG\s+CỘNG/i.test(trimmed),
+        })
+      );
+    }
+    flushTbl();
+
+    if (app.imageDataUrl && !bodyText.trim()) {
+      parts.push(
+        buildAppendixWordParagraph({
+          text: `[Hình ảnh / bản scan Phụ lục đính kèm: ${app.fileName || app.title} — vui lòng xuất PDF để xem trực tiếp ảnh trong trang này]`,
+          rFontsXml,
+          szXml,
+          italic: true,
+          align: 'center',
+        })
+      );
+    }
+
+    const hasOwnSig = /ĐẠI DIỆN BÊN\s*A|ĐẠI DIỆN BÊN\s*B|ĐẠI DIỆN CHỦ ĐẦU TƯ|ĐẠI DIỆN NHÀ THẦU/i.test(
+      bodyText
+    );
+    if (!hasOwnSig) {
+      parts.push(buildAppendixSignatureBlockXml(rFontsXml, szXml));
+    }
+  });
+
+  return parts.join('');
+}
+
+function injectAppendicesIntoWordDocumentXml(
+  docXml: string,
+  appendices?: ContractAppendixItem[]
+): string {
+  if (!appendices || appendices.length === 0 || !docXml.includes('</w:body>')) {
+    return docXml;
+  }
+  const appendixXml = buildAppendicesWordXml(appendices, docXml);
+  if (!appendixXml) return docXml;
+
+  const sectPrIdx = docXml.lastIndexOf('<w:sectPr');
+  const bodyEndIdx = docXml.lastIndexOf('</w:body>');
+  if (sectPrIdx !== -1 && sectPrIdx < bodyEndIdx) {
+    return `${docXml.slice(0, sectPrIdx)}${appendixXml}${docXml.slice(sectPrIdx)}`;
+  }
+  return `${docXml.slice(0, bodyEndIdx)}${appendixXml}${docXml.slice(bodyEndIdx)}`;
+}
+
 /**
  * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` vào bên trong
  * `word/document.xml`, `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc,
- * đồng thời chèn khóa chống ngắt trang khối chữ ký OOXML (giữ nguyên 100% font, cỡ chữ, màu sắc & bảng biểu gốc!).
+ * chèn khóa chống ngắt trang khối chữ ký OOXML & tự động nối các Phụ lục đính kèm vào trang riêng phía sau!
  */
 export async function applyReplacementsToDocxBuffer(
   originalBuffer: ArrayBuffer,
-  replacements: DocumentTextReplacement[]
+  replacements: DocumentTextReplacement[],
+  appendices?: ContractAppendixItem[]
 ): Promise<Uint8Array> {
   const cleanReplacements = normalizeReplacementList(replacements);
   const entries = readPureZipEntries(originalBuffer);
@@ -912,6 +1186,7 @@ export async function applyReplacementsToDocxBuffer(
         ? applyReplacementsToWordXml(xml, cleanReplacements)
         : xml;
     if (entry.name === 'word/document.xml') {
+      updatedXml = injectAppendicesIntoWordDocumentXml(updatedXml, appendices);
       updatedXml = applyWordPaginationAndSignatureProtection(updatedXml);
     }
     if (updatedXml !== xml) {
@@ -1588,17 +1863,19 @@ export function encodeRtfUnicodeText(input: string): string {
   return out;
 }
 
-/** Xuất tệp Word chuẩn định dạng Rich Text Format (.rtf) chuẩn NFC, có khóa chống xé khối chữ ký & tự cân trang A4 */
+/** Xuất tệp Word chuẩn định dạng Rich Text Format (.rtf) chuẩn NFC, có khóa chống xé khối chữ ký, ghép Phụ lục ngắt trang & tự cân trang A4 */
 export function downloadRealRtfDocumentFile(params: {
   title: string;
   content: string;
   projectCode?: string;
+  appendices?: ContractAppendixItem[];
 }): void {
   if (typeof document === 'undefined') return;
   const cleanContent = cleanVietnameseDiacritics(params.content || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
   const lines = cleanContent.split('\n');
+  const hasAppendices = Boolean(params.appendices && params.appendices.length > 0);
 
   // Ước lượng số dòng hiển thị trên khổ A4 (~42 dòng/trang ở 13pt). Nếu tràn <= 8 dòng sang trang cuối, tự co nhẹ lề & giãn dòng!
   const estimatedVisualLines = lines.reduce(
@@ -1607,7 +1884,9 @@ export function downloadRealRtfDocumentFile(params: {
   );
   const LINES_PER_A4 = 42;
   const overflowLines =
-    estimatedVisualLines > LINES_PER_A4 ? estimatedVisualLines % LINES_PER_A4 : 0;
+    !hasAppendices && estimatedVisualLines > LINES_PER_A4
+      ? estimatedVisualLines % LINES_PER_A4
+      : 0;
   const useCompactA4 = overflowLines >= 1 && overflowLines <= 8;
 
   // Tìm vị trí bắt đầu cụm chữ ký ở nửa cuối văn bản để gắn \keepn\keep khóa chặt 1 khối
@@ -1645,9 +1924,60 @@ export function downloadRealRtfDocumentFile(params: {
     return `\\pard\\widctlpar${keepCtrl}${alignCtrl}${encoded}${endBold}\\par`;
   });
 
+  if (hasAppendices && params.appendices) {
+    const sortedApps = [...params.appendices].sort(
+      (a, b) => (a.order ?? 0) - (b.order ?? 0)
+    );
+    sortedApps.forEach((app, idx) => {
+      const appHeader = `PHỤ LỤC ${String(idx + 1).padStart(2, '0')}: ${cleanVietnameseDiacritics(
+        app.title || 'Đính kèm'
+      ).toUpperCase()}`;
+      rtfParagraphs.push(
+        `\\page\\pard\\widctlpar\\keepn\\keep\\qc\\b ${encodeRtfUnicodeText(appHeader)}\\b0\\par`
+      );
+      if (app.fileName && app.sourceType === 'UPLOADED_FILE') {
+        rtfParagraphs.push(
+          `\\pard\\widctlpar\\keepn\\qc\\i ${encodeRtfUnicodeText(
+            `(Tài liệu đính kèm gốc: ${app.fileName})`
+          )}\\i0\\par`
+        );
+      }
+      const appBody = cleanVietnameseDiacritics(app.content || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n');
+      const appLines = appBody ? appBody.split('\n') : [];
+      appLines.forEach((aln) => {
+        const t = aln.trim();
+        const isHead = /^(PHỤ LỤC|ĐIỀU\s+\d+|Điều\s+\d+|[IVX]+\.\s+|TỔNG\s+CỘNG)/i.test(t);
+        const ctrl = isHead ? '\\keepn\\ql\\b ' : '\\qj ';
+        const endB = isHead ? '\\b0' : '';
+        rtfParagraphs.push(`\\pard\\widctlpar${ctrl}${encodeRtfUnicodeText(aln)}${endB}\\par`);
+      });
+
+      if (!/ĐẠI DIỆN BÊN\s*A|ĐẠI DIỆN BÊN\s*B/i.test(appBody)) {
+        rtfParagraphs.push(
+          `\\pard\\widctlpar\\keepn\\keep\\qj\\i ${encodeRtfUnicodeText(
+            'Phụ lục này là bộ phận không tách rời của Hợp đồng và có hiệu lực pháp lý như Hợp đồng.'
+          )}\\i0\\par`
+        );
+        rtfParagraphs.push(
+          `\\trowd\\trkeep\\cellx4800\\cellx9600\\pard\\intbl\\keepn\\keep\\qc\\b ${encodeRtfUnicodeText(
+            'ĐẠI DIỆN BÊN A'
+          )}\\b0\\line\\i ${encodeRtfUnicodeText(
+            '(Ký, ghi rõ họ tên và đóng dấu)'
+          )}\\i0\\line\\line\\line\\cell\\pard\\intbl\\keepn\\keep\\qc\\b ${encodeRtfUnicodeText(
+            'ĐẠI DIỆN BÊN B'
+          )}\\b0\\line\\i ${encodeRtfUnicodeText(
+            '(Ký, ghi rõ họ tên và đóng dấu)'
+          )}\\i0\\line\\line\\line\\cell\\row`
+        );
+      }
+    });
+  }
+
   const margTopBottom = useCompactA4 ? 850 : 1134; // 1.5cm vs 2.0cm
   const lineSpacing = useCompactA4 ? 260 : 300;
-  const rtf = `{\\rtf1\\ansi\\ansicpg1258\\deff0\\uc1\\widowctrl{\\fonttbl{\\f0\\froman\\fcharset163 Times New Roman;}}\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt${margTopBottom}\\margb${margTopBottom}\\f0\\fs26\\sl${lineSpacing}\\slmult1\n${rtfParagraphs.join('\n')}\n}`;
+  const rtf = `{\\rtf1\\ansi\\ansicpg1258\\deff0\\uc1\\widowctrl{\\fonttbl{\\f0\\froman\\fcharset163 Times New Roman;}}\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt${margTopBottom}\\margb${margTopBottom}\\f0\\fs24\\sl${lineSpacing}\\slmult1\n${rtfParagraphs.join('\n')}\n}`;
   const blob = new Blob([rtf], { type: 'application/rtf;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1665,6 +1995,7 @@ export function downloadWordRtfFallbackFile(params: {
   title: string;
   content: string;
   projectCode?: string;
+  appendices?: ContractAppendixItem[];
 }): void {
   downloadRealRtfDocumentFile(params);
 }
@@ -1760,8 +2091,9 @@ export async function exportFormatPreservingOfficeFile(params: {
     'id' | 'fileName' | 'fileUrl' | 'originalFileBase64' | 'originalFileMimeType' | 'originalFileFormat'
   > | null;
   projectCode?: string;
+  appendices?: ContractAppendixItem[];
 }): Promise<{ ok: boolean; fileName?: string; format?: OfficeTemplateFormat; error?: string }> {
-  const { form, template, projectCode } = params;
+  const { form, template, projectCode, appendices } = params;
   const format =
     form.originalFileFormat ||
     template?.originalFileFormat ||
@@ -1789,7 +2121,7 @@ export async function exportFormatPreservingOfficeFile(params: {
   let outBytes: Uint8Array;
   let mimeType: string;
   if (format === 'docx') {
-    outBytes = await applyReplacementsToDocxBuffer(originalBuffer, replacements);
+    outBytes = await applyReplacementsToDocxBuffer(originalBuffer, replacements, appendices);
     mimeType = DOCX_MIME;
   } else {
     outBytes = await applyReplacementsToXlsxBuffer(originalBuffer, replacements);
