@@ -106,6 +106,7 @@ import {
 
 interface ContractStage1PrepPanelProps {
   project: Project;
+  allProjects?: Project[];
   currentUser: UserAccount;
   users: UserAccount[];
   onSaveContractManagement: (
@@ -130,6 +131,7 @@ interface ContractStage1PrepPanelProps {
 
 export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = ({
   project,
+  allProjects = [],
   currentUser,
   users,
   onSaveContractManagement,
@@ -591,6 +593,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         preparedBy: prepSteps.draftPreparedBy ?? 'NIKKOH',
         project,
         users,
+        allProjects,
         autoFillFromDatabase: true,
         onProgress: (p) => setAiProgressText(p.message),
       });
@@ -768,7 +771,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         if (proposed.proposedCount > 0) {
           const matchLabel =
             aiEnriched.matchedAiTrainingCount > 0
-              ? `⚡ ${aiEnriched.matchedAiTrainingCount} mẫu chuẩn AI Training`
+              ? `⚡ ${aiEnriched.matchedAiTrainingCount} mẫu chuẩn từ kho CĐT`
               : `${proposed.matchedWarehouseCount} khớp sẵn kho CĐT`;
           checklistMsg = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${matchLabel})`;
         }
@@ -1129,6 +1132,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       const result = await handleSignedContractUpload({
         file,
         project,
+        allProjects,
         currentCm: latestCmRef.current,
         actorName: currentUser.name,
         scopeOfWork,
@@ -2657,6 +2661,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             stageKeyFilter="ADVANCE_1"
             hidePhaseBanner
             project={project}
+            allProjects={allProjects}
             currentUser={currentUser}
             users={users}
             onSaveContractManagement={onSaveContractManagement}

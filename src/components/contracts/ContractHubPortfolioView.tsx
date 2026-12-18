@@ -199,6 +199,7 @@ export const ContractHubPortfolioView: React.FC<ContractHubPortfolioViewProps> =
 
         <ClientContractHubTab
           project={selectedProject}
+          allProjects={projects}
           currentUser={currentUser}
           users={users}
           onUpdateProjectInfo={onUpdateProjectInfo}
