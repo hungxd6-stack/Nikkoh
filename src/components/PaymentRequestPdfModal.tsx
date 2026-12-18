@@ -602,20 +602,38 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const laborTncnRate = linkedPo ? resolveLaborTncnRateForPo(linkedPo) : 0;
 
   // Đối với ĐNTT Nhân công (LABOR) ở bảng Quyết toán cuối cùng:
-  // settlementBreakdown.thisTimePayment luôn là GIÁ TRỊ GROSS (VD: 6.170.000).
-  // Khấu trừ thuế TNCN 10% ĐÚNG 1 LẦN duy nhất -> số tiền thực trả cho thợ (Net = 5.553.000).
+  // Áp dụng nguyên tắc đồng nhất hệ quy chiếu: Gross trừ Gross, Net trừ Net.
+  const settlementTotalNet =
+    isLaborContract && laborTncnRate > 0
+      ? Math.max(
+          0,
+          settlementBreakdown.totalFinalSettlement -
+            Math.round((settlementBreakdown.totalFinalSettlement * laborTncnRate) / 100)
+        )
+      : settlementBreakdown.totalFinalSettlement;
+  const warrantyNet =
+    isLaborContract && laborTncnRate > 0
+      ? Math.max(
+          0,
+          settlementBreakdown.warrantyRetentionAmount -
+            Math.round((settlementBreakdown.warrantyRetentionAmount * laborTncnRate) / 100)
+        )
+      : settlementBreakdown.warrantyRetentionAmount;
   const finalSettlementLaborGross =
     isLaborContract && showFinalSettlementTable
       ? Math.max(0, Math.round(settlementBreakdown.thisTimePayment))
       : 0;
+  const finalSettlementLaborNet =
+    isLaborContract && showFinalSettlementTable
+      ? Math.max(
+          0,
+          settlementTotalNet - settlementBreakdown.priorPaidNetTotal - warrantyNet
+        )
+      : 0;
   const finalSettlementLaborTncn =
     isLaborContract && showFinalSettlementTable && laborTncnRate > 0
-      ? Math.round((finalSettlementLaborGross * laborTncnRate) / 100)
+      ? Math.max(0, finalSettlementLaborGross - finalSettlementLaborNet)
       : 0;
-  const finalSettlementLaborNet = Math.max(
-    0,
-    finalSettlementLaborGross - finalSettlementLaborTncn
-  );
 
   const displayedActualAmount = useMemo(() => {
     if (editMode) return actualPaymentAmount;
@@ -711,32 +729,35 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     if (showFinalSettlementTable && !editMode) {
       return 0;
     }
-    const currentEquivGross = isLaborContract
-      ? displayedLaborGross
-      : displayedActualAmount;
+    if (isLaborContract && laborTncnRate > 0) {
+      // Đồng nhất hệ quy chiếu: Net còn lại = Tổng Net Quyết toán - Lũy kế Net đã trả các đợt trước - Thực chi Net đợt này - Bảo hành Net
+      return Math.max(
+        0,
+        settlementTotalNet -
+          settlementBreakdown.priorPaidNetTotal -
+          displayedActualAmount -
+          warrantyNet
+      );
+    }
     const remainingGross = Math.max(
       0,
       settlementBreakdown.totalFinalSettlement -
         settlementBreakdown.priorPaidTotal -
-        currentEquivGross -
+        displayedActualAmount -
         settlementBreakdown.warrantyRetentionAmount
     );
-    if (isLaborContract && laborTncnRate > 0) {
-      return Math.max(
-        0,
-        remainingGross - Math.round((remainingGross * laborTncnRate) / 100)
-      );
-    }
     return remainingGross;
   }, [
     showFinalSettlementTable,
     editMode,
     isLaborContract,
     laborTncnRate,
-    displayedLaborGross,
+    settlementTotalNet,
+    warrantyNet,
     displayedActualAmount,
     settlementBreakdown.totalFinalSettlement,
     settlementBreakdown.priorPaidTotal,
+    settlementBreakdown.priorPaidNetTotal,
     settlementBreakdown.warrantyRetentionAmount,
   ]);
 
@@ -2382,7 +2403,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   {/* 5. Lũy kế đã thanh toán các đợt trước */}
                   <tr data-testid="dntt-settlement-row-prior-paid">
                     <td className="border border-slate-800 px-2.5 py-2">
-                      <span>Trừ: Lũy kế đã thanh toán các đợt trước:</span>
+                      <span>
+                        Trừ: Lũy kế đã thanh toán các đợt trước
+                        {isLaborContract && laborTncnRate > 0 ? ' (Gross)' : ''}:
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
                       {settlementBreakdown.priorPaidTotal > 0
@@ -2400,6 +2424,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                                 {formatNumberPlain(item.amount)}
                               </strong>{' '}
                               VND
+                              {isLaborContract &&
+                              typeof item.netAmount === 'number' &&
+                              item.netAmount > 0 &&
+                              item.netAmount !== item.amount
+                                ? ` (Thực chi Net: ${formatNumberPlain(item.netAmount)} VND)`
+                                : ''}
                               {item.paidDate
                                 ? ` (ngày ${formatDateVN(item.paidDate)})`
                                 : ''}
@@ -2521,22 +2551,16 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                   </tr>
 
-                  {/* 8. Giá trị còn lại chưa thanh toán */}
+                  {/* 8. Giá trị còn lại chưa thanh toán sau đợt này */}
                   <tr
                     data-testid="dntt-settlement-row-remaining"
                     className="bg-slate-50 font-semibold"
                   >
                     <td className="border border-slate-800 px-2.5 py-2">
-                      <span>
-                        {isLaborContract && !isPaid && showFinalSettlementTable
-                          ? 'Số dư Net còn lại phải thanh toán:'
-                          : 'Giá trị còn lại chưa thanh toán sau đợt này:'}
-                      </span>
+                      <span>Giá trị còn lại chưa thanh toán sau đợt này:</span>
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-bold">
-                      {isLaborContract && !isPaid && showFinalSettlementTable
-                        ? formatNumberPlain(displayedActualAmount)
-                        : formatNumberPlain(remainingUnpaidAfterThis)}
+                      {formatNumberPlain(remainingUnpaidAfterThis)}
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] font-normal italic">
@@ -2544,8 +2568,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ? settlementBreakdown.warrantyRetentionAmount > 0
                           ? 'Đã thanh toán đủ 100% phần đến hạn (chưa tính tiền giữ BH)'
                           : 'Đã thanh toán đủ 100%'
-                        : isLaborContract && !isPaid && showFinalSettlementTable
-                        ? 'Số dư Net còn lại phải chi trả cho thợ'
                         : remainingUnpaidAfterThis === 0
                         ? settlementBreakdown.warrantyRetentionAmount > 0
                           ? 'Đã thanh toán hết phần đến hạn (chưa tính tiền giữ BH)'

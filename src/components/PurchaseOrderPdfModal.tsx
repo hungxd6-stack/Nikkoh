@@ -111,10 +111,23 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     text: string;
   } | null>(null);
 
+  // Chỉ Kế toán (ACCOUNTANT) và Giám đốc (SUPER_ADMIN) mới có quyền xác nhận/bỏ đánh dấu Đã thanh toán từng đợt
+  const canConfirmInstallmentPayment =
+    currentUser?.role === 'ACCOUNTANT' || currentUser?.role === 'SUPER_ADMIN';
+
   // Inline PO Sheet Editing state (replaces separate adjustment popup)
   const [isEditingInline, setIsEditingInline] = useState(false);
   const [inlineSaving, setInlineSaving] = useState(false);
   const [inlineReason, setInlineReason] = useState('');
+  const [pendingPaymentConfirm, setPendingPaymentConfirm] = useState<{
+    mode: 'QUICK' | 'INLINE_DRAFT';
+    instId: string;
+    instIndex?: number;
+    instLabel: string;
+    amount: number;
+    netAmount?: number;
+    nextIsPaid: boolean;
+  } | null>(null);
   const [inlineDraft, setInlineDraft] = useState<{
     poDate: string;
     poNumber: string;
@@ -314,7 +327,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     targetInstId: string,
     nextIsPaid: boolean
   ) => {
-    if (!onSaveInlineAdjustment || inlineSaving || !canAdjustPo || isUnsavedDraft) return;
+    if (
+      !canConfirmInstallmentPayment ||
+      !onSaveInlineAdjustment ||
+      inlineSaving ||
+      isUnsavedDraft
+    ) {
+      return;
+    }
     const targetInst = liveProgress.installments.find((i) => i.id === targetInstId);
     if (!targetInst) return;
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -388,18 +408,27 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       partnerTaxCode: inlineDraft.partnerTaxCode,
       workScope: inlineDraft.workScope,
       contractNumber: inlineDraft.contractNumber,
-      installments: inlineDraft.installments.map((inst) => ({
-        id: inst.id,
-        label: inst.label,
-        percent: inst.percent,
-        amount: Math.max(0, Math.round(Number(inst.amount) || 0)),
-        dueCondition: inst.dueCondition,
-        isPaid: Boolean(inst.isPaid),
-        paidDate: inst.isPaid
-          ? inst.paidDate || new Date().toISOString().slice(0, 10)
-          : undefined,
-        voucherNumber: inst.voucherNumber,
-      })),
+      installments: inlineDraft.installments.map((inst) => {
+        const origInst = liveProgress.installments.find((li) => li.id === inst.id);
+        const safeIsPaid = canConfirmInstallmentPayment
+          ? Boolean(inst.isPaid)
+          : Boolean(origInst?.isPaid);
+        return {
+          id: inst.id,
+          label: inst.label,
+          percent: inst.percent,
+          amount: Math.max(0, Math.round(Number(inst.amount) || 0)),
+          dueCondition: inst.dueCondition,
+          isPaid: safeIsPaid,
+          paidDate: safeIsPaid
+            ? (canConfirmInstallmentPayment ? inst.paidDate : origInst?.paidDate) ||
+              new Date().toISOString().slice(0, 10)
+            : undefined,
+          voucherNumber: canConfirmInstallmentPayment
+            ? inst.voucherNumber
+            : origInst?.voucherNumber,
+        };
+      }),
       bankAccountNumber: inlineDraft.bankAccountNumber,
       bankName: inlineDraft.bankName,
       bankAccountHolder: inlineDraft.bankAccountHolder,
@@ -1551,28 +1580,39 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                             }}
                             className={`w-36 text-right font-mono-tabular font-bold ${inlineInputCls}`}
                           />
-                          <label className="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50/80 text-[10.5px] font-bold text-emerald-800 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(inst.isPaid)}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                const todayStr = new Date().toISOString().slice(0, 10);
-                                const nextInsts = inlineDraft.installments.map((it, i) =>
-                                  i === idx
-                                    ? {
-                                        ...it,
-                                        isPaid: checked,
-                                        paidDate: checked ? it.paidDate || todayStr : undefined,
-                                      }
-                                    : it
-                                );
-                                setInlineDraft({ ...inlineDraft, installments: nextInsts });
-                              }}
-                              className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
-                            />
-                            <span>Đã thanh toán</span>
-                          </label>
+                          {canConfirmInstallmentPayment ? (
+                            <label className="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50/80 hover:bg-emerald-100 text-[10.5px] font-bold text-emerald-800 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(inst.isPaid)}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setPendingPaymentConfirm({
+                                    mode: 'INLINE_DRAFT',
+                                    instId: inst.id,
+                                    instIndex: idx,
+                                    instLabel: inst.label,
+                                    amount: Math.max(0, Math.round(Number(inst.amount) || 0)),
+                                    nextIsPaid: checked,
+                                  });
+                                }}
+                                className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                              />
+                              <span>Đã thanh toán</span>
+                            </label>
+                          ) : (
+                            <span
+                              data-testid={`po-inline-paid-readonly-${inst.id}`}
+                              title="Chỉ Kế toán và Giám đốc mới được xác nhận trạng thái thanh toán"
+                              className={`no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-bold select-none ${
+                                inst.isPaid
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-slate-200 bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {inst.isPaid ? '✓ Đã thanh toán' : 'Chưa thanh toán'}
+                            </span>
+                          )}
                           <span className="text-[10.5px] italic text-slate-700">
                             VNĐ ({numberToVietnameseWords(inst.amount)})
                           </span>
@@ -1840,9 +1880,22 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           <strong className="font-mono-tabular">
                             {inst.displayAmount.toLocaleString('vi-VN')} VNĐ
                           </strong>{' '}
-                          <span className="italic">
-                            ( Bằng chữ: {inst.displayAmountInWords} )
-                          </span>
+                          {liveProgress.isLabor && liveProgress.tncnRate > 0 ? (
+                            <span>
+                              (Gross — Thực chi Net:{' '}
+                              <strong className="font-mono-tabular">
+                                {inst.displayNetAmount.toLocaleString('vi-VN')} VNĐ
+                              </strong>{' '}
+                              <span className="italic">
+                                · Bằng chữ: {inst.displayNetAmountInWords}
+                              </span>
+                              )
+                            </span>
+                          ) : (
+                            <span className="italic">
+                              ( Bằng chữ: {inst.displayAmountInWords} )
+                            </span>
+                          )}
                         </span>
                         {inst.isPaid && (
                           <PaidRedStamp
@@ -1852,23 +1905,45 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                             className="ml-1 align-middle"
                           />
                         )}
-                        {canAdjustPo &&
-                          !isUnsavedDraft &&
-                          po.status !== 'CANCELLED' &&
-                          onSaveInlineAdjustment && (
+                        {!isUnsavedDraft && po.status !== 'CANCELLED' && (
+                          canConfirmInstallmentPayment && onSaveInlineAdjustment ? (
                             <label className="no-print inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100 text-[10px] font-bold text-emerald-800 cursor-pointer select-none">
                               <input
                                 type="checkbox"
                                 checked={Boolean(inst.isPaid)}
                                 disabled={inlineSaving}
-                                onChange={(e) =>
-                                  handleQuickToggleInstallmentPaid(inst.id, e.target.checked)
-                                }
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setPendingPaymentConfirm({
+                                    mode: 'QUICK',
+                                    instId: inst.id,
+                                    instLabel: inst.label,
+                                    amount: inst.displayAmount,
+                                    netAmount:
+                                      liveProgress.isLabor && liveProgress.tncnRate > 0
+                                        ? inst.displayNetAmount
+                                        : undefined,
+                                    nextIsPaid: checked,
+                                  });
+                                }}
                                 className="w-3 h-3 accent-emerald-600 cursor-pointer"
                               />
                               <span>Đã thanh toán</span>
                             </label>
-                          )}
+                          ) : (
+                            <span
+                              data-testid={`po-paid-status-readonly-${inst.id}`}
+                              title="Chỉ Kế toán và Giám đốc mới được xác nhận thanh toán"
+                              className={`no-print inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded border text-[10px] font-bold select-none ${
+                                inst.isPaid
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : 'border-slate-200 bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {inst.isPaid ? '✓ Đã thanh toán' : 'Chưa thanh toán'}
+                            </span>
+                          )
+                        )}
                       </span>
                     </div>
                   ))}
@@ -2357,6 +2432,160 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     </div>
   );
 
-  if (embedded) return modalContent;
-  return createPortal(modalContent, document.body);
+  const confirmDialog =
+    pendingPaymentConfirm && canConfirmInstallmentPayment
+      ? createPortal(
+          <div
+            className="no-print fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Xác nhận trạng thái thanh toán đợt PO"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !inlineSaving) {
+                setPendingPaymentConfirm(null);
+              }
+            }}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div
+                className={`px-5 py-3.5 border-b flex items-center justify-between ${
+                  pendingPaymentConfirm.nextIsPaid
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-sm">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>
+                    {pendingPaymentConfirm.nextIsPaid
+                      ? 'Xác nhận Đã thanh toán'
+                      : 'Xác nhận Bỏ đánh dấu thanh toán'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={inlineSaving}
+                  onClick={() => setPendingPaymentConfirm(null)}
+                  className="text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 space-y-3 text-slate-700">
+                <p className="leading-relaxed">
+                  {pendingPaymentConfirm.nextIsPaid ? (
+                    <>
+                      Bạn có chắc chắn muốn xác nhận{' '}
+                      <strong className="text-emerald-800">Đã thanh toán</strong> cho{' '}
+                      <strong>{pendingPaymentConfirm.instLabel}</strong> thuộc phiếu{' '}
+                      <strong className="font-mono-tabular">{poDisplay}</strong>?
+                    </>
+                  ) : (
+                    <>
+                      Bạn có chắc chắn muốn{' '}
+                      <strong className="text-amber-800">bỏ đánh dấu đã thanh toán</strong> cho{' '}
+                      <strong>{pendingPaymentConfirm.instLabel}</strong> thuộc phiếu{' '}
+                      <strong className="font-mono-tabular">{poDisplay}</strong>?
+                    </>
+                  )}
+                </p>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Đối tác:</span>
+                    <strong className="text-slate-900">{po.partnerName}</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">
+                      {typeof pendingPaymentConfirm.netAmount === 'number'
+                        ? 'Giá trị Gross:'
+                        : 'Số tiền đợt:'}
+                    </span>
+                    <strong className="font-mono-tabular text-slate-900">
+                      {formatVND(pendingPaymentConfirm.amount)}
+                    </strong>
+                  </div>
+                  {typeof pendingPaymentConfirm.netAmount === 'number' && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-500">Thực chi cho thợ (Net):</span>
+                      <strong className="font-mono-tabular text-emerald-700">
+                        {formatVND(pendingPaymentConfirm.netAmount)}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Thay đổi này sẽ đồng bộ trực tiếp sang ĐNTT, Hợp đồng và bảng chi phí KT-02.
+                </p>
+              </div>
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={inlineSaving}
+                  onClick={() => setPendingPaymentConfirm(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  data-testid="po-confirm-payment-toggle-btn"
+                  disabled={inlineSaving}
+                  onClick={async () => {
+                    const target = pendingPaymentConfirm;
+                    setPendingPaymentConfirm(null);
+                    if (target.mode === 'QUICK') {
+                      await handleQuickToggleInstallmentPaid(target.instId, target.nextIsPaid);
+                    } else if (inlineDraft && typeof target.instIndex === 'number') {
+                      const todayStr = new Date().toISOString().slice(0, 10);
+                      const nextInsts = inlineDraft.installments.map((it, i) =>
+                        i === target.instIndex
+                          ? {
+                              ...it,
+                              isPaid: target.nextIsPaid,
+                              paidDate: target.nextIsPaid
+                                ? it.paidDate || todayStr
+                                : undefined,
+                            }
+                          : it
+                      );
+                      setInlineDraft({ ...inlineDraft, installments: nextInsts });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white font-bold cursor-pointer disabled:opacity-60 ${
+                    pendingPaymentConfirm.nextIsPaid
+                      ? 'bg-emerald-700 hover:bg-emerald-800'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {pendingPaymentConfirm.nextIsPaid
+                      ? 'Xác nhận đã thanh toán'
+                      : 'Xác nhận bỏ đánh dấu'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  if (embedded) {
+    return (
+      <>
+        {modalContent}
+        {confirmDialog}
+      </>
+    );
+  }
+  return (
+    <>
+      {createPortal(modalContent, document.body)}
+      {confirmDialog}
+    </>
+  );
 };

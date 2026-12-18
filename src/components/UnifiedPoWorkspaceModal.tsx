@@ -3105,21 +3105,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     <span>Lưu nháp</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    data-testid="unified-edit-btn"
-                    onClick={() => {
-                      setIsEditingMode(true);
-                      if (activeTab !== 'PO') {
-                        setActiveTab('PO');
-                      }
-                      scrollContainerRef.current?.scrollTo({ top: 0 });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                  >
-                    <Pencil className="w-3.5 h-3.5 shrink-0" />
-                    <span>Sửa</span>
-                  </button>
+                  activeTab === 'PO' && (
+                    <button
+                      type="button"
+                      data-testid="unified-edit-btn"
+                      onClick={() => {
+                        setIsEditingMode(true);
+                        scrollContainerRef.current?.scrollTo({ top: 0 });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sửa</span>
+                    </button>
+                  )
                 )}
 
                 {editingPo &&
@@ -3162,6 +3161,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   )}
               </>
             ) : (
+              activeTab === 'PO' &&
               editingPo &&
               !isPoCancelled &&
               (onSavePoAdjustment || onAdjustPo) &&

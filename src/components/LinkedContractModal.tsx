@@ -602,18 +602,6 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 </button>
               )}
 
-              {canManage && !isWysiwygEditing && (
-                <button
-                  type="button"
-                  data-testid="contract-edit-btn"
-                  onClick={handleStartWysiwygEdit}
-                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 text-xs font-bold cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Điều chỉnh</span>
-                </button>
-              )}
-
               {canManage && isWysiwygEditing && (
                 <>
                   <button
