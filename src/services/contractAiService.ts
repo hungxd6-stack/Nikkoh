@@ -44,6 +44,8 @@ import {
   getActiveGeminiModels,
   INLINE_DATA_MAX_BYTES,
   SCANNED_PDF_TIMEOUT_MS,
+  selectRelevantExcelSheets,
+  type ExcelSheetClassification,
   type SmartAiProgress,
   type SmartAnalyzeParams,
   type SmartAnalyzeResult,
@@ -152,7 +154,8 @@ interface AiDocumentInput {
 
 async function fileToAiInput(
   file: File,
-  onProgress?: (progress: SmartAiProgress) => void
+  onProgress?: (progress: SmartAiProgress) => void,
+  options?: { settlementMode?: boolean }
 ): Promise<AiDocumentInput> {
   const lower = (file.name || '').toLowerCase();
   const mime = (file.type || '').toLowerCase();
@@ -167,7 +170,9 @@ async function fileToAiInput(
   if (isOffice) {
     onProgress?.({
       stage: 'extracting',
-      message: 'Đang giải mã nhanh tài liệu Office (< 1s)...',
+      message: options?.settlementMode
+        ? 'Đang lọc sheet Quyết toán chính thức & giải mã bảng tính (< 1s)...'
+        : 'Đang giải mã nhanh tài liệu Office (< 1s)...',
       percent: 25,
     });
   } else if (file.size < INLINE_DATA_MAX_BYTES) {
@@ -184,7 +189,7 @@ async function fileToAiInput(
     });
   }
 
-  const fast = await extractDocumentTextFast(file);
+  const fast = await extractDocumentTextFast(file, options);
   return {
     filePayload: fast.filePayload,
     rawFile: fast.rawFile,
@@ -911,27 +916,49 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
       : '';
 
   return {
-    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc thật chính xác File Bảng giá trị Quyết toán BOQ (Excel/PDF/Word/Ảnh — thường có các cột SLHĐ, SLTT, ĐƠN GIÁ, THÀNH GIÁ / THÀNH TIỀN, TỔNG CỘNG, nhóm công việc phát sinh như "D. CÁC CÔNG VIỆC PHÁT SINH" / "PHÁT SINH" / "VARIATION", dòng "TOTAL", "DISCOUNT" / "GIẢM GIÁ", "GRAND TOTAL") và trích xuất JSON chuẩn xác (VNĐ):
-QUY TẮC BẮT BUỘC:
-1. Chỉ tính các hạng mục có Thành tiền / Thành giá > 0 (bỏ qua dòng Optional / trống thành tiền / SLTT = 0).
-2. contractBaseSettled (đồng thời gán actualOriginalContractValue): Giá trị nghiệm thu phần Hợp đồng gốc (chưa tính các hạng mục phát sinh, chưa trừ Discount).
-3. variations: Bóc tách ĐẦY ĐỦ TẤT CẢ các hạng mục phát sinh:
-   - MỌI dòng nằm trong nhóm/mục "PHÁT SINH" / "CÁC CÔNG VIỆC PHÁT SINH" / "VARIATION" / "PHỤ LỤC" có thành tiền > 0.
-   - VÀ MỌI dòng trong toàn bảng có cột SLHĐ = 0 (hoặc để trống) nhưng SLTT > 0 và có thành tiền > 0 (VD: Làm hậu tủ, Phát sinh đèn bảng hiệu, Sơn nước trần...).
-   - Mỗi mục trả về: { code, description, contractQty, actualQty, unitPrice, adjustmentType: "INCREASE" | "DECREASE", amount (số dương VNĐ) }.
-4. totalVariationsAmount: Tổng cộng giá trị tất cả các hạng mục phát sinh (VNĐ).
-5. discountAmount: Giá trị giảm giá / chiết khấu quyết toán (dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU nếu có, số dương VNĐ, mặc định 0).
-6. grandTotalSettlement (đồng thời gán finalSettlementValue): Tổng giá trị Quyết toán chốt cuối cùng (dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi đã cộng phát sinh và trừ giảm giá, VNĐ).
-7. addenda: Danh sách tóm tắt các khoản phát sinh/phụ lục (có thể map trực tiếp từ variations: addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
-8. retainedWarrantyAmount, alreadyPaidByClient, remainingPayable: các số liệu bảo hành giữ lại, đã thanh toán, còn phải thu nếu có trong bảng (mặc định 0).
-9. extractedText: toàn văn nội dung bảng quyết toán trình bày rõ dạng bảng (dùng "|" phân tách cột).
-10. discrepancies: các điểm sai lệch công thức hoặc lệch so với HĐ gốc / BOQ.
-11. summary: tóm tắt ngắn gọn kết quả đọc Bảng quyết toán bằng tiếng Việt.${settBaselineBlock}`,
+    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc thật chính xác File Bảng Quyết toán / Phụ lục / ĐNTT (Excel/PDF/Word/Ảnh) và TỰ ĐỘNG NHẬN DIỆN ĐÚNG 1 TRONG 4 MẪU CHUẨN CỦA NIKKOH để trích xuất 100% chính xác 4 chỉ tiêu cốt lõi + các khoản khấu trừ thanh toán (VNĐ):
+
+NHẬN DIỆN & BÓC TÁCH THEO 4 MẪU CHUẨN NIKKOH:
+• MẪU 1 — "STAR_KITCHEN_SLHD_SLTT" (Dạng cột SLHĐ vs SLTT & mục D. CÁC CÔNG VIỆC PHÁT SINH):
+  - originalContractValue: Giá trị Hợp đồng gốc đã ký (tại ô "Giá trị hợp đồng" hoặc tổng cột HĐ gốc).
+  - contractBaseSettled (actualOriginalContractValue): Tổng giá trị thực tế nghiệm thu của các đầu việc ĐÃ CÓ TRONG HỢP ĐỒNG (SLHĐ > 0, bao gồm cả chênh lệch khối lượng SLTT - SLHĐ tăng/giảm). TUYỆT ĐỐI KHÔNG đẩy bất kỳ dòng nào có SLHĐ > 0 vào mảng variations!
+  - variations: CHỈ lấy các công việc mới hoàn toàn (SLHĐ = 0 hoặc trống và SLTT > 0, nằm dưới mục "CÁC CÔNG VIỆC PHÁT SINH" / "PHÁT SINH").
+  - discountAmount: Giá trị dòng DISCOUNT / GIẢM GIÁ (số dương VNĐ).
+  - grandTotalSettlement (finalSettlementValue): Dòng GRAND TOTAL (= TOTAL - DISCOUNT).
+
+• MẪU 2 — "AEON_BALANCE_SHEET" (Dạng 3 cụm cột so sánh CONTRACT vs ACTUAL vs DIFFERENCE — Sheet BALANCE SHEET / BẢNG SO SÁNH):
+  - originalContractValue & contractBaseSettled: Tổng cột CONTRACT / Hợp Đồng.
+  - totalVariationsAmount: Tổng cột DIFFERENCE / Chênh lệch (số có dấu +/-, đã bù trừ tăng giảm); variations liệt kê các hạng mục có chênh lệch != 0.
+  - grandTotalSettlement (finalSettlementValue): Tổng cột ACTUAL / Thực Tế.
+  - Đọc đầy đủ preVatSettlementValue (trước VAT), vatPercent (8 hoặc 10), vatAmount (tiền VAT), afterVatSettlementValue (sau VAT). Nếu có cả trước VAT và sau VAT, ưu tiên lấy giá trị SAU VAT cho grandTotalSettlement/originalContractValue/totalVariationsAmount.
+
+• MẪU 3 — "DREAM_GAMES_FINAL_SETTLEMENT" (Dạng FINAL SETTLEMENT + BẢNG GIÁ TRỊ QUYẾT TOÁN + APPENDIX):
+  - originalContractValue: Giá trị HĐ gốc.
+  - contractBaseSettled: Tổng giá trị thực tế nghiệm thu các đầu việc thuộc HĐ gốc (gồm cả phần giảm trừ khối lượng thi công thực tế, KHÔNG đẩy giảm trừ HĐ gốc sang variations).
+  - variations: CHỈ lấy các đầu việc nằm dưới mục APPENDIX / PHỤ LỤC HỢP ĐỒNG.
+  - Đọc thêm từ sheet FINAL SETTLEMENT: alreadyPaidByClient (Đã thanh toán các lần trước), liquidationDeductionAmount / penaltyDeductionAmount (Khấu trừ thanh lý), retainedWarrantyAmount (Giữ lại bảo hành nếu có), và remainingPayable (Còn lại phải thanh toán).
+
+• MẪU 4 — "GGG_QT02_CV01" (Bộ biểu mẫu chuẩn Golden Gate: QT-02.1 + QT-02.2 + CV-01):
+  - Đọc trực tiếp từ QT-02.1 (Bảng tổng hợp giá trị quyết toán) và CV-01 (Giấy đề nghị thanh toán):
+    * originalContractValue & contractBaseSettled: Giá trị Hợp đồng (Mục A).
+    * totalVariationsAmount: Giá trị Phụ lục hợp đồng (Mục B — có thể âm/dương).
+    * grandTotalSettlement (finalSettlementValue): Giá trị Quyết toán (Mục D — đọc đủ preVatSettlementValue, vatPercent, vatAmount, afterVatSettlementValue).
+    * alreadyPaidByClient: Tổng Tạm ứng / Thanh toán các đợt trước (Mục E + F).
+    * retainedWarrantyAmount: Giữ lại bảo hành công trình 5% (Mục G).
+    * penaltyDeductionAmount: Khấu trừ tiền phạt (Mục H trên CV-01) — BẮT BUỘC đối chiếu chéo với dòng I4 trên QT-02.1: nếu ô Mục H trên CV-01 bị lặp công thức trùng số với Mục G/E/F mà I4 trên QT-02.1 bằng 0 (hoặc khác) thì PHẢI lấy đúng số theo dòng I4 trên QT-02.1 và cảnh báo vào discrepancies!
+    * remainingPayable: Giá trị đề nghị thanh toán kỳ này (Mục I).
+
+QUY TẮC CHUNG:
+- Chỉ tính các dòng hạng mục có thành tiền != 0 (bỏ qua Optional / trống / SLTT = 0).
+- Chỉ đọc các sheet quyết toán chính thức (bỏ qua KL-03, Tầng 8, 9, 10... hoặc sheet nháp).
+- Trả về JSON thuần theo đúng schema.${settBaselineBlock}`,
     responseSchema: {
       type: 'OBJECT',
       properties: {
+        detectedTemplate: { type: 'STRING' },
         extractedText: { type: 'STRING' },
         discrepancies: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+        originalContractValue: { type: 'NUMBER' },
         contractBaseSettled: { type: 'NUMBER' },
         actualOriginalContractValue: { type: 'NUMBER' },
         variations: {
@@ -952,6 +979,10 @@ QUY TẮC BẮT BUỘC:
         totalVariationsAmount: { type: 'NUMBER' },
         discountAmount: { type: 'NUMBER' },
         grandTotalSettlement: { type: 'NUMBER' },
+        preVatSettlementValue: { type: 'NUMBER' },
+        vatPercent: { type: 'NUMBER' },
+        vatAmount: { type: 'NUMBER' },
+        afterVatSettlementValue: { type: 'NUMBER' },
         addenda: {
           type: 'ARRAY',
           items: {
@@ -967,6 +998,8 @@ QUY TẮC BẮT BUỘC:
         finalSettlementValue: { type: 'NUMBER' },
         retainedWarrantyAmount: { type: 'NUMBER' },
         alreadyPaidByClient: { type: 'NUMBER' },
+        penaltyDeductionAmount: { type: 'NUMBER' },
+        liquidationDeductionAmount: { type: 'NUMBER' },
         remainingPayable: { type: 'NUMBER' },
         summary: { type: 'STRING' },
       },
@@ -2773,6 +2806,21 @@ export async function autoFillAndCheckClientFormWithAi(
   };
 }
 
+export type NikkohSettlementTemplateType =
+  | 'STAR_KITCHEN_SLHD_SLTT'
+  | 'AEON_BALANCE_SHEET'
+  | 'DREAM_GAMES_FINAL_SETTLEMENT'
+  | 'GGG_QT02_CV01'
+  | 'GENERIC';
+
+export const NIKKOH_SETTLEMENT_TEMPLATE_LABELS: Record<NikkohSettlementTemplateType, string> = {
+  STAR_KITCHEN_SLHD_SLTT: 'Mẫu 1 — SLHĐ vs SLTT (Star Kitchen)',
+  AEON_BALANCE_SHEET: 'Mẫu 2 — Balance Sheet 3 cột (AEON Mall)',
+  DREAM_GAMES_FINAL_SETTLEMENT: 'Mẫu 3 — Final Settlement + Appendix (Dream Games)',
+  GGG_QT02_CV01: 'Mẫu 4 — Bộ QT-02.1 + QT-02.2 + CV-01 (Golden Gate)',
+  GENERIC: 'Bảng Quyết toán chuẩn',
+};
+
 export interface ParsedSettlementVariationItem {
   code: string;
   description: string;
@@ -2784,16 +2832,32 @@ export interface ParsedSettlementVariationItem {
 }
 
 export interface SettlementSheetExtractResult {
-  /** Giá trị nghiệm thu phần Hợp đồng gốc (VNĐ) */
+  /** Mẫu quyết toán Nikkoh nhận diện được */
+  detectedTemplate?: NikkohSettlementTemplateType;
+  detectedTemplateLabel?: string;
+  /** Danh sách các sheet quyết toán chính thức đã đọc (đã bỏ qua KL-03 / Tầng / sheet nháp) */
+  selectedSheetNames?: string[];
+  /** (1) Giá trị Hợp đồng gốc đã ký đọc trực tiếp từ bảng (VNĐ) */
+  originalContractValue?: number;
+  /** (2) Giá trị nghiệm thu phần Hợp đồng gốc (VNĐ) */
   contractBaseSettled: number;
-  /** Danh sách chi tiết các hạng mục phát sinh bóc tách từ BOQ / Phụ lục */
+  /** (3) Danh sách chi tiết các hạng mục phát sinh / PLHĐ bóc tách từ BOQ / Phụ lục */
   variations: ParsedSettlementVariationItem[];
-  /** Tổng giá trị phát sinh ròng (VNĐ) */
+  /** Tổng giá trị phát sinh / PLHĐ ròng (VNĐ, có thể âm/dương) */
   totalVariationsAmount: number;
-  /** Giá trị giảm giá / chiết khấu quyết toán (VNĐ, số dương) */
+  /** (4) Giá trị giảm giá / chiết khấu quyết toán (VNĐ, số dương) */
   discountAmount: number;
   /** Tổng giá trị quyết toán chốt cuối cùng (GRAND TOTAL, VNĐ) */
   grandTotalSettlement: number;
+  /** Chi tiết thuế VAT của giá trị quyết toán (nếu bảng có tách Trước VAT / VAT % / Sau VAT) */
+  preVatSettlementValue?: number;
+  vatPercent?: number;
+  vatAmount?: number;
+  afterVatSettlementValue?: number;
+  /** Khấu trừ tiền phạt (H trên CV-01 đối chiếu I4 trên QT-02.1) */
+  penaltyDeductionAmount?: number;
+  /** Khấu trừ thanh lý (trên sheet FINAL SETTLEMENT) */
+  liquidationDeductionAmount?: number;
   /** Các trường tương thích ngược cho toàn hệ thống */
   actualOriginalContractValue: number;
   addenda: Array<{
@@ -2831,20 +2895,1203 @@ function parseCellNumberOrNull(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * Mở rộng nội dung các ô gộp ngang (`sheet['!merges']`) trên vùng tiêu đề đầu bảng
+ * để các cụm cột cha như CONTRACT | ACTUAL | DIFFERENCE phủ đúng xuống mọi cột con.
+ */
+function buildExpandedHeaderMatrix(
+  sheet: XLSX.WorkSheet,
+  rows: unknown[][],
+  maxRows = 45
+): string[][] {
+  const limit = Math.min(rows.length, maxRows);
+  const matrix: string[][] = [];
+  for (let r = 0; r < limit; r++) {
+    const row = rows[r] || [];
+    matrix.push(row.map((cell) => normalizeHeaderCell(cell)));
+  }
+
+  const merges = sheet['!merges'] ?? [];
+  for (const merge of merges) {
+    if (merge.s.r >= limit) continue;
+    const baseVal = matrix[merge.s.r]?.[merge.s.c] || '';
+    if (!baseVal) continue;
+    const endR = Math.min(merge.e.r, limit - 1);
+    for (let r = merge.s.r; r <= endR; r++) {
+      if (!matrix[r]) matrix[r] = [];
+      for (let c = merge.s.c; c <= merge.e.c; c++) {
+        if (!matrix[r][c]) {
+          matrix[r][c] = baseVal;
+        }
+      }
+    }
+  }
+  return matrix;
+}
+
+function extractVatRateFromText(normText: string): number {
+  const m = normText.match(/(?:VAT|THUE\s*GTGT|THUE\s*VAT)[^0-9]{0,10}(\d{1,2}(?:[.,]\d+)?)\s*%/);
+  if (m) {
+    const rate = Number(m[1].replace(',', '.'));
+    if (rate >= 0 && rate <= 20) return rate;
+  }
+  const m2 = normText.match(/\b(8|10|5)\s*%/);
+  if (m2) return Number(m2[1]);
+  return 0;
+}
+
+function collectSheetTextLines(sheetName: string, rows: unknown[][], maxLines = 220): string {
+  const lines: string[] = [`=== SHEET: ${sheetName} ===`];
+  for (let r = 0; r < rows.length && lines.length < maxLines; r++) {
+    const row = rows[r] || [];
+    const nonEmpty = row
+      .map((cell) => String(cell ?? '').replace(/\s+/g, ' ').trim())
+      .filter((s) => s.length > 0);
+    if (nonEmpty.length === 0) continue;
+    lines.push(nonEmpty.join(' | '));
+  }
+  return lines.join('\n');
+}
+
+function extractNumericCellsFromRow(
+  row: unknown[],
+  startCol = 0,
+  minAbs = 1000
+): Array<{ col: number; value: number }> {
+  const out: Array<{ col: number; value: number }> = [];
+  for (let c = Math.max(0, startCol); c < row.length; c++) {
+    const val = parseCellNumberOrNull(row[c]);
+    if (val !== null && Math.abs(val) >= minAbs) {
+      out.push({ col: c, value: Math.round(val) });
+    }
+  }
+  return out;
+}
+
+function pickRightmostMoneyInRow(row: unknown[], afterCol = -1, minAbs = 1000): number | null {
+  for (let c = row.length - 1; c > afterCol; c--) {
+    const val = parseCellNumberOrNull(row[c]);
+    if (val !== null && Math.abs(val) >= minAbs) {
+      return Math.round(val);
+    }
+  }
+  return null;
+}
+
 interface DeterministicBoqSettlementResult {
+  detectedTemplate: NikkohSettlementTemplateType;
+  selectedSheetNames: string[];
+  originalContractValue: number;
   contractBaseSettled: number;
   variations: ParsedSettlementVariationItem[];
   totalVariationsAmount: number;
   discountAmount: number;
   grandTotalSettlement: number;
   totalBeforeDiscount: number;
+  preVatSettlementValue: number;
+  vatPercent: number;
+  vatAmount: number;
+  afterVatSettlementValue: number;
+  retainedWarrantyAmount: number;
+  alreadyPaidByClient: number;
+  penaltyDeductionAmount: number;
+  liquidationDeductionAmount: number;
+  remainingPayable: number;
+  discrepancies: StageFormCheckIssue[];
   extractedText: string;
 }
 
 /**
- * Bộ đọc Excel BOQ Quyết toán xác định (deterministic) cho các bảng có cấu trúc:
- * SLHĐ | SLTT | ĐƠN GIÁ | THÀNH GIÁ / THÀNH TIỀN | TỔNG CỘNG | PHÁT SINH | TOTAL | DISCOUNT | GRAND TOTAL.
- * Dùng để đối chiếu bổ sung cho AI hoặc chạy fallback 100% chính xác nếu AI lỗi mạng/timeout.
+ * MẪU 4 — Golden Gate (GGG): Bộ biểu mẫu QT-02.1 + QT-02.2 + CV-01.
+ * Đọc trực tiếp A (HĐ gốc), B (Phụ lục HĐ), D (Quyết toán: trước VAT / VAT / sau VAT),
+ * E & F (Tạm ứng / Thanh toán các đợt trước), G (Giữ lại bảo hành 5%),
+ * H (Khấu trừ tiền phạt — đối chiếu chéo với dòng I4 trên QT-02.1 chống lặp công thức), I (Đề nghị thanh toán kỳ này).
+ */
+function parseGggQt02Cv01Settlement(
+  workbook: XLSX.WorkBook,
+  relevantSheets: ExcelSheetClassification[]
+): DeterministicBoqSettlementResult | null {
+  const findSheetByPattern = (re: RegExp) =>
+    relevantSheets.find(
+      (s) =>
+        re.test(normalizeHeaderCell(s.name)) || re.test(normalizeHeaderCell(s.headerSample))
+    );
+
+  const qt021Meta = findSheetByPattern(/\bQT[\s._-]*0?2\.1\b|BANG TONG HOP GIA TRI QUYET TOAN/);
+  const cv01Meta = findSheetByPattern(/\bCV[\s._-]*0?1\b|GIAY DE NGHI THANH TOAN/);
+  const qt022Meta = findSheetByPattern(/\bQT[\s._-]*0?2\.2\b/);
+
+  if (!qt021Meta && !cv01Meta) return null;
+  // Xác nhận có ít nhất 1 dấu hiệu rõ của bộ GGG (QT-02.1 / QT-02.2 / CV-01)
+  const hasExplicitGggCode = relevantSheets.some((s) =>
+    /\bQT[\s._-]*0?2\.[12]\b|\bCV[\s._-]*0?1\b/.test(
+      `${normalizeHeaderCell(s.name)} ${normalizeHeaderCell(s.headerSample)}`
+    )
+  );
+  if (!hasExplicitGggCode) return null;
+
+  const parseValueTripleFromRow = (
+    row: unknown[],
+    labelCol: number,
+    colMap: { preVatCol: number; vatCol: number; afterVatCol: number; singleAmtCol: number }
+  ): { preVat: number; vat: number; afterVat: number; best: number } => {
+    const getColVal = (col: number) => {
+      if (col < 0) return null;
+      const v = parseCellNumberOrNull(row[col]);
+      return v !== null ? Math.round(v) : null;
+    };
+    let preVat = getColVal(colMap.preVatCol) ?? 0;
+    let vat = getColVal(colMap.vatCol) ?? 0;
+    let afterVat = getColVal(colMap.afterVatCol) ?? 0;
+    const singleAmt = getColVal(colMap.singleAmtCol);
+
+    if (afterVat === 0 && preVat === 0 && singleAmt !== null && singleAmt !== 0) {
+      afterVat = singleAmt;
+    }
+    if (afterVat === 0 && preVat === 0) {
+      const nums = extractNumericCellsFromRow(row, labelCol + 1, 1);
+      if (nums.length >= 3) {
+        // Thường là [Trước VAT, VAT, Sau VAT]
+        const [n1, n2, n3] = nums.slice(-3).map((x) => x.value);
+        if (Math.abs(n1 + n2 - n3) <= Math.max(50, Math.abs(n3) * 0.002)) {
+          preVat = n1;
+          vat = n2;
+          afterVat = n3;
+        } else {
+          afterVat = nums[nums.length - 1].value;
+        }
+      } else if (nums.length > 0) {
+        afterVat = nums[nums.length - 1].value;
+      }
+    }
+    if (afterVat === 0 && preVat !== 0) {
+      afterVat = preVat + vat;
+    }
+    const best = afterVat !== 0 ? afterVat : preVat;
+    return { preVat, vat, afterVat, best };
+  };
+
+  const detectGggColumns = (sheet: XLSX.WorkSheet, rows: unknown[][]) => {
+    const matrix = buildExpandedHeaderMatrix(sheet, rows, 30);
+    let preVatCol = -1;
+    let vatCol = -1;
+    let afterVatCol = -1;
+    let singleAmtCol = -1;
+    for (let r = 0; r < matrix.length; r++) {
+      const top = matrix[r] || [];
+      const sub = matrix[r + 1] || [];
+      const maxC = Math.max(top.length, sub.length);
+      for (let c = 0; c < maxC; c++) {
+        const h = `${top[c] || ''} ${sub[c] || ''}`.trim();
+        if (!h) continue;
+        if (/(TRUOC THUE|TRUOC VAT|CHUA VAT|BEFORE VAT|EXCL)/.test(h)) {
+          preVatCol = c;
+        } else if (/^(THUE GTGT|THUE VAT|VAT|GTGT)(\s*\d+%)?$/.test(h) || /(TIEN THUE|THUE SUAT|VAT \d+%)/.test(h)) {
+          if (!/(SAU|TRUOC|BAO GOM|CHUA)/.test(h)) vatCol = c;
+        } else if (/(SAU THUE|SAU VAT|GOM VAT|BAO GOM VAT|AFTER VAT|INCL|TONG CONG)/.test(h)) {
+          afterVatCol = c;
+        } else if (/(GIA TRI|SO TIEN|THANH TIEN|AMOUNT|VALUE)/.test(h)) {
+          singleAmtCol = c;
+        }
+      }
+      if (afterVatCol !== -1 || preVatCol !== -1) break;
+    }
+    return { preVatCol, vatCol, afterVatCol, singleAmtCol };
+  };
+
+  let contractA = 0;
+  let addendumB = 0;
+  let settlementDPreVat = 0;
+  let settlementDVat = 0;
+  let settlementDAfterVat = 0;
+  let vatPercent = 0;
+
+  let qt021PenaltyFound = false;
+  let qt021PenaltyAmount = 0;
+  let qt021PaidTotal = 0;
+  let qt021Warranty = 0;
+  let qt021Remaining = 0;
+
+  let cv01PaidE = 0;
+  let cv01PaidF = 0;
+  let cv01PaidCombined = 0;
+  let cv01WarrantyG = 0;
+  let cv01PenaltyHFound = false;
+  let cv01PenaltyH = 0;
+  let cv01RemainingI = 0;
+  const discrepancies: StageFormCheckIssue[] = [];
+  const extractedChunks: string[] = [];
+  const usedSheets: string[] = [];
+
+  const getRowCodeAndLabel = (row: unknown[]) => {
+    let code = '';
+    let label = '';
+    let labelCol = 0;
+    for (let c = 0; c < Math.min(row.length, 6); c++) {
+      const txt = String(row[c] ?? '').replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      const norm = normalizeHeaderCell(txt);
+      if (!code && /^([A-I]|I\.?[1-9]|II\.?[1-9]|[1-9]\.?[0-9]?|[IVX]+)\.?\)?$/.test(norm)) {
+        code = norm.replace(/[.)]/g, '');
+      } else if (!label && /[A-ZÀ-Ỹ]/.test(norm)) {
+        label = txt;
+        labelCol = c;
+        break;
+      }
+    }
+    return { code, normCode: code.replace(/\s+/g, ''), label, normLabel: normalizeHeaderCell(label), labelCol };
+  };
+
+  // 1. Đọc QT-02.1 (Bảng tổng hợp giá trị quyết toán)
+  if (qt021Meta) {
+    const sheet = workbook.Sheets[qt021Meta.name];
+    if (sheet) {
+      usedSheets.push(qt021Meta.name);
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+      extractedChunks.push(collectSheetTextLines(qt021Meta.name, rows, 180));
+      const cols = detectGggColumns(sheet, rows);
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const { normCode, normLabel, labelCol } = getRowCodeAndLabel(row);
+        const normFull = normalizeHeaderCell(row.map((x) => String(x ?? '')).join(' '));
+        if (!normLabel && !normCode) continue;
+
+        const maybeVat = extractVatRateFromText(normFull);
+        if (maybeVat > 0 && vatPercent === 0) vatPercent = maybeVat;
+
+        const triple = parseValueTripleFromRow(row, labelCol, cols);
+
+        // Dòng I4 (hoặc khấu trừ tiền phạt trên QT-02.1) — chuẩn đối chiếu cho mục H của CV-01
+        if (
+          /^I\.?4$/.test(normCode) ||
+          (/^(I4|I\.4)\b/.test(normLabel) && /(PHAT|KHAU TRU|VI PHAM|PENALTY)/.test(normFull)) ||
+          (/(KHAU TRU TIEN PHAT|TIEN PHAT|PHAT VI PHAM|PHAT CHAM TIEN DO)/.test(normLabel) &&
+            !/(BAO HANH|TAM UNG)/.test(normLabel))
+        ) {
+          qt021PenaltyFound = true;
+          const exactVal = pickRightmostMoneyInRow(row, labelCol, 0);
+          qt021PenaltyAmount = Math.abs(exactVal ?? triple.best ?? 0);
+          continue;
+        }
+
+        // Mục A: Giá trị Hợp đồng
+        if (
+          (normCode === 'A' ||
+            /(GIA TRI HOP DONG|HOP DONG GOC|HOP DONG DA KY)/.test(normLabel)) &&
+          !/(PHU LUC|QUYET TOAN|DE NGHI|THANH TOAN|PHAT SINH)/.test(normLabel)
+        ) {
+          if (triple.best > 0 && contractA === 0) {
+            contractA = Math.abs(triple.best);
+          }
+          continue;
+        }
+
+        // Mục B: Giá trị Phụ lục hợp đồng
+        if (
+          normCode === 'B' ||
+          /(GIA TRI PHU LUC|PHU LUC HOP DONG|PHAT SINH TANG GIAM)/.test(normLabel)
+        ) {
+          if (triple.best !== 0) {
+            addendumB = triple.best;
+          }
+          continue;
+        }
+
+        // Mục D: Giá trị Quyết toán (cả trước VAT, VAT và sau VAT)
+        if (
+          normCode === 'D' ||
+          /(TONG GIA TRI QUYET TOAN|GIA TRI QUYET TOAN|GIA TRI NGHIEM THU QUYET TOAN)/.test(
+            normLabel
+          )
+        ) {
+          if (/(TRUOC THUE|TRUOC VAT|CHUA VAT)/.test(normLabel)) {
+            if (triple.best > 0) settlementDPreVat = Math.abs(triple.best);
+          } else if (/(SAU THUE|SAU VAT|DA BAO GOM|GOM VAT)/.test(normLabel)) {
+            if (triple.best > 0) settlementDAfterVat = Math.abs(triple.best);
+          } else if (triple.best > 0) {
+            if (triple.preVat > 0) settlementDPreVat = Math.abs(triple.preVat);
+            if (triple.vat > 0) settlementDVat = Math.abs(triple.vat);
+            settlementDAfterVat = Math.abs(triple.afterVat || triple.best);
+          }
+          continue;
+        }
+
+        if (/(THUE GTGT|THUE VAT|\bVAT\b)/.test(normLabel) && !/(TRUOC|SAU|GOM|CHUA)/.test(normLabel)) {
+          if (triple.best > 0 && settlementDVat === 0) settlementDVat = Math.abs(triple.best);
+          continue;
+        }
+
+        if (/(GIU LAI BAO HANH|BAO HANH CONG TRINH|BAO HANH 5%)/.test(normLabel)) {
+          if (triple.best > 0) qt021Warranty = Math.abs(triple.best);
+          continue;
+        }
+
+        if (/(DA TAM UNG|DA THANH TOAN|THANH TOAN CAC DOT TRUOC|TAM UNG VA THANH TOAN)/.test(normLabel)) {
+          if (triple.best > 0) qt021PaidTotal += Math.abs(triple.best);
+          continue;
+        }
+
+        if (/(GIA TRI DE NGHI THANH TOAN|CON LAI PHAI THANH TOAN|THANH TOAN KY NAY)/.test(normLabel)) {
+          if (triple.best > 0) qt021Remaining = Math.abs(triple.best);
+        }
+      }
+    }
+  }
+
+  // 2. Đọc CV-01 (Giấy đề nghị thanh toán)
+  if (cv01Meta) {
+    const sheet = workbook.Sheets[cv01Meta.name];
+    if (sheet) {
+      usedSheets.push(cv01Meta.name);
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+      extractedChunks.push(collectSheetTextLines(cv01Meta.name, rows, 180));
+      const cols = detectGggColumns(sheet, rows);
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const { normCode, normLabel, labelCol } = getRowCodeAndLabel(row);
+        const normFull = normalizeHeaderCell(row.map((x) => String(x ?? '')).join(' '));
+        if (!normLabel && !normCode) continue;
+
+        const maybeVat = extractVatRateFromText(normFull);
+        if (maybeVat > 0 && vatPercent === 0) vatPercent = maybeVat;
+
+        const triple = parseValueTripleFromRow(row, labelCol, cols);
+
+        if (
+          (normCode === 'A' || /(GIA TRI HOP DONG|HOP DONG DA KY)/.test(normLabel)) &&
+          !/(PHU LUC|QUYET TOAN|THANH TOAN|PHAT SINH)/.test(normLabel)
+        ) {
+          if (contractA === 0 && triple.best > 0) contractA = Math.abs(triple.best);
+          continue;
+        }
+        if (
+          normCode === 'B' ||
+          /(GIA TRI PHU LUC|PHU LUC HOP DONG)/.test(normLabel)
+        ) {
+          if (addendumB === 0 && triple.best !== 0) addendumB = triple.best;
+          continue;
+        }
+        if (
+          normCode === 'D' ||
+          (/(GIA TRI QUYET TOAN|TONG GIA TRI QUYET TOAN)/.test(normLabel) &&
+            !/(DE NGHI|CON LAI|TAM UNG|BAO HANH)/.test(normLabel))
+        ) {
+          if (/(TRUOC THUE|TRUOC VAT|CHUA VAT)/.test(normLabel)) {
+            if (settlementDPreVat === 0 && triple.best > 0) settlementDPreVat = Math.abs(triple.best);
+          } else if (/(SAU THUE|SAU VAT|GOM VAT)/.test(normLabel)) {
+            if (settlementDAfterVat === 0 && triple.best > 0) settlementDAfterVat = Math.abs(triple.best);
+          } else if (triple.best > 0) {
+            if (settlementDPreVat === 0 && triple.preVat > 0) settlementDPreVat = Math.abs(triple.preVat);
+            if (settlementDVat === 0 && triple.vat > 0) settlementDVat = Math.abs(triple.vat);
+            if (settlementDAfterVat === 0) settlementDAfterVat = Math.abs(triple.afterVat || triple.best);
+          }
+          continue;
+        }
+
+        // E & F: Tạm ứng / Thanh toán các đợt trước
+        if (normCode === 'E' || /(TAM UNG|GIA TRI TAM UNG)/.test(normLabel)) {
+          if (!/(THANH TOAN CAC DOT|E\s*\+\s*F)/.test(normLabel)) {
+            if (triple.best > 0) cv01PaidE = Math.abs(triple.best);
+            continue;
+          }
+        }
+        if (
+          normCode === 'F' ||
+          (/(THANH TOAN CAC DOT TRUOC|DA THANH TOAN|LUY KE THANH TOAN)/.test(normLabel) &&
+            !/(TAM UNG)/.test(normLabel))
+        ) {
+          if (triple.best > 0) cv01PaidF = Math.abs(triple.best);
+          continue;
+        }
+        if (/(TAM UNG.*THANH TOAN|E\s*\+\s*F|DA TAM UNG.*CAC DOT)/.test(normLabel)) {
+          if (triple.best > 0) cv01PaidCombined = Math.abs(triple.best);
+          continue;
+        }
+
+        // G: Giữ lại bảo hành 5%
+        if (normCode === 'G' || /(GIU LAI BAO HANH|BAO HANH CONG TRINH|BAO HANH 5%|RETENTION)/.test(normLabel)) {
+          if (triple.best > 0) cv01WarrantyG = Math.abs(triple.best);
+          continue;
+        }
+
+        // H: Khấu trừ tiền phạt
+        if (normCode === 'H' || /(KHAU TRU TIEN PHAT|TIEN PHAT|PHAT VI PHAM|PENALTY)/.test(normLabel)) {
+          cv01PenaltyHFound = true;
+          const exactVal = pickRightmostMoneyInRow(row, labelCol, 0);
+          cv01PenaltyH = Math.abs(exactVal ?? triple.best ?? 0);
+          continue;
+        }
+
+        // I: Giá trị đề nghị thanh toán kỳ này
+        if (
+          normCode === 'I' ||
+          /(GIA TRI DE NGHI THANH TOAN|DE NGHI THANH TOAN KY NAY|SO TIEN DE NGHI THANH TOAN|CON LAI PHAI THANH TOAN)/.test(
+            normLabel
+          )
+        ) {
+          if (triple.best > 0) cv01RemainingI = Math.abs(triple.best);
+        }
+      }
+    }
+  }
+
+  // 3. Đọc thêm QT-02.2 nếu có (lấy text & chi tiết phát sinh nếu có)
+  const qt022Variations: ParsedSettlementVariationItem[] = [];
+  if (qt022Meta) {
+    const sheet = workbook.Sheets[qt022Meta.name];
+    if (sheet) {
+      usedSheets.push(qt022Meta.name);
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+      extractedChunks.push(collectSheetTextLines(qt022Meta.name, rows, 160));
+    }
+  }
+
+  // Tính toán chuẩn hóa Pre-VAT / VAT / After-VAT
+  if (settlementDAfterVat === 0 && settlementDPreVat > 0) {
+    if (settlementDVat > 0) {
+      settlementDAfterVat = settlementDPreVat + settlementDVat;
+    } else if (vatPercent > 0) {
+      settlementDVat = Math.round((settlementDPreVat * vatPercent) / 100);
+      settlementDAfterVat = settlementDPreVat + settlementDVat;
+    } else {
+      settlementDAfterVat = settlementDPreVat;
+    }
+  } else if (settlementDAfterVat > 0 && settlementDPreVat > 0 && settlementDVat === 0) {
+    settlementDVat = Math.max(0, settlementDAfterVat - settlementDPreVat);
+    if (vatPercent === 0 && settlementDPreVat > 0) {
+      const inferred = Math.round((settlementDVat / settlementDPreVat) * 100);
+      if (inferred === 8 || inferred === 10 || inferred === 5) vatPercent = inferred;
+    }
+  } else if (settlementDAfterVat > 0 && settlementDPreVat === 0 && vatPercent > 0) {
+    settlementDPreVat = Math.round(settlementDAfterVat / (1 + vatPercent / 100));
+    settlementDVat = Math.max(0, settlementDAfterVat - settlementDPreVat);
+  }
+
+  const grandTotalSettlement = settlementDAfterVat || settlementDPreVat || Math.max(0, contractA + addendumB);
+  if (grandTotalSettlement <= 0 && contractA <= 0) return null;
+
+  const alreadyPaidByClient =
+    cv01PaidE + cv01PaidF > 0
+      ? cv01PaidE + cv01PaidF
+      : cv01PaidCombined > 0
+      ? cv01PaidCombined
+      : qt021PaidTotal;
+  const retainedWarrantyAmount = cv01WarrantyG > 0 ? cv01WarrantyG : qt021Warranty;
+
+  // Đối chiếu chéo Mục H (CV-01) với Dòng I4 (QT-02.1) chống lấy nhầm công thức lặp số!
+  let penaltyDeductionAmount = qt021PenaltyFound ? qt021PenaltyAmount : cv01PenaltyH;
+  if (cv01PenaltyHFound && qt021PenaltyFound && Math.abs(cv01PenaltyH - qt021PenaltyAmount) > 10) {
+    const looksDuplicatedOnCv01 =
+      cv01PenaltyH > 0 &&
+      (cv01PenaltyH === retainedWarrantyAmount ||
+        cv01PenaltyH === cv01PaidE ||
+        cv01PenaltyH === cv01PaidF ||
+        cv01PenaltyH === grandTotalSettlement);
+    const matchesIWithQt021 =
+      cv01RemainingI > 0 &&
+      Math.abs(
+        grandTotalSettlement - alreadyPaidByClient - retainedWarrantyAmount - qt021PenaltyAmount - cv01RemainingI
+      ) <= 1000;
+
+    if (looksDuplicatedOnCv01 || matchesIWithQt021) {
+      penaltyDeductionAmount = qt021PenaltyAmount;
+      discrepancies.push({
+        id: `ggg-cv01-h-vs-i4-${Date.now()}`,
+        kind: 'mismatch',
+        location: 'CV-01 Mục H vs QT-02.1 Dòng I4 (Khấu trừ tiền phạt)',
+        excerpt: `CV-01 Mục H: ${cv01PenaltyH.toLocaleString('vi-VN')} đ`,
+        suggestion: `Ô Khấu trừ tiền phạt (H) trên CV-01 đang lặp số (${cv01PenaltyH.toLocaleString(
+          'vi-VN'
+        )} đ), không khớp dòng I4 trên QT-02.1 (${qt021PenaltyAmount.toLocaleString(
+          'vi-VN'
+        )} đ). Hệ thống đã tự động lấy chuẩn theo dòng I4 của QT-02.1.`,
+        riskLevel: 'HIGH',
+        categoryLabel: 'Đối chiếu QT-02.1 & CV-01',
+        status: 'pending',
+      });
+    } else {
+      penaltyDeductionAmount = qt021PenaltyAmount;
+    }
+  } else if (
+    cv01PenaltyHFound &&
+    !qt021PenaltyFound &&
+    cv01PenaltyH > 0 &&
+    cv01RemainingI > 0
+  ) {
+    // Kiểm tra ngược với Mục I: nếu D - (E+F) - G = I thì thực tế H = 0 (ô H trên CV-01 bị lặp công thức)
+    const remainingWithoutH = grandTotalSettlement - alreadyPaidByClient - retainedWarrantyAmount;
+    if (Math.abs(remainingWithoutH - cv01RemainingI) <= 1000) {
+      penaltyDeductionAmount = 0;
+      discrepancies.push({
+        id: `ggg-cv01-h-dup-${Date.now()}`,
+        kind: 'mismatch',
+        location: 'CV-01 Mục H (Khấu trừ tiền phạt)',
+        excerpt: `CV-01 Mục H: ${cv01PenaltyH.toLocaleString('vi-VN')} đ`,
+        suggestion: `Giá trị Mục I (${cv01RemainingI.toLocaleString(
+          'vi-VN'
+        )} đ) bằng đúng D - (E+F) - G, cho thấy ô Mục H trên CV-01 bị lặp số. Đã tự động đặt Khấu trừ phạt = 0 đ.`,
+        riskLevel: 'MEDIUM',
+        categoryLabel: 'Đối chiếu công thức CV-01',
+        status: 'pending',
+      });
+    }
+  }
+
+  const computedRemaining = Math.max(
+    0,
+    grandTotalSettlement - alreadyPaidByClient - retainedWarrantyAmount - penaltyDeductionAmount
+  );
+  const remainingPayable = cv01RemainingI > 0 ? cv01RemainingI : qt021Remaining > 0 ? qt021Remaining : computedRemaining;
+
+  const totalVariationsAmount =
+    addendumB !== 0 ? addendumB : contractA > 0 ? grandTotalSettlement - contractA : 0;
+  const contractBaseSettled =
+    contractA > 0 ? contractA : Math.max(0, grandTotalSettlement - totalVariationsAmount);
+
+  const variations: ParsedSettlementVariationItem[] =
+    qt022Variations.length > 0
+      ? qt022Variations
+      : totalVariationsAmount !== 0
+      ? [
+          {
+            code: 'PLHĐ-B',
+            description: 'Giá trị Phụ lục hợp đồng / Phát sinh (Mục B — QT-02.1)',
+            adjustmentType: totalVariationsAmount < 0 ? 'DECREASE' : 'INCREASE',
+            amount: Math.abs(totalVariationsAmount),
+          },
+        ]
+      : [];
+
+  return {
+    detectedTemplate: 'GGG_QT02_CV01',
+    selectedSheetNames: usedSheets,
+    originalContractValue: contractA || contractBaseSettled,
+    contractBaseSettled,
+    variations,
+    totalVariationsAmount,
+    discountAmount: 0,
+    grandTotalSettlement,
+    totalBeforeDiscount: grandTotalSettlement,
+    preVatSettlementValue: settlementDPreVat,
+    vatPercent,
+    vatAmount: settlementDVat,
+    afterVatSettlementValue: settlementDAfterVat || grandTotalSettlement,
+    retainedWarrantyAmount,
+    alreadyPaidByClient,
+    penaltyDeductionAmount,
+    liquidationDeductionAmount: 0,
+    remainingPayable,
+    discrepancies,
+    extractedText: extractedChunks.join('\n\n'),
+  };
+}
+
+/**
+ * MẪU 2 — AEON Mall (Sheet BALANCE SHEET / BẢNG SO SÁNH với 3 cụm cột CONTRACT vs ACTUAL vs DIFFERENCE).
+ */
+function parseAeonBalanceSheetSettlement(
+  workbook: XLSX.WorkBook,
+  relevantSheets: ExcelSheetClassification[]
+): DeterministicBoqSettlementResult | null {
+  for (const meta of relevantSheets) {
+    const sheet = workbook.Sheets[meta.name];
+    if (!sheet) continue;
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+    if (rows.length < 4) continue;
+
+    const matrix = buildExpandedHeaderMatrix(sheet, rows, 35);
+    const normSheetName = normalizeHeaderCell(meta.name);
+    const isBalanceSheetName = /BALANCE\s*SHEET|BANG\s*SO\s*SANH/.test(normSheetName);
+
+    let headerRowIdx = -1;
+    let descCol = -1;
+    let sttCol = -1;
+    let contractAmtCol = -1;
+    let actualAmtCol = -1;
+    let diffAmtCol = -1;
+
+    for (let r = 0; r < Math.min(matrix.length - 1, 30); r++) {
+      const row0 = matrix[r] || [];
+      const row1 = matrix[r + 1] || [];
+      const row2 = matrix[r + 2] || [];
+      const maxCols = Math.max(row0.length, row1.length, row2.length);
+
+      let fStt = -1;
+      let fDesc = -1;
+      const contractCols: Array<{ col: number; isAmt: boolean }> = [];
+      const actualCols: Array<{ col: number; isAmt: boolean }> = [];
+      const diffCols: Array<{ col: number; isAmt: boolean }> = [];
+
+      for (let c = 0; c < maxCols; c++) {
+        const g0 = row0[c] || '';
+        const g1 = row1[c] || '';
+        const g2 = row2[c] || '';
+        const all = `${g0} ${g1} ${g2}`.trim();
+        if (!all) continue;
+
+        if (fStt === -1 && /^(STT|NO\.?|ITEM|CODE)$/.test(g0 || g1)) fStt = c;
+        if (
+          fDesc === -1 &&
+          /(DESCRIPTION|NOI DUNG|HANG MUC|WORK ITEM|CONG VIEC|DIEN GIAI)/.test(all)
+        ) {
+          fDesc = c;
+        }
+
+        const isAmtSub = /(AMOUNT|TOTAL|THANH TIEN|THANH GIA|GIA TRI|VND)/.test(`${g1} ${g2}`) ||
+          !/(QTY|QUANTITY|SO LUONG|KHOI LUONG|UNIT PRICE|DON GIA|UNIT|DVT)/.test(`${g1} ${g2}`);
+
+        const isDiffGroup = /(DIFFERENCE|DIFF\b|CHENH LECH|VARIATION|TANG.?GIAM|ADD.?OMIT)/.test(all);
+        const isActualGroup =
+          !isDiffGroup && /(ACTUAL|THUC TE|QUYET TOAN|FINAL|SETTLEMENT)/.test(all);
+        const isContractGroup =
+          !isDiffGroup && !isActualGroup && /(CONTRACT|HOP DONG|BOQ)/.test(all);
+
+        if (isContractGroup) contractCols.push({ col: c, isAmt: isAmtSub });
+        else if (isActualGroup) actualCols.push({ col: c, isAmt: isAmtSub });
+        else if (isDiffGroup) diffCols.push({ col: c, isAmt: isAmtSub });
+      }
+
+      if (contractCols.length > 0 && actualCols.length > 0 && diffCols.length > 0) {
+        headerRowIdx = r + (row1.some(Boolean) ? 1 : 0);
+        sttCol = fStt;
+        descCol = fDesc;
+        const pickBestAmt = (arr: Array<{ col: number; isAmt: boolean }>) => {
+          const amts = arr.filter((x) => x.isAmt);
+          return (amts.length > 0 ? amts[amts.length - 1] : arr[arr.length - 1]).col;
+        };
+        contractAmtCol = pickBestAmt(contractCols);
+        actualAmtCol = pickBestAmt(actualCols);
+        diffAmtCol = pickBestAmt(diffCols);
+        break;
+      }
+    }
+
+    if (contractAmtCol === -1 || actualAmtCol === -1 || diffAmtCol === -1) {
+      if (!isBalanceSheetName) continue;
+      continue;
+    }
+
+    let contractPreVat = 0;
+    let actualPreVat = 0;
+    let diffPreVat = 0;
+    let vatPercent = 0;
+    let contractVat = 0;
+    let actualVat = 0;
+    let diffVat = 0;
+    let contractAfterVat = 0;
+    let actualAfterVat = 0;
+    let diffAfterVat = 0;
+    const variations: ParsedSettlementVariationItem[] = [];
+
+    for (let r = headerRowIdx + 1; r < rows.length; r++) {
+      const row = rows[r] || [];
+      const nonEmpty = row.map((x) => String(x ?? '').trim()).filter(Boolean);
+      if (nonEmpty.length === 0) continue;
+
+      const rawDesc =
+        descCol !== -1 && String(row[descCol] ?? '').trim()
+          ? String(row[descCol]).trim()
+          : nonEmpty.find((s) => /[A-Za-zÀ-ỹ]/.test(s)) || '';
+      const normDesc = normalizeHeaderCell(rawDesc);
+      const normRow = normalizeHeaderCell(nonEmpty.join(' '));
+      const rawCode = sttCol !== -1 ? String(row[sttCol] ?? '').trim() : '';
+
+      const cVal = parseCellNumberOrNull(row[contractAmtCol]);
+      const aVal = parseCellNumberOrNull(row[actualAmtCol]);
+      const dVal = parseCellNumberOrNull(row[diffAmtCol]);
+
+      const isVatRow =
+        /(^VAT\b|\bVAT\s*\d|%?\s*VAT|THUE GTGT|THUE VAT)/.test(normDesc) &&
+        !/(EXCL|BEFORE|INCL|AFTER|TRUOC|SAU|GRAND|TONG CONG)/.test(normDesc);
+      const isAfterVatRow =
+        /(GRAND TOTAL|TOTAL.*INCL|TOTAL.*AFTER|TONG CONG.*SAU|TONG.*SAU THUE|TONG.*GOM VAT|TONG GIA TRI QUYET TOAN|TONG THANH TOAN)/.test(
+          normRow
+        ) && !/(TRUOC|CHUA|EXCL|BEFORE)/.test(normRow);
+      const isPreVatTotalRow =
+        !isVatRow &&
+        !isAfterVatRow &&
+        /(SUB ?TOTAL|TOTAL.*EXCL|TOTAL.*BEFORE|TONG.*TRUOC THUE|TONG.*CHUA VAT|^TOTAL$|TONG CONG|CONG TRUOC THUE)/.test(
+          normRow
+        );
+
+      if (isVatRow) {
+        const rate = extractVatRateFromText(normRow);
+        if (rate > 0) vatPercent = rate;
+        if (cVal !== null) contractVat = Math.round(cVal);
+        if (aVal !== null) actualVat = Math.round(aVal);
+        if (dVal !== null) diffVat = Math.round(dVal);
+        continue;
+      }
+
+      if (isAfterVatRow) {
+        if (cVal !== null && Math.abs(cVal) > 0) contractAfterVat = Math.round(cVal);
+        if (aVal !== null && Math.abs(aVal) > 0) actualAfterVat = Math.round(aVal);
+        if (dVal !== null) diffAfterVat = Math.round(dVal);
+        continue;
+      }
+
+      if (isPreVatTotalRow) {
+        if (cVal !== null && Math.abs(cVal) > contractPreVat) contractPreVat = Math.round(cVal);
+        if (aVal !== null && Math.abs(aVal) > actualPreVat) actualPreVat = Math.round(aVal);
+        if (dVal !== null) diffPreVat = Math.round(dVal);
+        continue;
+      }
+
+      // Bóc tách các hạng mục có chênh lệch DIFFERENCE != 0
+      const effectiveDiff =
+        dVal !== null
+          ? Math.round(dVal)
+          : aVal !== null && cVal !== null
+          ? Math.round(aVal - cVal)
+          : 0;
+      if (rawDesc && Math.abs(effectiveDiff) >= 1 && !/(OPTIONAL|TUY CHON)/.test(normDesc)) {
+        variations.push({
+          code: rawCode || `CL-${String(variations.length + 1).padStart(2, '0')}`,
+          description: rawDesc,
+          adjustmentType: effectiveDiff < 0 ? 'DECREASE' : 'INCREASE',
+          amount: Math.abs(effectiveDiff),
+        });
+      }
+    }
+
+    // Chuẩn hóa Pre-VAT / VAT / After-VAT
+    if (actualAfterVat === 0 && actualPreVat > 0) {
+      if (actualVat > 0) {
+        actualAfterVat = actualPreVat + actualVat;
+        contractAfterVat = contractPreVat + contractVat;
+        diffAfterVat = diffPreVat + diffVat;
+      } else if (vatPercent > 0) {
+        actualVat = Math.round((actualPreVat * vatPercent) / 100);
+        actualAfterVat = actualPreVat + actualVat;
+        contractVat = Math.round((contractPreVat * vatPercent) / 100);
+        contractAfterVat = contractPreVat + contractVat;
+        diffAfterVat = actualAfterVat - contractAfterVat;
+      }
+    }
+    if (actualAfterVat > 0 && actualPreVat > 0 && actualVat === 0) {
+      actualVat = Math.max(0, actualAfterVat - actualPreVat);
+    }
+    if (vatPercent === 0 && actualPreVat > 0 && actualVat > 0) {
+      const inferred = Math.round((actualVat / actualPreVat) * 100);
+      if (inferred === 8 || inferred === 10 || inferred === 5) vatPercent = inferred;
+    }
+
+    const useAfterVat = actualAfterVat > 0;
+    const finalContract = useAfterVat ? contractAfterVat : contractPreVat;
+    const finalActual = useAfterVat ? actualAfterVat : actualPreVat;
+    const finalDiff = useAfterVat
+      ? diffAfterVat !== 0
+        ? diffAfterVat
+        : finalActual - finalContract
+      : diffPreVat !== 0
+      ? diffPreVat
+      : finalActual - finalContract;
+
+    if (finalActual <= 0 && finalContract <= 0) continue;
+
+    // Nếu danh sách hạng mục chênh lệch là trước VAT trong khi tổng là sau VAT, giữ nguyên tổng chênh lệch chính xác từ cột DIFFERENCE
+    const normalizedVariations =
+      variations.length > 0
+        ? variations
+        : finalDiff !== 0
+        ? [
+            {
+              code: 'DIFF-01',
+              description: 'Chênh lệch Quyết toán so với Hợp đồng (Balance Sheet)',
+              adjustmentType: finalDiff < 0 ? ('DECREASE' as const) : ('INCREASE' as const),
+              amount: Math.abs(finalDiff),
+            },
+          ]
+        : [];
+
+    return {
+      detectedTemplate: 'AEON_BALANCE_SHEET',
+      selectedSheetNames: [meta.name],
+      originalContractValue: finalContract,
+      contractBaseSettled: finalContract,
+      variations: normalizedVariations,
+      totalVariationsAmount: finalDiff,
+      discountAmount: 0,
+      grandTotalSettlement: finalActual,
+      totalBeforeDiscount: finalActual,
+      preVatSettlementValue: actualPreVat || finalActual,
+      vatPercent,
+      vatAmount: actualVat,
+      afterVatSettlementValue: actualAfterVat || finalActual,
+      retainedWarrantyAmount: 0,
+      alreadyPaidByClient: 0,
+      penaltyDeductionAmount: 0,
+      liquidationDeductionAmount: 0,
+      remainingPayable: 0,
+      discrepancies: [],
+      extractedText: collectSheetTextLines(meta.name, rows, 260),
+    };
+  }
+  return null;
+}
+
+/**
+ * MẪU 3 — Dream Games (Sheet FINAL SETTLEMENT + BẢNG GIÁ TRỊ QUYẾT TOÁN + APPENDIX).
+ */
+function parseDreamGamesFinalSettlement(
+  workbook: XLSX.WorkBook,
+  relevantSheets: ExcelSheetClassification[]
+): DeterministicBoqSettlementResult | null {
+  const finalSheetMeta = relevantSheets.find((s) =>
+    /FINAL\s*SETTLEMENT/.test(
+      `${normalizeHeaderCell(s.name)} ${normalizeHeaderCell(s.headerSample)}`
+    )
+  );
+  const valueSheetMeta = relevantSheets.find(
+    (s) =>
+      s.name !== finalSheetMeta?.name &&
+      /BANG\s*GIA\s*TRI\s*QUYET\s*TOAN|GIA\s*TRI\s*QUYET\s*TOAN|QUYET\s*TOAN/.test(
+        `${normalizeHeaderCell(s.name)} ${normalizeHeaderCell(s.headerSample)}`
+      )
+  );
+  const appendixSheetMeta = relevantSheets.find(
+    (s) =>
+      s.name !== finalSheetMeta?.name &&
+      s.name !== valueSheetMeta?.name &&
+      /\bAPPENDIX\b|PHU\s*LUC/.test(
+        `${normalizeHeaderCell(s.name)} ${normalizeHeaderCell(s.headerSample)}`
+      )
+  );
+
+  if (!finalSheetMeta && !appendixSheetMeta) return null;
+
+  let originalContractValue = 0;
+  let contractBaseSettled = 0;
+  let appendixTotalFromSummary = 0;
+  let grandTotalPreVat = 0;
+  let vatPercent = 0;
+  let vatAmount = 0;
+  let grandTotalAfterVat = 0;
+  let alreadyPaidByClient = 0;
+  let paidIndividualSum = 0;
+  let liquidationDeductionAmount = 0;
+  let retainedWarrantyAmount = 0;
+  let remainingPayable = 0;
+  const variations: ParsedSettlementVariationItem[] = [];
+  const extractedChunks: string[] = [];
+  const usedSheets: string[] = [];
+
+  // 1. Quét sheet FINAL SETTLEMENT (tổng hợp thanh toán, đã thanh toán các lần trước, khấu trừ thanh lý)
+  if (finalSheetMeta) {
+    const sheet = workbook.Sheets[finalSheetMeta.name];
+    if (sheet) {
+      usedSheets.push(finalSheetMeta.name);
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+      extractedChunks.push(collectSheetTextLines(finalSheetMeta.name, rows, 200));
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const nonEmpty = row.map((x) => String(x ?? '').trim()).filter(Boolean);
+        if (nonEmpty.length === 0) continue;
+        const normRow = normalizeHeaderCell(nonEmpty.join(' '));
+        const labelCol = row.findIndex((x) => /[A-Za-zÀ-ỹ]/.test(String(x ?? '')));
+        const amt = pickRightmostMoneyInRow(row, Math.max(0, labelCol), 1);
+
+        const maybeVat = extractVatRateFromText(normRow);
+        if (maybeVat > 0 && vatPercent === 0) vatPercent = maybeVat;
+
+        if (amt === null) continue;
+
+        if (
+          /(CONTRACT VALUE|ORIGINAL CONTRACT|GIA TRI HOP DONG GOC|GIA TRI HOP DONG DA KY|^GIA TRI HOP DONG\b)/.test(
+            normRow
+          ) &&
+          !/(ACTUAL|NGHIEM THU|QUYET TOAN|PHU LUC|APPENDIX|FINAL|SAU|TONG)/.test(normRow)
+        ) {
+          if (originalContractValue === 0) originalContractValue = Math.abs(amt);
+          continue;
+        }
+
+        if (
+          /(ACTUAL CONTRACT|SETTLED CONTRACT|NGHIEM THU HOP DONG GOC|GIA TRI THUC TE HOP DONG|PHAN HOP DONG GOC)/.test(
+            normRow
+          )
+        ) {
+          contractBaseSettled = Math.abs(amt);
+          continue;
+        }
+
+        if (
+          /(APPENDIX|PHU LUC HOP DONG|PHAT SINH|VARIATION|ADDITIONAL WORK)/.test(normRow) &&
+          !/(TONG GIA TRI QUYET TOAN|GRAND TOTAL|FINAL SETTLEMENT)/.test(normRow)
+        ) {
+          appendixTotalFromSummary += amt;
+          continue;
+        }
+
+        if (
+          /(TOTAL.*PAID|TONG.*DA THANH TOAN|LUY KE.*DA THANH TOAN|PREVIOUS PAYMENT|TOTAL ADVANCE|DA THANH TOAN CAC LAN TRUOC|DA THANH TOAN CAC DOT TRUOC)/.test(
+            normRow
+          )
+        ) {
+          alreadyPaidByClient = Math.max(alreadyPaidByClient, Math.abs(amt));
+          continue;
+        }
+
+        if (
+          /(1ST|2ND|3RD|DOT\s*[1-9]|LAN\s*[1-9]|ADVANCE PAYMENT|TAM UNG|PROGRESS PAYMENT)/.test(
+            normRow
+          ) &&
+          /(PAID|PAYMENT|THANH TOAN|TAM UNG)/.test(normRow) &&
+          !/(REMAINING|CON LAI|FINAL PAYMENT|DE NGHI)/.test(normRow)
+        ) {
+          paidIndividualSum += Math.abs(amt);
+          continue;
+        }
+
+        if (/(KHAU TRU THANH LY|LIQUIDATION DEDUCTION|DEDUCTION|BACKCHARGE|KHAU TRU|TIEN PHAT|PENALTY)/.test(normRow)) {
+          liquidationDeductionAmount += Math.abs(amt);
+          continue;
+        }
+
+        if (/(WARRANTY|RETENTION|BAO HANH)/.test(normRow)) {
+          retainedWarrantyAmount = Math.max(retainedWarrantyAmount, Math.abs(amt));
+          continue;
+        }
+
+        if (
+          /(REMAINING|BALANCE DUE|FINAL PAYMENT|CON LAI PHAI THANH TOAN|DE NGHI THANH TOAN)/.test(
+            normRow
+          )
+        ) {
+          remainingPayable = Math.abs(amt);
+          continue;
+        }
+
+        if (/(^VAT\b|THUE GTGT|THUE VAT|\bVAT\s*\d+%)/.test(normRow) && !/(TOTAL|TONG|INCL|EXCL|TRUOC|SAU)/.test(normRow)) {
+          vatAmount = Math.abs(amt);
+          continue;
+        }
+
+        if (
+          /(GRAND TOTAL|TOTAL FINAL SETTLEMENT|TONG GIA TRI QUYET TOAN|TOTAL.*INCL|TONG.*SAU THUE|TONG.*GOM VAT)/.test(
+            normRow
+          ) &&
+          !/(TRUOC|CHUA|EXCL|BEFORE)/.test(normRow)
+        ) {
+          grandTotalAfterVat = Math.max(grandTotalAfterVat, Math.abs(amt));
+          continue;
+        }
+
+        if (/(SUB ?TOTAL|TOTAL.*EXCL|TOTAL.*BEFORE|TONG.*TRUOC THUE|TONG.*CHUA VAT)/.test(normRow)) {
+          grandTotalPreVat = Math.max(grandTotalPreVat, Math.abs(amt));
+        }
+      }
+    }
+  }
+
+  // 2. Quét sheet BẢNG GIÁ TRỊ QUYẾT TOÁN (tách rõ phần HĐ gốc nghiệm thu vs mục APPENDIX / PHỤ LỤC HỢP ĐỒNG)
+  const scanValueSheet = (meta: ExcelSheetClassification, forceAppendixMode: boolean) => {
+    const sheet = workbook.Sheets[meta.name];
+    if (!sheet) return;
+    if (!usedSheets.includes(meta.name)) usedSheets.push(meta.name);
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+    extractedChunks.push(collectSheetTextLines(meta.name, rows, 240));
+    const matrix = buildExpandedHeaderMatrix(sheet, rows, 30);
+
+    let headerRowIdx = -1;
+    let sttCol = -1;
+    let descCol = -1;
+    let contractAmtCol = -1;
+    let actualAmtCol = -1;
+
+    for (let r = 0; r < Math.min(matrix.length - 1, 25); r++) {
+      const r0 = matrix[r] || [];
+      const r1 = matrix[r + 1] || [];
+      const maxC = Math.max(r0.length, r1.length);
+      let fStt = -1;
+      let fDesc = -1;
+      let fContractAmt = -1;
+      let fActualAmt = -1;
+      for (let c = 0; c < maxC; c++) {
+        const h = `${r0[c] || ''} ${r1[c] || ''}`.trim();
+        if (!h) continue;
+        if (fStt === -1 && /^(STT|NO\.?|ITEM|CODE)$/.test(r0[c] || r1[c] || '')) fStt = c;
+        if (fDesc === -1 && /(DESCRIPTION|NOI DUNG|HANG MUC|CONG VIEC|DIEN GIAI)/.test(h)) fDesc = c;
+        if (/(THANH TIEN|THANH GIA|AMOUNT|TOTAL|GIA TRI)/.test(h) && !/(DON GIA|UNIT PRICE)/.test(h)) {
+          if (/(CONTRACT|HOP DONG|BOQ)/.test(h) && !/(ACTUAL|THUC TE|QUYET TOAN|FINAL)/.test(h)) {
+            fContractAmt = c;
+          } else {
+            fActualAmt = c;
+          }
+        }
+      }
+      if (fDesc !== -1 && (fActualAmt !== -1 || fContractAmt !== -1)) {
+        headerRowIdx = r + 1;
+        sttCol = fStt;
+        descCol = fDesc;
+        contractAmtCol = fContractAmt;
+        actualAmtCol = fActualAmt !== -1 ? fActualAmt : fContractAmt;
+        break;
+      }
+    }
+
+    let inAppendixSection = forceAppendixMode;
+    let baseSectionSum = 0;
+    let contractOrigSum = 0;
+
+    for (let r = Math.max(0, headerRowIdx + 1); r < rows.length; r++) {
+      const row = rows[r] || [];
+      const nonEmpty = row.map((x) => String(x ?? '').trim()).filter(Boolean);
+      if (nonEmpty.length === 0) continue;
+      const rawDesc =
+        descCol !== -1 && String(row[descCol] ?? '').trim()
+          ? String(row[descCol]).trim()
+          : nonEmpty.find((s) => /[A-Za-zÀ-ỹ]/.test(s)) || '';
+      const normDesc = normalizeHeaderCell(rawDesc);
+      const normRow = normalizeHeaderCell(nonEmpty.join(' '));
+      const rawCode = sttCol !== -1 ? String(row[sttCol] ?? '').trim() : '';
+
+      // Phát hiện ranh giới mục APPENDIX / PHỤ LỤC HỢP ĐỒNG
+      if (
+        !forceAppendixMode &&
+        /(^APPENDIX\b|\bAPPENDIX\b|PHU LUC HOP DONG|PHAN PHU LUC|PHAT SINH PHU LUC)/.test(normRow) &&
+        !/(TONG CONG|GRAND TOTAL|FINAL SETTLEMENT)/.test(normRow)
+      ) {
+        inAppendixSection = true;
+        continue;
+      }
+
+      const isTotalLine = /(GRAND TOTAL|SUB ?TOTAL|^TOTAL\b|TONG CONG|TONG GIA TRI QUYET TOAN|^CONG\b)/.test(
+        normDesc
+      );
+      if (isTotalLine) {
+        const aVal = actualAmtCol !== -1 ? parseCellNumberOrNull(row[actualAmtCol]) : pickRightmostMoneyInRow(row, 0, 1000);
+        const cVal = contractAmtCol !== -1 ? parseCellNumberOrNull(row[contractAmtCol]) : null;
+        if (/(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU THUE|TONG.*GOM VAT)/.test(normRow)) {
+          if (aVal && Math.abs(aVal) > grandTotalAfterVat) grandTotalAfterVat = Math.abs(Math.round(aVal));
+          if (cVal && Math.abs(cVal) > originalContractValue) originalContractValue = Math.abs(Math.round(cVal));
+        } else if (/(HOP DONG GOC|CONTRACT BASE|PHAN HOP DONG)/.test(normRow)) {
+          if (aVal && Math.abs(aVal) > 0) contractBaseSettled = Math.abs(Math.round(aVal));
+          if (cVal && Math.abs(cVal) > 0) originalContractValue = Math.abs(Math.round(cVal));
+        } else if (/(APPENDIX|PHU LUC)/.test(normRow)) {
+          if (aVal && appendixTotalFromSummary === 0) appendixTotalFromSummary = Math.round(aVal);
+        } else if (aVal && Math.abs(aVal) > grandTotalPreVat) {
+          grandTotalPreVat = Math.abs(Math.round(aVal));
+          if (cVal && originalContractValue === 0) originalContractValue = Math.abs(Math.round(cVal));
+        }
+        continue;
+      }
+
+      const aVal = actualAmtCol !== -1 ? parseCellNumberOrNull(row[actualAmtCol]) : null;
+      const cVal = contractAmtCol !== -1 ? parseCellNumberOrNull(row[contractAmtCol]) : null;
+      if (!rawDesc || aVal === null || Math.abs(aVal) < 1) continue;
+      if (/(OPTIONAL|TUY CHON|VAT\s*\d|%)/.test(normDesc)) continue;
+
+      if (inAppendixSection) {
+        // CHỈ các đầu việc dưới mục APPENDIX / PHỤ LỤC HỢP ĐỒNG mới đưa vào variations!
+        const signed = Math.round(aVal);
+        variations.push({
+          code: rawCode || `APP-${String(variations.length + 1).padStart(2, '0')}`,
+          description: rawDesc,
+          adjustmentType: signed < 0 ? 'DECREASE' : 'INCREASE',
+          amount: Math.abs(signed),
+        });
+      } else {
+        baseSectionSum += Math.round(aVal);
+        if (cVal !== null) contractOrigSum += Math.round(cVal);
+      }
+    }
+
+    if (contractBaseSettled === 0 && baseSectionSum > 0) {
+      contractBaseSettled = Math.round(baseSectionSum);
+    }
+    if (originalContractValue === 0 && contractOrigSum > 0) {
+      originalContractValue = Math.round(contractOrigSum);
+    }
+  };
+
+  if (valueSheetMeta) scanValueSheet(valueSheetMeta, false);
+  if (appendixSheetMeta) scanValueSheet(appendixSheetMeta, true);
+
+  if (alreadyPaidByClient === 0 && paidIndividualSum > 0) {
+    alreadyPaidByClient = paidIndividualSum;
+  }
+
+  const variationsSum = variations.reduce(
+    (s, v) => s + (v.adjustmentType === 'DECREASE' ? -v.amount : v.amount),
+    0
+  );
+  const totalVariationsAmount =
+    variations.length > 0 ? variationsSum : appendixTotalFromSummary;
+
+  if (grandTotalAfterVat === 0 && grandTotalPreVat > 0) {
+    grandTotalAfterVat = vatAmount > 0 ? grandTotalPreVat + vatAmount : grandTotalPreVat;
+  }
+  const grandTotalSettlement =
+    grandTotalAfterVat ||
+    grandTotalPreVat ||
+    Math.max(0, contractBaseSettled + totalVariationsAmount);
+
+  if (grandTotalSettlement <= 0 && contractBaseSettled <= 0) return null;
+
+  if (contractBaseSettled === 0 && grandTotalSettlement > 0) {
+    contractBaseSettled = Math.max(0, grandTotalSettlement - totalVariationsAmount);
+  }
+  if (originalContractValue === 0) {
+    originalContractValue = contractBaseSettled;
+  }
+
+  const effectiveRemaining =
+    remainingPayable > 0
+      ? remainingPayable
+      : Math.max(
+          0,
+          grandTotalSettlement - alreadyPaidByClient - liquidationDeductionAmount - retainedWarrantyAmount
+        );
+
+  const normalizedVariations =
+    variations.length > 0
+      ? variations
+      : totalVariationsAmount !== 0
+      ? [
+          {
+            code: 'APPENDIX',
+            description: 'Phụ lục hợp đồng / Phát sinh (Appendix)',
+            adjustmentType: totalVariationsAmount < 0 ? ('DECREASE' as const) : ('INCREASE' as const),
+            amount: Math.abs(totalVariationsAmount),
+          },
+        ]
+      : [];
+
+  return {
+    detectedTemplate: 'DREAM_GAMES_FINAL_SETTLEMENT',
+    selectedSheetNames: usedSheets,
+    originalContractValue,
+    contractBaseSettled,
+    variations: normalizedVariations,
+    totalVariationsAmount,
+    discountAmount: 0,
+    grandTotalSettlement,
+    totalBeforeDiscount: grandTotalSettlement,
+    preVatSettlementValue: grandTotalPreVat || grandTotalSettlement,
+    vatPercent,
+    vatAmount,
+    afterVatSettlementValue: grandTotalAfterVat || grandTotalSettlement,
+    retainedWarrantyAmount,
+    alreadyPaidByClient,
+    penaltyDeductionAmount: liquidationDeductionAmount,
+    liquidationDeductionAmount,
+    remainingPayable: effectiveRemaining,
+    discrepancies: [],
+    extractedText: extractedChunks.join('\n\n'),
+  };
+}
+
+/**
+ * Bộ đọc Excel BOQ Quyết toán xác định (deterministic) hỗ trợ đầy đủ 4 mẫu chuẩn của Nikkoh:
+ * - Bộ lọc sheet thông minh: chỉ đọc sheet quyết toán chính thức, bỏ qua KL-03, Tầng 8, 9, 10..., sheet nháp.
+ * - Mẫu 1: SLHĐ vs SLTT & D. CÁC CÔNG VIỆC PHÁT SINH (Star Kitchen) — cấm đẩy dòng có SLHĐ > 0 vào Phát sinh.
+ * - Mẫu 2: 3 cụm cột CONTRACT vs ACTUAL vs DIFFERENCE (AEON Mall — BALANCE SHEET).
+ * - Mẫu 3: FINAL SETTLEMENT + BẢNG GIÁ TRỊ QUYẾT TOÁN + APPENDIX (Dream Games).
+ * - Mẫu 4: QT-02.1 + QT-02.2 + CV-01 (Golden Gate — đối chiếu chéo H trên CV-01 với I4 trên QT-02.1).
  */
 async function parseExcelBoqSettlementDeterministic(
   file: File
@@ -2863,10 +4110,29 @@ async function parseExcelBoqSettlementDeterministic(
     const workbook = XLSX.read(buffer, { type: 'array' });
     if (!workbook.SheetNames.length) return null;
 
+    // 0. Bộ lọc sheet thông minh: CHỈ đọc sheet quyết toán chính thức, bỏ qua KL-03 / Tầng / sheet nháp
+    const relevantSheets = selectRelevantExcelSheets(workbook, {
+      settlementMode: true,
+      maxSheets: 8,
+    });
+    if (relevantSheets.length === 0) return null;
+
+    // Ưu tiên phát hiện chính xác theo thứ tự đặc trưng nhất: Mẫu 4 (GGG) -> Mẫu 2 (AEON) -> Mẫu 3 (Dream Games) -> Mẫu 1 (Star Kitchen)
+    const gggResult = parseGggQt02Cv01Settlement(workbook, relevantSheets);
+    if (gggResult) return gggResult;
+
+    const aeonResult = parseAeonBalanceSheetSettlement(workbook, relevantSheets);
+    if (aeonResult) return aeonResult;
+
+    const dreamGamesResult = parseDreamGamesFinalSettlement(workbook, relevantSheets);
+    if (dreamGamesResult) return dreamGamesResult;
+
+    // Mẫu 1 (Star Kitchen SLHĐ vs SLTT) & Fallback tổng quát trên các sheet đã lọc
     let bestResult: DeterministicBoqSettlementResult | null = null;
     let bestScore = -1;
 
-    for (const sheetName of workbook.SheetNames) {
+    for (const meta of relevantSheets) {
+      const sheetName = meta.name;
       const sheet = workbook.Sheets[sheetName];
       if (!sheet) continue;
       const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
@@ -2875,6 +4141,8 @@ async function parseExcelBoqSettlementDeterministic(
         defval: '',
       });
       if (rows.length < 3) continue;
+
+      const headerMatrix = buildExpandedHeaderMatrix(sheet, rows, 42);
 
       // 1. Tìm hàng tiêu đề cột (quét 40 dòng đầu)
       let headerRowIdx = -1;
@@ -2885,10 +4153,10 @@ async function parseExcelBoqSettlementDeterministic(
       let unitPriceCol = -1;
       const amountCols: Array<{ col: number; label: string; isActualHint: boolean; isContractHint: boolean }> = [];
 
-      const scanLimit = Math.min(rows.length, 40);
+      const scanLimit = Math.min(headerMatrix.length, 40);
       for (let r = 0; r < scanLimit; r++) {
-        const row = rows[r] || [];
-        const nextRow = rows[r + 1] || [];
+        const rowTop = headerMatrix[r] || [];
+        const rowSub = headerMatrix[r + 1] || [];
         let foundSlhd = -1;
         let foundSltt = -1;
         let foundDesc = -1;
@@ -2896,10 +4164,10 @@ async function parseExcelBoqSettlementDeterministic(
         let foundUnitPrice = -1;
         const foundAmounts: typeof amountCols = [];
 
-        const maxCols = Math.max(row.length, nextRow.length);
+        const maxCols = Math.max(rowTop.length, rowSub.length);
         for (let c = 0; c < maxCols; c++) {
-          const cellTop = normalizeHeaderCell(row[c]);
-          const cellSub = normalizeHeaderCell(nextRow[c]);
+          const cellTop = rowTop[c] || '';
+          const cellSub = rowSub[c] || '';
           const combined = `${cellTop} ${cellSub}`.trim();
           if (!combined) continue;
 
@@ -2971,22 +4239,23 @@ async function parseExcelBoqSettlementDeterministic(
         }
       }
 
-      // Chọn cột Thành tiền Quyết toán (ưu tiên cột có chữ TT/Thực tế/Quyết toán, hoặc cột Thành tiền phải nhất)
+      // Chọn cột Thành tiền Quyết toán & cột Thành tiền HĐ gốc
       let settlementAmountCol = -1;
+      let contractAmountCol = -1;
       if (amountCols.length > 0) {
         const explicitActual = amountCols.find((a) => a.isActualHint && !a.isContractHint);
+        const explicitContract = amountCols.find((a) => a.isContractHint && !a.isActualHint);
         settlementAmountCol = explicitActual
           ? explicitActual.col
           : amountCols[amountCols.length - 1].col;
+        contractAmountCol = explicitContract ? explicitContract.col : -1;
       }
 
-      // Hàm lấy số tiền có nghĩa lớn nhất trên một dòng tổng kết (bên phải nhãn)
       const pickRowSummaryAmount = (row: unknown[], labelColIdx: number): number => {
         if (settlementAmountCol !== -1) {
           const direct = parseCellNumberOrNull(row[settlementAmountCol]);
           if (direct !== null && Math.abs(direct) > 0) return Math.round(direct);
         }
-        // Quét từ phải sang trái để lấy tổng cuối cùng của dòng
         for (let c = row.length - 1; c > labelColIdx; c--) {
           const val = parseCellNumberOrNull(row[c]);
           if (val !== null && Math.abs(val) >= 1000) {
@@ -2997,9 +4266,15 @@ async function parseExcelBoqSettlementDeterministic(
       };
 
       let inVariationSection = false;
+      let originalContractValue = 0;
+      let contractItemsOrigSum = 0;
+      let baseItemsActualSum = 0;
       let totalBeforeDiscount = 0;
       let discountAmount = 0;
       let grandTotalSettlement = 0;
+      let vatPercent = 0;
+      let vatAmount = 0;
+      let afterVatGrandTotal = 0;
       let variationSectionSubtotal = 0;
       let baseSectionsSubtotal = 0;
       const variations: ParsedSettlementVariationItem[] = [];
@@ -3007,6 +4282,22 @@ async function parseExcelBoqSettlementDeterministic(
       const textLines: string[] = [`=== SHEET: ${sheetName} ===`];
 
       const startRow = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
+
+      // Quét phần đầu file (trước header) để lấy ô "Giá trị hợp đồng" (Mẫu 1 Star Kitchen)
+      for (let r = 0; r < Math.min(rows.length, Math.max(startRow, 20)); r++) {
+        const row = rows[r] || [];
+        const joined = normalizeHeaderCell(row.map((x) => String(x ?? '')).join(' '));
+        if (
+          /(GIA TRI HOP DONG|CONTRACT VALUE|TONG GIA TRI HD)/.test(joined) &&
+          !/(QUYET TOAN|PHU LUC|PHAT SINH|THANH TOAN)/.test(joined)
+        ) {
+          const labelC = row.findIndex((x) => /GIA TRI|CONTRACT/i.test(normalizeHeaderCell(x)));
+          const val = pickRightmostMoneyInRow(row, Math.max(0, labelC), 1000);
+          if (val && val > 0) {
+            originalContractValue = Math.abs(val);
+          }
+        }
+      }
 
       for (let r = 0; r < rows.length; r++) {
         const row = rows[r] || [];
@@ -3019,7 +4310,6 @@ async function parseExcelBoqSettlementDeterministic(
         }
         if (r < startRow) continue;
 
-        // Tìm nhãn mô tả dòng
         const rawDesc =
           descCol !== -1 && String(row[descCol] ?? '').trim()
             ? String(row[descCol]).trim()
@@ -3029,12 +4319,22 @@ async function parseExcelBoqSettlementDeterministic(
         const rawCode = sttCol !== -1 ? String(row[sttCol] ?? '').trim() : '';
         const normCode = normalizeHeaderCell(rawCode);
 
-        // Xác định cột chứa nhãn tổng kết
+        // Kiểm tra ô "Giá trị hợp đồng" ở cuối hoặc giữa bảng (nếu chưa tìm thấy ở phần đầu)
+        if (
+          originalContractValue === 0 &&
+          /(^GIA TRI HOP DONG\b|GIA TRI HOP DONG DA KY|GIA TRI HOP DONG GOC)/.test(normRowJoined) &&
+          !/(QUYET TOAN|PHAT SINH|PHU LUC)/.test(normRowJoined)
+        ) {
+          const amt = Math.abs(pickRowSummaryAmount(row, 0));
+          if (amt > 0) originalContractValue = amt;
+          continue;
+        }
+
         let summaryLabelCol = -1;
         for (let c = 0; c < row.length; c++) {
           const normCell = normalizeHeaderCell(row[c]);
           if (
-            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|DISCOUNT|GIAM GIA|CHIET KHAU|^TOTAL$|TONG CONG|SUB TOTAL|SUBTOTAL)/.test(
+            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|DISCOUNT|GIAM GIA|CHIET KHAU|^TOTAL$|TONG CONG|SUB TOTAL|SUBTOTAL|THUE GTGT|\bVAT\b)/.test(
               normCell
             )
           ) {
@@ -3043,7 +4343,22 @@ async function parseExcelBoqSettlementDeterministic(
           }
         }
 
-        // Nhận diện các dòng tổng kết ở cuối bảng
+        const isVatLine =
+          /(^VAT\b|\bVAT\s*\d|THUE GTGT|THUE VAT)/.test(normDesc) &&
+          !/(GRAND TOTAL|TONG CONG|SAU THUE|TRUOC THUE)/.test(normDesc);
+        if (isVatLine) {
+          const rate = extractVatRateFromText(normRowJoined);
+          if (rate > 0) vatPercent = rate;
+          const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
+          if (amt > 0) vatAmount = amt;
+          continue;
+        }
+
+        const isAfterVatTotalLine =
+          /(TONG CONG SAU THUE|TONG.*SAU VAT|TONG.*GOM VAT|TOTAL.*INCL.*VAT|GRAND TOTAL.*VAT)/.test(
+            normRowJoined
+          ) && !/(TRUOC|CHUA|EXCL)/.test(normRowJoined);
+
         const isGrandTotalRow =
           /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG QUYET TOAN|TONG CONG SAU GIAM GIA|TONG SAU GIAM GIA|TONG THANH TOAN QUYET TOAN|FINAL SETTLEMENT)/.test(
             normRowJoined
@@ -3056,6 +4371,7 @@ async function parseExcelBoqSettlementDeterministic(
 
         const isTotalRow =
           !isGrandTotalRow &&
+          !isAfterVatTotalLine &&
           !isDiscountRow &&
           (/(^TOTAL\b|\bTOTAL\b|^TONG CONG\b|^CONG\b|TONG GIA TRI TRUOC GIAM|SUB ?TOTAL)/.test(
             normDesc
@@ -3064,6 +4380,12 @@ async function parseExcelBoqSettlementDeterministic(
               /^(TOTAL|TONG CONG|TONG|SUB ?TOTAL|TONG PHAT SINH)/.test(
                 normalizeHeaderCell(row[summaryLabelCol])
               )));
+
+        if (isAfterVatTotalLine) {
+          const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
+          if (amt > 0) afterVatGrandTotal = amt;
+          continue;
+        }
 
         if (isGrandTotalRow) {
           const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
@@ -3084,8 +4406,11 @@ async function parseExcelBoqSettlementDeterministic(
               variationSectionSubtotal = amt;
             } else if (/(HOP DONG GOC|PHAN HOP DONG|CONTRACT BASE|A\+B|A \+ B)/.test(normRowJoined)) {
               baseSectionsSubtotal = amt;
-            } else if (inVariationSection && variationSectionSubtotal === 0 && amt < (totalBeforeDiscount || Infinity)) {
-              // Subtotal của riêng mục D (Phát sinh) nếu chưa tới tổng chung
+            } else if (
+              inVariationSection &&
+              variationSectionSubtotal === 0 &&
+              amt < (totalBeforeDiscount || Infinity)
+            ) {
               if (/^(CONG|SUB ?TOTAL|TONG MUC|TONG PHAN|TONG D|TONG PHAT SINH)/.test(normDesc)) {
                 variationSectionSubtotal = amt;
               } else {
@@ -3098,7 +4423,7 @@ async function parseExcelBoqSettlementDeterministic(
           continue;
         }
 
-        // Nhận diện tiêu đề nhóm (A., B., C., D. CÁC CÔNG VIỆC PHÁT SINH...)
+        // Nhận diện tiêu đề nhóm phát sinh (VD: D. CÁC CÔNG VIỆC PHÁT SINH)
         const isVariationSectionHeader =
           /(CAC CONG VIEC PHAT SINH|HANG MUC PHAT SINH|PHAN PHAT SINH|CONG VIEC PHAT SINH|VARIATION WORK|ADDITIONAL WORK|EXTRA WORK|PHU LUC PHAT SINH)/.test(
             normRowJoined
@@ -3110,7 +4435,6 @@ async function parseExcelBoqSettlementDeterministic(
           continue;
         }
 
-        // Nếu sang nhóm chữ cái mới không phải phát sinh (VD: E. BẢO HÀNH / TỔNG HỢP)
         if (
           inVariationSection &&
           /^[A-Z]\.?$/.test(normCode) &&
@@ -3121,7 +4445,6 @@ async function parseExcelBoqSettlementDeterministic(
           continue;
         }
 
-        // Đọc số liệu dòng chi tiết
         const slhdVal = slhdCol !== -1 ? parseCellNumberOrNull(row[slhdCol]) : null;
         const slttVal = slttCol !== -1 ? parseCellNumberOrNull(row[slttCol]) : null;
         const unitPriceVal = unitPriceCol !== -1 ? parseCellNumberOrNull(row[unitPriceCol]) : null;
@@ -3132,13 +4455,35 @@ async function parseExcelBoqSettlementDeterministic(
           lineAmount = Math.round(slttVal * unitPriceVal);
         }
 
-        // Bỏ qua dòng không có tên hạng mục hoặc thành tiền = 0 hoặc dòng tiêu đề con không có đơn giá & SL
+        // Cộng dồn giá trị HĐ gốc cho các dòng có SLHĐ > 0 (dự phòng nếu không có ô "Giá trị hợp đồng")
+        if (slhdVal !== null && slhdVal > 0) {
+          const origLine =
+            contractAmountCol !== -1
+              ? parseCellNumberOrNull(row[contractAmountCol])
+              : unitPriceVal !== null
+              ? Math.round(slhdVal * unitPriceVal)
+              : null;
+          if (origLine !== null && origLine > 0) {
+            contractItemsOrigSum += Math.round(origLine);
+          }
+        }
+
         if (!rawDesc || lineAmount === null || Math.abs(lineAmount) < 1) continue;
         if (/(OPTIONAL|TUY CHON|KHONG THUC HIEN)/.test(normDesc)) continue;
 
         const isGroupSubtotalLine =
           /^[IVX]+\.?$/.test(normCode) && slttVal === null && unitPriceVal === null;
         if (isGroupSubtotalLine) continue;
+
+        // QUY TẮC BẮT BUỘC MẪU 1 (STAR KITCHEN):
+        // Mọi dòng đã có trong Hợp đồng (SLHĐ > 0) — kể cả có chênh lệch khối lượng SLTT - SLHĐ —
+        // PHẢI thuộc mục (2) Nghiệm thu HĐ gốc, TUYỆT ĐỐI KHÔNG ĐẨY VÀO MỤC PHÁT SINH!
+        const hasOriginalContractQty = slhdCol !== -1 && slhdVal !== null && slhdVal > 0;
+
+        if (hasOriginalContractQty) {
+          baseItemsActualSum += Math.round(lineAmount);
+          continue;
+        }
 
         const isZeroContractQtyExtra =
           slhdCol !== -1 &&
@@ -3149,12 +4494,12 @@ async function parseExcelBoqSettlementDeterministic(
           Math.abs(lineAmount) > 0;
 
         const isVariationRow =
-          inVariationSection ||
-          isZeroContractQtyExtra ||
-          (/^PHAT SINH\b/.test(normDesc) && slttVal !== null && slttVal > 0);
+          !hasOriginalContractQty &&
+          (inVariationSection ||
+            isZeroContractQtyExtra ||
+            (/^PHAT SINH\b/.test(normDesc) && slttVal !== null && slttVal > 0));
 
         if (isVariationRow && !seenVariationRowIndexes.has(r)) {
-          // Tránh bắt nhầm dòng tổng của chính nhóm D (không có SLTT và đơn giá, nhưng có tổng lớn bằng tổng các dòng con)
           if (slttVal === null && unitPriceVal === null && slhdVal === null) {
             if (inVariationSection && variationSectionSubtotal === 0 && Math.abs(lineAmount) > 0) {
               variationSectionSubtotal = Math.abs(Math.round(lineAmount));
@@ -3172,6 +4517,8 @@ async function parseExcelBoqSettlementDeterministic(
             adjustmentType: signedAmt < 0 ? 'DECREASE' : 'INCREASE',
             amount: Math.abs(signedAmt),
           });
+        } else if (slttVal !== null && slttVal > 0) {
+          baseItemsActualSum += Math.round(lineAmount);
         }
       }
 
@@ -3186,6 +4533,10 @@ async function parseExcelBoqSettlementDeterministic(
         grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
       }
 
+      const preVatFinal = grandTotalSettlement;
+      const finalAuthoritativeTotal =
+        afterVatGrandTotal > 0 ? afterVatGrandTotal : grandTotalSettlement;
+
       let contractBaseSettled = baseSectionsSubtotal;
       if (contractBaseSettled <= 0) {
         if (totalBeforeDiscount > 0) {
@@ -3195,26 +4546,52 @@ async function parseExcelBoqSettlementDeterministic(
             0,
             grandTotalSettlement + discountAmount - effectiveVariationsTotal
           );
+        } else if (baseItemsActualSum > 0) {
+          contractBaseSettled = Math.round(baseItemsActualSum);
         }
       }
 
+      if (originalContractValue <= 0 && contractItemsOrigSum > 0) {
+        originalContractValue = Math.round(contractItemsOrigSum);
+      }
+
+      const isStarKitchenPattern =
+        (slhdCol !== -1 && slttCol !== -1) ||
+        (discountAmount > 0 && grandTotalSettlement > 0);
+
       const sheetScore =
-        (grandTotalSettlement > 0 ? 5 : 0) +
+        (finalAuthoritativeTotal > 0 ? 5 : 0) +
         (totalBeforeDiscount > 0 ? 3 : 0) +
         (discountAmount > 0 ? 2 : 0) +
         (variations.length > 0 ? 4 + Math.min(variations.length, 10) : 0) +
-        (slhdCol !== -1 && slttCol !== -1 ? 4 : 0) +
-        (/(QUYET TOAN|SETTLEMENT|BOQ|TONG HOP)/.test(normalizeHeaderCell(sheetName)) ? 3 : 0);
+        (slhdCol !== -1 && slttCol !== -1 ? 6 : 0) +
+        (meta.settlementScore > 0 ? Math.min(10, Math.round(meta.settlementScore / 15)) : 0);
 
-      if (sheetScore > bestScore && (grandTotalSettlement > 0 || contractBaseSettled > 0 || variations.length > 0)) {
+      if (
+        sheetScore > bestScore &&
+        (finalAuthoritativeTotal > 0 || contractBaseSettled > 0 || variations.length > 0)
+      ) {
         bestScore = sheetScore;
         bestResult = {
+          detectedTemplate: isStarKitchenPattern ? 'STAR_KITCHEN_SLHD_SLTT' : 'GENERIC',
+          selectedSheetNames: [sheetName],
+          originalContractValue: Math.round(originalContractValue || contractBaseSettled),
           contractBaseSettled: Math.round(contractBaseSettled),
           variations,
           totalVariationsAmount: Math.round(effectiveVariationsTotal),
           discountAmount: Math.round(discountAmount),
-          grandTotalSettlement: Math.round(grandTotalSettlement),
+          grandTotalSettlement: Math.round(finalAuthoritativeTotal),
           totalBeforeDiscount: Math.round(totalBeforeDiscount),
+          preVatSettlementValue: Math.round(preVatFinal),
+          vatPercent,
+          vatAmount: Math.round(vatAmount),
+          afterVatSettlementValue: Math.round(afterVatGrandTotal || finalAuthoritativeTotal),
+          retainedWarrantyAmount: 0,
+          alreadyPaidByClient: 0,
+          penaltyDeductionAmount: 0,
+          liquidationDeductionAmount: 0,
+          remainingPayable: 0,
+          discrepancies: [],
           extractedText: textLines.join('\n'),
         };
       }
@@ -3228,8 +4605,8 @@ async function parseExcelBoqSettlementDeterministic(
 }
 
 /**
- * Đọc chuẩn xác File Bảng giá trị Quyết toán BOQ (Excel .xlsx/.xls/.csv hoặc .pdf/ảnh):
- * Kết hợp bộ đọc BOQ Excel xác định (SLHĐ/SLTT/PHÁT SINH/DISCOUNT/GRAND TOTAL) với Gemini AI.
+ * Đọc chuẩn xác File Bảng Quyết toán / Phụ lục / ĐNTT (Excel .xlsx/.xls/.csv hoặc .pdf/ảnh):
+ * Kết hợp bộ lọc sheet thông minh + bộ đọc xác định 4 mẫu chuẩn Nikkoh với Gemini AI.
  */
 export async function parseSettlementReport(
   file: File,
@@ -3238,20 +4615,20 @@ export async function parseSettlementReport(
 ): Promise<{ ok: boolean; data?: SettlementSheetExtractResult; error?: string }> {
   onProgress?.({
     stage: 'extracting',
-    message: 'Đang đọc cấu trúc Bảng Quyết toán BOQ...',
+    message: 'Đang lọc sheet Quyết toán chính thức & nhận diện mẫu Nikkoh...',
     percent: 15,
   });
 
-  // 1. Đọc trực tiếp Excel BOQ nếu là file bảng tính
+  // 1. Đọc trực tiếp Excel theo 4 mẫu chuẩn Nikkoh (bỏ qua KL-03, Tầng 8, 9, 10..., sheet nháp)
   const excelBoq = await parseExcelBoqSettlementDeterministic(file);
 
-  // 2. Gọi AI để phân tích ngữ nghĩa & đối chiếu chéo với Hợp đồng/BOQ gốc
+  // 2. Gọi AI để phân tích ngữ nghĩa & đối chiếu chéo với Hợp đồng/BOQ gốc (chỉ gửi các sheet quyết toán chính thức)
   let aiData: Record<string, unknown> | undefined;
   let aiError: string | undefined;
   let inputDocText: string | undefined;
 
   try {
-    const input = await fileToAiInput(file, onProgress);
+    const input = await fileToAiInput(file, onProgress, { settlementMode: true });
     inputDocText = input.documentText;
     const contractBaseline = project
       ? buildContractBaseline(project, {
@@ -3287,7 +4664,30 @@ export async function parseSettlementReport(
     };
   }
 
-  // 3. Chuẩn hóa danh sách phát sinh từ AI
+  // Xác định mẫu quyết toán nhận diện được
+  const normalizeTemplateKey = (raw: unknown): NikkohSettlementTemplateType | undefined => {
+    const s = String(raw ?? '').trim().toUpperCase();
+    if (
+      s === 'STAR_KITCHEN_SLHD_SLTT' ||
+      s === 'AEON_BALANCE_SHEET' ||
+      s === 'DREAM_GAMES_FINAL_SETTLEMENT' ||
+      s === 'GGG_QT02_CV01' ||
+      s === 'GENERIC'
+    ) {
+      return s;
+    }
+    return undefined;
+  };
+  const detectedTemplate: NikkohSettlementTemplateType =
+    excelBoq && excelBoq.detectedTemplate !== 'GENERIC'
+      ? excelBoq.detectedTemplate
+      : normalizeTemplateKey(aiData?.detectedTemplate) ?? excelBoq?.detectedTemplate ?? 'GENERIC';
+  const detectedTemplateLabel = NIKKOH_SETTLEMENT_TEMPLATE_LABELS[detectedTemplate];
+  const isStrongExcelTemplate = Boolean(
+    excelBoq && excelBoq.detectedTemplate !== 'GENERIC' && excelBoq.grandTotalSettlement > 0
+  );
+
+  // 3. Chuẩn hóa danh sách phát sinh từ AI (lọc chặt không cho dòng SLHĐ > 0 lọt vào phát sinh Mẫu 1)
   const aiVariations: ParsedSettlementVariationItem[] = [];
   if (aiData && Array.isArray(aiData.variations)) {
     for (let idx = 0; idx < aiData.variations.length; idx++) {
@@ -3296,6 +4696,10 @@ export async function parseSettlementReport(
       const rec = raw as Record<string, unknown>;
       const amt = Math.round(Math.abs(parseFlexibleVndNumber(rec.amount)));
       if (amt <= 0) continue;
+      const cQty = parseCellNumberOrNull(rec.contractQty) ?? undefined;
+      if (detectedTemplate === 'STAR_KITCHEN_SLHD_SLTT' && cQty !== undefined && cQty > 0) {
+        continue;
+      }
       const desc =
         typeof rec.description === 'string' && rec.description.trim()
           ? rec.description.trim()
@@ -3306,7 +4710,7 @@ export async function parseSettlementReport(
             ? rec.code.trim()
             : `PS-${String(idx + 1).padStart(2, '0')}`,
         description: desc,
-        contractQty: parseCellNumberOrNull(rec.contractQty) ?? undefined,
+        contractQty: cQty,
         actualQty: parseCellNumberOrNull(rec.actualQty) ?? undefined,
         unitPrice: parseCellNumberOrNull(rec.unitPrice) ?? undefined,
         adjustmentType: rec.adjustmentType === 'DECREASE' ? 'DECREASE' : 'INCREASE',
@@ -3340,11 +4744,12 @@ export async function parseSettlementReport(
 
   const aiParsedVariations = aiVariations.length > 0 ? aiVariations : aiLegacyAddenda;
 
-  // Chọn bộ variations đầy đủ nhất: nếu Excel BOQ đọc được nhiều dòng phát sinh (SLHĐ=0, SLTT>0 & nhóm PHÁT SINH) hơn AI hoặc AI bỏ sót -> ưu tiên Excel BOQ
+  // Khi Excel đọc khớp 1 trong 4 mẫu chuẩn Nikkoh -> ưu tiên danh sách phát sinh chính xác từ ô Excel
   const variations: ParsedSettlementVariationItem[] =
     excelBoq &&
     excelBoq.variations.length > 0 &&
-    (aiParsedVariations.length === 0 ||
+    (isStrongExcelTemplate ||
+      aiParsedVariations.length === 0 ||
       excelBoq.variations.length >= aiParsedVariations.length)
       ? excelBoq.variations
       : aiParsedVariations;
@@ -3358,7 +4763,9 @@ export async function parseSettlementReport(
     ? Math.round(parseFlexibleVndNumber(aiData.totalVariationsAmount))
     : 0;
   const totalVariationsAmount =
-    variations.length > 0
+    isStrongExcelTemplate && excelBoq && excelBoq.totalVariationsAmount !== 0
+      ? excelBoq.totalVariationsAmount
+      : variations.length > 0
       ? computedVariationsNet
       : aiTotalVariations !== 0
       ? aiTotalVariations
@@ -3368,7 +4775,9 @@ export async function parseSettlementReport(
     ? Math.max(0, Math.round(Math.abs(parseFlexibleVndNumber(aiData.discountAmount))))
     : 0;
   const discountAmount =
-    aiDiscount > 0 ? aiDiscount : excelBoq?.discountAmount ?? 0;
+    excelBoq && excelBoq.discountAmount > 0
+      ? excelBoq.discountAmount
+      : aiDiscount;
 
   const aiGrandTotal = aiData
     ? Math.max(
@@ -3386,6 +4795,14 @@ export async function parseSettlementReport(
         : excelBoq.grandTotalSettlement
       : aiGrandTotal;
 
+  const aiOriginalContract = aiData
+    ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.originalContractValue)))
+    : 0;
+  const originalContractValue =
+    excelBoq && excelBoq.originalContractValue > 0
+      ? excelBoq.originalContractValue
+      : aiOriginalContract;
+
   const aiContractBase = aiData
     ? Math.max(
         0,
@@ -3397,9 +4814,12 @@ export async function parseSettlementReport(
     : 0;
 
   let contractBaseSettled =
-    aiContractBase > 0 ? aiContractBase : excelBoq?.contractBaseSettled ?? 0;
+    isStrongExcelTemplate && excelBoq && excelBoq.contractBaseSettled > 0
+      ? excelBoq.contractBaseSettled
+      : aiContractBase > 0
+      ? aiContractBase
+      : excelBoq?.contractBaseSettled ?? 0;
 
-  // Nếu AI trả contractBaseSettled bằng luôn grandTotal dù có phát sinh/giảm giá, tính lại từ Excel BOQ hoặc ngược từ GRAND TOTAL
   if (
     grandTotalSettlement > 0 &&
     (contractBaseSettled === 0 ||
@@ -3421,15 +4841,49 @@ export async function parseSettlementReport(
       ? grandTotalSettlement
       : Math.max(0, contractBaseSettled + totalVariationsAmount - discountAmount);
 
-  const retainedWarrantyAmount = aiData
-    ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.retainedWarrantyAmount)))
-    : 0;
-  const alreadyPaidByClient = aiData
-    ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.alreadyPaidByClient)))
-    : 0;
-  const remainingPayable = aiData
-    ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.remainingPayable)))
-    : 0;
+  const preVatSettlementValue =
+    (excelBoq && excelBoq.preVatSettlementValue > 0 ? excelBoq.preVatSettlementValue : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.preVatSettlementValue))) : 0) ||
+    undefined;
+  const vatPercent =
+    (excelBoq && excelBoq.vatPercent > 0 ? excelBoq.vatPercent : 0) ||
+    (aiData ? Math.max(0, Number(aiData.vatPercent) || 0) : 0) ||
+    undefined;
+  const vatAmount =
+    (excelBoq && excelBoq.vatAmount > 0 ? excelBoq.vatAmount : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.vatAmount))) : 0) ||
+    undefined;
+  const afterVatSettlementValue =
+    (excelBoq && excelBoq.afterVatSettlementValue > 0 ? excelBoq.afterVatSettlementValue : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.afterVatSettlementValue))) : 0) ||
+    undefined;
+
+  const retainedWarrantyAmount =
+    (excelBoq && excelBoq.retainedWarrantyAmount > 0 ? excelBoq.retainedWarrantyAmount : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.retainedWarrantyAmount))) : 0);
+  const alreadyPaidByClient =
+    (excelBoq && excelBoq.alreadyPaidByClient > 0 ? excelBoq.alreadyPaidByClient : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.alreadyPaidByClient))) : 0);
+  const penaltyDeductionAmount =
+    excelBoq && detectedTemplate === 'GGG_QT02_CV01'
+      ? excelBoq.penaltyDeductionAmount
+      : (excelBoq && excelBoq.penaltyDeductionAmount > 0 ? excelBoq.penaltyDeductionAmount : 0) ||
+        (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.penaltyDeductionAmount))) : 0);
+  const liquidationDeductionAmount =
+    (excelBoq && excelBoq.liquidationDeductionAmount > 0 ? excelBoq.liquidationDeductionAmount : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.liquidationDeductionAmount))) : 0);
+  const remainingPayable =
+    (excelBoq && excelBoq.remainingPayable > 0 ? excelBoq.remainingPayable : 0) ||
+    (aiData ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.remainingPayable))) : 0) ||
+    (alreadyPaidByClient > 0 || retainedWarrantyAmount > 0 || penaltyDeductionAmount > 0 || liquidationDeductionAmount > 0
+      ? Math.max(
+          0,
+          finalSettlementValue -
+            alreadyPaidByClient -
+            retainedWarrantyAmount -
+            Math.max(penaltyDeductionAmount, liquidationDeductionAmount)
+        )
+      : 0);
 
   const addenda = variations.map((v, idx) => ({
     addendumNumber: v.code || `PS-${String(idx + 1).padStart(2, '0')}`,
@@ -3438,8 +4892,9 @@ export async function parseSettlementReport(
     amount: Math.abs(v.amount),
   }));
 
-  const discrepancies: StageFormCheckIssue[] =
-    aiData && Array.isArray(aiData.discrepancies)
+  const discrepancies: StageFormCheckIssue[] = [
+    ...(excelBoq?.discrepancies ?? []),
+    ...(aiData && Array.isArray(aiData.discrepancies)
       ? normalizeAuditIssues(aiData.discrepancies).map((d, idx) => ({
           id: d.id || `sett-disc-${idx}-${Date.now()}`,
           kind: 'mismatch' as const,
@@ -3450,12 +4905,18 @@ export async function parseSettlementReport(
           categoryLabel: 'Đối chiếu Bảng quyết toán vs HĐ & BOQ',
           status: 'pending' as const,
         }))
-      : [];
+      : []),
+  ];
 
   // Kiểm tra công thức cộng trừ Bảng quyết toán: HĐ gốc nghiệm thu + Phát sinh - Giảm giá = Tổng Quyết toán
   if (contractBaseSettled > 0 && finalSettlementValue > 0) {
     const expectedFinal = contractBaseSettled + totalVariationsAmount - discountAmount;
-    if (Math.abs(expectedFinal - finalSettlementValue) > 1000) {
+    // Cho phép trường hợp Mẫu 2 AEON khi variations là hạng mục trước VAT còn grandTotal là sau VAT
+    const matchesPreVat =
+      preVatSettlementValue !== undefined &&
+      preVatSettlementValue > 0 &&
+      Math.abs(expectedFinal - preVatSettlementValue) <= 1000;
+    if (Math.abs(expectedFinal - finalSettlementValue) > 1000 && !matchesPreVat) {
       discrepancies.push({
         id: `sett-math-final-${Date.now()}`,
         kind: 'mismatch',
@@ -3485,24 +4946,46 @@ export async function parseSettlementReport(
       : undefined);
 
   const summaryParts = [
-    `HĐ gốc NT: ${contractBaseSettled.toLocaleString('vi-VN')} đ`,
-    variations.length > 0
-      ? `Phát sinh (${variations.length} mục): ${
+    detectedTemplate !== 'GENERIC' ? `[${detectedTemplateLabel}]` : null,
+    originalContractValue > 0 && originalContractValue !== contractBaseSettled
+      ? `HĐ gốc: ${originalContractValue.toLocaleString('vi-VN')} đ`
+      : null,
+    `NT HĐ gốc: ${contractBaseSettled.toLocaleString('vi-VN')} đ`,
+    totalVariationsAmount !== 0 || variations.length > 0
+      ? `Phát sinh/PL (${variations.length}): ${
           totalVariationsAmount >= 0 ? '+' : ''
         }${totalVariationsAmount.toLocaleString('vi-VN')} đ`
       : null,
     discountAmount > 0 ? `Giảm giá: -${discountAmount.toLocaleString('vi-VN')} đ` : null,
-    `Tổng QT chốt: ${finalSettlementValue.toLocaleString('vi-VN')} đ`,
+    `Tổng QT: ${finalSettlementValue.toLocaleString('vi-VN')} đ${
+      vatPercent ? ` (VAT ${vatPercent}%)` : ''
+    }`,
+    alreadyPaidByClient > 0 ? `Đã TT: ${alreadyPaidByClient.toLocaleString('vi-VN')} đ` : null,
+    retainedWarrantyAmount > 0 ? `Giữ BH: ${retainedWarrantyAmount.toLocaleString('vi-VN')} đ` : null,
+    Math.max(penaltyDeductionAmount, liquidationDeductionAmount) > 0
+      ? `Khấu trừ: ${Math.max(penaltyDeductionAmount, liquidationDeductionAmount).toLocaleString('vi-VN')} đ`
+      : null,
+    remainingPayable > 0 ? `Còn lại: ${remainingPayable.toLocaleString('vi-VN')} đ` : null,
   ].filter(Boolean);
 
   return {
     ok: true,
     data: {
+      detectedTemplate,
+      detectedTemplateLabel,
+      selectedSheetNames: excelBoq?.selectedSheetNames,
+      originalContractValue: originalContractValue || contractBaseSettled,
       contractBaseSettled,
       variations,
       totalVariationsAmount,
       discountAmount,
       grandTotalSettlement: finalSettlementValue,
+      preVatSettlementValue,
+      vatPercent,
+      vatAmount,
+      afterVatSettlementValue,
+      penaltyDeductionAmount: penaltyDeductionAmount || undefined,
+      liquidationDeductionAmount: liquidationDeductionAmount || undefined,
       actualOriginalContractValue: contractBaseSettled,
       addenda,
       finalSettlementValue,
@@ -3511,10 +4994,7 @@ export async function parseSettlementReport(
       remainingPayable,
       extractedText,
       discrepancies,
-      summary:
-        aiData && typeof aiData.summary === 'string' && aiData.summary.trim()
-          ? aiData.summary.trim()
-          : summaryParts.join(' · '),
+      summary: summaryParts.join(' · '),
     },
   };
 }

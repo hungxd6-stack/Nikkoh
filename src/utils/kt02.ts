@@ -79,7 +79,12 @@ export function computeKt02RowMetrics(
     : 0;
   const basePreTaxWithVariation = Math.max(0, preTax + variation);
   const vatPct = normalizePercent(entry.vatPercent, 0, 50);
-  const tncnPct = normalizePercent(entry.tncnPercent, 0, 50);
+  // Với PO Nhân công khoán gọn (HĐGKTG), preTaxAmount đồng bộ từ PO đã là tổng Gross (Net + 10% TNCN),
+  // không cộng thêm tncnPercent lần 2 để tuyệt đối tránh tính trùng thuế TNCN vào chi phí KT-02.
+  const tncnPct =
+    linkedPo?.partnerType === 'LABOR'
+      ? 0
+      : normalizePercent(entry.tncnPercent, 0, 50);
 
   const vatAmount = Math.round((basePreTaxWithVariation * vatPct) / 100);
   const tncnAmount = Math.round((basePreTaxWithVariation * tncnPct) / 100);

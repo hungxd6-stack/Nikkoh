@@ -1669,10 +1669,229 @@ export async function parseCccdWithGeminiVision(params: {
 }
 
 const IGNORED_EXCEL_SHEET_REGEX =
-  /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n/i;
+  /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n|\bsample\b|m[aẫ]u\s*c[uũ]/i;
+
+// Các sheet bóc tách khối lượng kỹ thuật thô (KL-03, Tầng 8, 9, 10..., bản vẽ, bóc tách chi tiết)
+const RAW_TECHNICAL_TAKEOFF_SHEET_REGEX =
+  /\bkl[\s._-]*0?3\b|\bkl[\s._-]*0?[12]\b|b[oó]c\s*t[aá]ch|take\s*off|kh[oố]i\s*l[uư][oợ]ng\s*chi\s*ti[eế]t|\bt[aầ]ng\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bfloor\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bl[aầ]u\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bt\d+\s*[-,&]\s*t?\d+\b|b[aả]n\s*v[eẽ]|drawing|detail\s*kl|m&e\s*detail/i;
+
+const OFFICIAL_SETTLEMENT_SHEET_REGEX =
+  /final\s*settlement|balance\s*sheet|b[aả]ng\s*so\s*s[aá]nh|b[aả]ng\s*gi[aá]\s*tr[iị]\s*quy[eế]t\s*to[aá]n|b[aả]ng\s*t[oổ]ng\s*h[oợ]p\s*gi[aá]\s*tr[iị]\s*quy[eế]t\s*to[aá]n|\bqt[\s._-]*0?2\.1\b|\bqt[\s._-]*0?2\.2\b|\bcv[\s._-]*0?1\b|quy[eế]t\s*to[aá]n|gi[aấ]y\s*[đd][eề]\s*ngh[iị]\s*thanh\s*to[aá]n|nikkoh/i;
+
+const SETTLEMENT_APPENDIX_SHEET_REGEX =
+  /\bappendix\b|ph[uụ]\s*l[uụ]c|ph[aá]t\s*sinh|variation|extra\s*work|plhd|plh[đd]/i;
 
 const PRIORITY_EXCEL_SHEET_REGEX =
-  /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
+  /nikkoh|final\s*settlement|balance\s*sheet|b[aả]ng\s*so\s*s[aá]nh|qt[\s._-]*0?2\.[12]|cv[\s._-]*0?1|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|appendix|ph[uụ]\s*l[uụ]c|ti[eế]n\s*[đd][oộ]|schedule|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
+
+export interface ExcelSheetClassification {
+  name: string;
+  idx: number;
+  isHidden: boolean;
+  isIgnoredRef: boolean;
+  isRawTechnical: boolean;
+  isOfficialSettlement: boolean;
+  isSettlementAppendix: boolean;
+  isPriority: boolean;
+  hasNikkohBrand: boolean;
+  settlementScore: number;
+  headerSample: string;
+}
+
+function sampleSheetTopHeaderText(sheet: XLSX.WorkSheet | undefined, maxRows = 18): string {
+  if (!sheet) return '';
+  try {
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      blankrows: false,
+      raw: false,
+    });
+    const lines: string[] = [];
+    for (let r = 0; r < Math.min(rows.length, maxRows); r++) {
+      const row = rows[r];
+      if (!Array.isArray(row)) continue;
+      const joined = row
+        .map((c) => String(c ?? '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (joined) lines.push(joined);
+      if (lines.join(' ').length > 1800) break;
+    }
+    return lines.join(' \n ').slice(0, 1800);
+  } catch {
+    return '';
+  }
+}
+
+function normalizeSheetCheckText(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Phân loại thông minh từng sheet Excel để phục vụ đọc Báo giá & Quyết toán chuẩn Nikkoh:
+ * - Ưu tiên cao nhất các sheet quyết toán chính thức: FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH,
+ *   BẢNG GIÁ TRỊ QUYẾT TOÁN, QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, hoặc chứa tên NIKKOH.
+ * - Loại bỏ các sheet ẩn, sheet bóc tách khối lượng kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và sheet nháp/đơn vị khác.
+ */
+export function classifyExcelSheetForSettlement(
+  name: string,
+  idx: number,
+  sheet: XLSX.WorkSheet | undefined,
+  hiddenFlag = 0
+): ExcelSheetClassification {
+  const isHidden = hiddenFlag === 1 || hiddenFlag === 2;
+  const headerSample = sampleSheetTopHeaderText(sheet, 18);
+  const normName = normalizeSheetCheckText(name);
+  const normHeader = normalizeSheetCheckText(headerSample);
+  const combinedNorm = `${normName} ${normHeader}`;
+
+  const hasNikkohBrand = /NIKKOH/.test(combinedNorm);
+  const isRawTechnicalByName = RAW_TECHNICAL_TAKEOFF_SHEET_REGEX.test(name);
+  const isIgnoredByName = IGNORED_EXCEL_SHEET_REGEX.test(name);
+
+  // Kiểm tra sheet nháp / đơn vị khác (không chứa Nikkoh và không phải biểu mẫu quyết toán chuẩn)
+  const isOtherVendorHeader =
+    !hasNikkohBrand &&
+    /(BASIC INTERIOR|BIEN BAC|SAMPLE TEMPLATE|MAU THAM KHAO)/.test(normHeader);
+
+  let settlementScore = 0;
+  if (/\bQT[\s._-]*0?2\.1\b|BANG TONG HOP GIA TRI QUYET TOAN/.test(combinedNorm)) {
+    settlementScore += 130;
+  }
+  if (/\bCV[\s._-]*0?1\b|GIAY DE NGHI THANH TOAN/.test(combinedNorm)) {
+    settlementScore += 125;
+  }
+  if (/FINAL\s*SETTLEMENT/.test(combinedNorm)) {
+    settlementScore += 125;
+  }
+  if (/BALANCE\s*SHEET|BANG\s*SO\s*SANH/.test(combinedNorm)) {
+    settlementScore += 120;
+  }
+  if (/BANG\s*GIA\s*TRI\s*QUYET\s*TOAN|BANG\s*QUYET\s*TOAN/.test(combinedNorm)) {
+    settlementScore += 110;
+  }
+  if (/\bQT[\s._-]*0?2\.2\b/.test(combinedNorm)) {
+    settlementScore += 95;
+  }
+  if (/QUYET\s*TOAN|SETTLEMENT/.test(normName)) {
+    settlementScore += 85;
+  } else if (/QUYET\s*TOAN|SETTLEMENT/.test(normHeader)) {
+    settlementScore += 55;
+  }
+  if (hasNikkohBrand) {
+    settlementScore += 45;
+  }
+  if (/SLHD|SLTT|GRAND\s*TOTAL|DISCOUNT/.test(normHeader)) {
+    settlementScore += 35;
+  }
+  if (/(CONTRACT|HOP DONG).*(ACTUAL|THUC TE).*(DIFFERENCE|CHENH LECH)/.test(normHeader)) {
+    settlementScore += 60;
+  }
+
+  const isSettlementAppendix =
+    SETTLEMENT_APPENDIX_SHEET_REGEX.test(name) ||
+    /PHU\s*LUC\s*HOP\s*DONG|APPENDIX/.test(normHeader);
+  if (isSettlementAppendix && !isRawTechnicalByName) {
+    settlementScore += 40;
+  }
+
+  // Nếu tên sheet rõ ràng là bóc tách kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và KHÔNG phải tiêu đề QT-02.1/CV-01/FINAL SETTLEMENT/BALANCE SHEET
+  const hasExplicitOfficialName =
+    /\bQT[\s._-]*0?2\.[12]\b|\bCV[\s._-]*0?1\b|FINAL\s*SETTLEMENT|BALANCE\s*SHEET|BANG\s*SO\s*SANH|BANG\s*GIA\s*TRI\s*QUYET\s*TOAN|QUYET\s*TOAN/.test(
+      normName
+    );
+  const isRawTechnical = isRawTechnicalByName && !hasExplicitOfficialName;
+  const isIgnoredRef = (isIgnoredByName && !hasExplicitOfficialName) || isOtherVendorHeader;
+
+  const isOfficialSettlement =
+    !isHidden &&
+    !isIgnoredRef &&
+    !isRawTechnical &&
+    (OFFICIAL_SETTLEMENT_SHEET_REGEX.test(name) ||
+      OFFICIAL_SETTLEMENT_SHEET_REGEX.test(headerSample) ||
+      settlementScore >= 55);
+
+  const isPriority =
+    !isHidden &&
+    !isIgnoredRef &&
+    !isRawTechnical &&
+    (isOfficialSettlement || PRIORITY_EXCEL_SHEET_REGEX.test(name));
+
+  return {
+    name,
+    idx,
+    isHidden,
+    isIgnoredRef,
+    isRawTechnical,
+    isOfficialSettlement,
+    isSettlementAppendix,
+    isPriority,
+    hasNikkohBrand,
+    settlementScore: isRawTechnical || isIgnoredRef || isHidden ? -100 : settlementScore,
+    headerSample,
+  };
+}
+
+/**
+ * Chọn danh sách sheet Excel hợp lệ theo thứ tự ưu tiên cao nhất.
+ * - Ở chế độ `settlementMode: true`: nếu phát hiện >= 1 sheet quyết toán chính thức
+ *   (FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH, BẢNG GIÁ TRỊ QUYẾT TOÁN, QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, NIKKOH)
+ *   thì CHỈ giữ các sheet quyết toán chính thức + sheet Phụ lục/Appendix đi kèm, loại bỏ hoàn toàn sheet kỹ thuật thô & sheet nháp.
+ */
+export function selectRelevantExcelSheets(
+  workbook: XLSX.WorkBook,
+  options?: { settlementMode?: boolean; maxSheets?: number }
+): ExcelSheetClassification[] {
+  const sheetMeta = workbook.Workbook?.Sheets ?? [];
+  const allCandidates = workbook.SheetNames.map((name, idx) =>
+    classifyExcelSheetForSettlement(
+      name,
+      idx,
+      workbook.Sheets[name],
+      Number(sheetMeta[idx]?.Hidden ?? 0)
+    )
+  );
+
+  let validSheets = allCandidates.filter(
+    (s) => !s.isHidden && !s.isIgnoredRef && !s.isRawTechnical
+  );
+  if (validSheets.length === 0) {
+    validSheets = allCandidates.filter((s) => !s.isHidden && !s.isIgnoredRef);
+  }
+  if (validSheets.length === 0) {
+    validSheets = allCandidates.filter((s) => !s.isHidden);
+  }
+  if (validSheets.length === 0) {
+    validSheets = allCandidates;
+  }
+
+  const officialSettlementSheets = validSheets.filter(
+    (s) => s.isOfficialSettlement || s.isSettlementAppendix
+  );
+
+  if (options?.settlementMode && officialSettlementSheets.length > 0) {
+    validSheets = officialSettlementSheets;
+  } else if (validSheets.length > 3) {
+    const prioritized = validSheets.filter((s) => s.isPriority);
+    const others = validSheets.filter((s) => !s.isPriority);
+    validSheets = [...prioritized, ...others];
+  }
+
+  validSheets = [...validSheets].sort((a, b) => {
+    if (b.settlementScore !== a.settlementScore) return b.settlementScore - a.settlementScore;
+    return a.idx - b.idx;
+  });
+
+  const maxSheets = options?.maxSheets ?? 8;
+  return validSheets.slice(0, maxSheets);
+}
 
 export function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -2854,45 +3073,23 @@ function isSpreadsheetFileName(nameOrUrl: string): boolean {
 }
 
 /**
- * Đọc Excel (.xlsx, .xls, .csv) siêu gọn:
- * - Tự động lọc bỏ sheet ẩn (Hidden / VeryHidden).
- * - Lọc bỏ các sheet nháp/tham khảo của đơn vị khác (Basic Interior, Biển Bạc, Wall type...).
- * - Ưu tiên tối đa 3 sheet hợp lệ đầu tiên và xóa sạch mọi dòng trống/cột trống thừa (,,,).
+ * Đọc Excel (.xlsx, .xls, .csv) thông minh chuẩn Nikkoh:
+ * - Tự động lọc bỏ sheet ẩn (Hidden / VeryHidden), sheet kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và sheet nháp/đơn vị khác.
+ * - Ưu tiên các sheet quyết toán chính thức (FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH, BẢNG GIÁ TRỊ QUYẾT TOÁN,
+ *   QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, NIKKOH) và xóa sạch mọi dòng trống/cột trống thừa.
  */
-export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
+export function arrayBufferToSpreadsheetText(
+  buf: ArrayBuffer,
+  options?: { settlementMode?: boolean; maxSheets?: number }
+): string {
   const workbook = XLSX.read(buf, { type: 'array' });
-  const sheetMeta = workbook.Workbook?.Sheets ?? [];
-
-  const allCandidates = workbook.SheetNames.map((name, idx) => {
-    const hiddenFlag = Number(sheetMeta[idx]?.Hidden ?? 0);
-    return {
-      name,
-      idx,
-      isHidden: hiddenFlag === 1 || hiddenFlag === 2,
-      isIgnoredRef: IGNORED_EXCEL_SHEET_REGEX.test(name),
-      isPriority: PRIORITY_EXCEL_SHEET_REGEX.test(name),
-    };
+  const validSheets = selectRelevantExcelSheets(workbook, {
+    settlementMode: options?.settlementMode,
+    maxSheets: options?.maxSheets ?? 8,
   });
-
-  // Lọc bỏ sheet ẩn & sheet tham khảo/nháp; fallback an toàn nếu tất cả đều bị lọc
-  let validSheets = allCandidates.filter((s) => !s.isHidden && !s.isIgnoredRef);
-  if (validSheets.length === 0) {
-    validSheets = allCandidates.filter((s) => !s.isHidden);
-  }
-  if (validSheets.length === 0) {
-    validSheets = allCandidates;
-  }
-
-  // Nếu có > 3 sheet hợp lệ, ưu tiên các sheet chứa dữ liệu Nikkoh / Báo giá / Quyết toán / BOQ / Tiến độ
-  if (validSheets.length > 3) {
-    const prioritized = validSheets.filter((s) => s.isPriority);
-    const others = validSheets.filter((s) => !s.isPriority);
-    validSheets = [...prioritized, ...others];
-  }
 
   const sections: string[] = [];
   for (const candidate of validSheets) {
-    if (sections.length >= 8) break;
     const sheet = workbook.Sheets[candidate.name];
     if (!sheet) continue;
 
@@ -2933,10 +3130,13 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
  * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt:
  * - PDF / Ảnh (< 12MB): chuyển thẳng sang Base64 inlineData gửi trực tiếp Gemini (4-7s, KHÔNG dùng upload/v1beta/files).
  * - PDF / Ảnh (>= 12MB): chỉ dùng Google Gemini Resumable File API khi tệp thực sự lớn (>= 12MB, giới hạn 15s chờ ACTIVE).
- * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 8 sheet hợp lệ, bỏ dòng trống thừa.
+ * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn, sheet nháp & sheet kỹ thuật thô, ưu tiên sheet Quyết toán chính thức, bỏ dòng trống thừa.
  * - Word (.docx bằng JSZip, .rtf giải mã Unicode tiếng Việt, .doc trích xuất UTF-16LE/Windows-1258).
  */
-export async function extractDocumentTextFast(file: File): Promise<FastDocumentExtractResult> {
+export async function extractDocumentTextFast(
+  file: File,
+  options?: { settlementMode?: boolean }
+): Promise<FastDocumentExtractResult> {
   const lower = (file.name || '').toLowerCase();
   const mime = (file.type || '').toLowerCase();
 
@@ -2971,7 +3171,9 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     mime === 'text/csv'
   ) {
     const buf = await file.arrayBuffer();
-    const text = arrayBufferToSpreadsheetText(buf);
+    const text = arrayBufferToSpreadsheetText(buf, {
+      settlementMode: options?.settlementMode,
+    });
     return {
       documentText: text,
       extractedBy: 'excel',

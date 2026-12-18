@@ -1334,6 +1334,8 @@ export interface PriorPaidInstallmentDetail {
   netAmount?: number;
   paidDate?: string;
   poNumber?: string;
+  /** True nếu đợt trước đã được Kế toán xác nhận Đã thanh toán; false nếu mới tạm ứng / lên ĐNTT */
+  isPaid?: boolean;
 }
 
 export interface AddendumContractDetail {
@@ -1501,17 +1503,32 @@ export function computeFinalSettlementDnttBreakdown(
   const hasAddendums = addendums.length > 0 && addendumTotal !== 0;
 
   // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc (luôn đối chiếu trên nền GROSS cho HĐ Nhân công)
-  const rawAcceptance =
-    override && override.actualBaseAcceptanceAmount !== undefined
-      ? override.actualBaseAcceptanceAmount
-      : rootFin.hasFinalSettlement
-      ? rootFin.finalSettlementAmount!
-      : null;
+  const hasExplicitOverride =
+    override !== undefined && override.actualBaseAcceptanceAmount !== undefined;
+  const rawAcceptance = hasExplicitOverride
+    ? override.actualBaseAcceptanceAmount
+    : rootFin.hasFinalSettlement
+    ? rootFin.finalSettlementAmount!
+    : null;
 
-  const actualBaseAcceptanceAmount =
+  const normalizedAcceptance =
     typeof rawAcceptance === 'number' && Number.isFinite(rawAcceptance) && rawAcceptance >= 0
       ? normalizeLaborSettlementToGross(rootPo, rawAcceptance, baseContractAmount)
       : baseContractAmount;
+
+  // Khi PO gốc đã chốt finalSettlementAmount và có PO Phụ lục (-VO-01), giá trị quyết toán đã là tổng cuối cùng của gói,
+  // không cộng thêm addendumTotal lần thứ 2 để tránh đếm trùng.
+  const isAuthoritativeGrandTotal =
+    !hasExplicitOverride && rootFin.hasFinalSettlement && addendumTotal !== 0;
+
+  // (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
+  const totalFinalSettlement = isAuthoritativeGrandTotal
+    ? Math.max(0, normalizedAcceptance)
+    : Math.max(0, normalizedAcceptance + addendumTotal);
+
+  const actualBaseAcceptanceAmount = isAuthoritativeGrandTotal
+    ? Math.max(0, totalFinalSettlement - addendumTotal)
+    : normalizedAcceptance;
 
   const volumeAdjustmentDelta = actualBaseAcceptanceAmount - baseContractAmount;
   const hasVolumeAdjustment = volumeAdjustmentDelta !== 0;
@@ -1521,13 +1538,7 @@ export function computeFinalSettlementDnttBreakdown(
     ''
   ).trim();
 
-  // (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
-  const totalFinalSettlement = Math.max(
-    0,
-    baseContractAmount + volumeAdjustmentDelta + addendumTotal
-  );
-
-  // (5) Các đợt đã Tạm ứng / Thanh toán trước đó (CHỈ đếm các đợt đứng TRƯỚC đợt đang xem)
+  // (5) Các đợt đã Tạm ứng / Thanh toán trước đó (Cộng dồn TẤT CẢ các đợt đứng TRƯỚC đợt đang xem)
   const currentPo = allPos.find((p) => p.id === paymentRequest.poId) ?? po;
   const currentInstIdx = currentPo.installments.findIndex(
     (x) => x.id === paymentRequest.installmentId
@@ -1536,6 +1547,7 @@ export function computeFinalSettlementDnttBreakdown(
   const packagePos = [rootPo, ...childAddendumPos];
   const priorPaidItems: PriorPaidInstallmentDetail[] = [];
   const countedPriorPrIds = new Set<string>();
+  const countedInstallmentKeys = new Set<string>();
   const currentReqOrder =
     currentInstIdx >= 0 ? currentInstIdx + 1 : Math.max(1, Number(paymentRequest.installmentOrder) || 1);
 
@@ -1543,10 +1555,11 @@ export function computeFinalSettlementDnttBreakdown(
     const pkgFin = pkgPo.id === rootPo.id ? rootFin : computePoFinancials(pkgPo);
     const pkgTncnRate = pkgPo.partnerType === 'LABOR' ? resolveLaborTncnRateForPo(pkgPo) : 0;
     const pkgNetBased = detectLaborInstallmentsNetBased(pkgPo, pkgFin, pkgTncnRate);
+    const isSamePoAsRequest = pkgPo.id === paymentRequest.poId;
 
     for (let i = 0; i < pkgFin.installments.length; i++) {
       const inst = pkgFin.installments[i];
-      if (pkgPo.id === paymentRequest.poId) {
+      if (isSamePoAsRequest) {
         if (inst.id === paymentRequest.installmentId) {
           continue;
         }
@@ -1565,12 +1578,26 @@ export function computeFinalSettlementDnttBreakdown(
           (r.installmentId === inst.id ||
             (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
       );
-      if (inst.isPaid || matchedPaidPr) {
-        if (matchedPaidPr) countedPriorPrIds.add(matchedPaidPr.id);
+      const matchedAnyPr =
+        matchedPaidPr ??
+        allReqs.find(
+          (r) =>
+            r.id !== paymentRequest.id &&
+            r.poId === pkgPo.id &&
+            (r.installmentId === inst.id ||
+              (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
+        );
+
+      // Khi xem ĐNTT Đợt k (k >= 2) của cùng PO: BẮT BUỘC cộng dồn mọi đợt trước đó (Đợt 1 ... Đợt k-1)
+      // kể cả khi đợt trước mới lập ĐNTT tạm ứng / chưa tick PAID, tuyệt đối không để 0 VND khi đã có Đợt 1.
+      const shouldIncludePrior = isSamePoAsRequest || inst.isPaid || Boolean(matchedPaidPr);
+      if (shouldIncludePrior) {
+        if (matchedAnyPr) countedPriorPrIds.add(matchedAnyPr.id);
+        countedInstallmentKeys.add(`${pkgPo.id}:${inst.id}`);
         const resolved = resolveLaborInstallmentGrossAndNet({
           po: pkgPo,
           instAmount: inst.computedAmount,
-          matchedPr: matchedPaidPr,
+          matchedPr: matchedAnyPr,
           tncnRate: pkgTncnRate,
           installmentsAppearNetBased: pkgNetBased,
         });
@@ -1583,23 +1610,30 @@ export function computeFinalSettlementDnttBreakdown(
             netAmount: resolved.net,
             paidDate: matchedPaidPr?.paidDate || inst.paidDate,
             poNumber: pkgPo.poNumber,
+            isPaid: Boolean(inst.isPaid || matchedPaidPr),
           });
         }
       }
     }
 
-    // Quét bổ sung mọi phiếu ĐNTT đợt trước ĐÃ THANH TOÁN gắn cùng PO (kể cả đợt tách đột xuất / legacy chưa khớp installmentId)
-    // để Lũy kế đã thanh toán các đợt trước KHÔNG BAO GIỜ bị hiển thị 0 khi đã có đợt trước.
+    // Quét bổ sung mọi phiếu ĐNTT đợt trước gắn cùng PO (kể cả đợt tách đột xuất / legacy chưa khớp installmentId)
+    // để Lũy kế các đợt trước KHÔNG BAO GIỜ bị sót khi đã có Đợt 1.
     for (const r of allReqs) {
       if (
         r.id === paymentRequest.id ||
         r.poId !== pkgPo.id ||
-        r.status !== 'PAID' ||
         countedPriorPrIds.has(r.id)
       ) {
         continue;
       }
-      if (pkgPo.id === paymentRequest.poId && r.installmentOrder >= currentReqOrder) {
+      if (r.installmentId && countedInstallmentKeys.has(`${pkgPo.id}:${r.installmentId}`)) {
+        continue;
+      }
+      if (isSamePoAsRequest) {
+        if (r.installmentOrder >= currentReqOrder) {
+          continue;
+        }
+      } else if (r.status !== 'PAID') {
         continue;
       }
       countedPriorPrIds.add(r.id);
@@ -1619,6 +1653,7 @@ export function computeFinalSettlementDnttBreakdown(
           netAmount: resolved.net,
           paidDate: r.paidDate,
           poNumber: pkgPo.poNumber,
+          isPaid: r.status === 'PAID',
         });
       }
     }
@@ -1638,9 +1673,10 @@ export function computeFinalSettlementDnttBreakdown(
         : '';
       const netNote =
         typeof item.netAmount === 'number' && item.netAmount > 0 && item.netAmount !== item.amount
-          ? ` [Thực chi Net: ${new Intl.NumberFormat('vi-VN').format(item.netAmount)} VND]`
+          ? ` (Net: ${new Intl.NumberFormat('vi-VN').format(item.netAmount)} VND)`
           : '';
-      return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${netNote}${dateStr}`;
+      const verb = item.isPaid === false ? 'đã tạm ứng/đề nghị' : 'đã chi';
+      return `${item.label} ${verb} ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${netNote}${dateStr}`;
     })
     .join('; ');
 
@@ -1696,10 +1732,12 @@ export function computeFinalSettlementDnttBreakdown(
           )
         );
 
-  const remainingUnpaidAfterThis = Math.max(
-    0,
-    totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
-  );
+  const remainingUnpaidAfterThis = isFinalStage
+    ? 0
+    : Math.max(
+        0,
+        totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
+      );
 
   const isMultiInstallmentView = Boolean(
     isFinalStage ||

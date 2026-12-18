@@ -2740,6 +2740,7 @@ export function syncPurchaseOrderToKt02(
       const updatedParent: Kt02Entry = {
         ...target,
         preTaxAmount: rootFin ? rootFin.preTaxAmount : target.preTaxAmount,
+        tncnPercent: rootPo?.partnerType === 'LABOR' ? 0 : target.tncnPercent,
         variationAmount: totalAddendumPreTax,
         installments: [...mergedPaidPoInstallments, ...manualInstallments],
         note: `Liên kết PO ${target.poNumberDisplay || (rootPo?.poNumber ?? '')} · +${allAddendums.length} PO phát sinh`,
@@ -2839,6 +2840,7 @@ export function syncPurchaseOrderToKt02(
       workScope: po.workScope,
       preTaxAmount: fin.preTaxAmount,
       vatPercent: fin.vatPercent,
+      tncnPercent: po.partnerType === 'LABOR' ? 0 : target.tncnPercent,
       variationAmount:
         totalAddendumsCount > 0 ? totalVariationPreTax : target.variationAmount,
       installments: mergedInstallments,
