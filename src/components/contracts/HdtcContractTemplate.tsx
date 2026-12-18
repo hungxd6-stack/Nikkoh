@@ -7,7 +7,12 @@ import {
   PurchaseOrder,
 } from '../../types/nikkoh';
 import { formatDateVN } from '../../utils/formatters';
-import { computePoFinancials, getWarrantyModeLabel } from '../../utils/purchaseOrders';
+import {
+  computePoFinancials,
+  computePoLivePaymentProgress,
+  getWarrantyModeLabel,
+} from '../../utils/purchaseOrders';
+import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 import { NikkohLogo } from '../NikkohLogo';
 
 interface HdtcContractTemplateProps {
@@ -36,6 +41,11 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   onChangeData,
 }) => {
   const fin = computePoFinancials(po);
+  const liveProgress = computePoLivePaymentProgress(
+    po,
+    project.paymentRequests,
+    project.purchaseOrders
+  );
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
@@ -52,8 +62,8 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
     return '';
   };
 
-  const firstInstallment = fin.installments[0];
-  const lastInstallments = fin.installments.slice(1);
+  const firstInstallment = liveProgress.installments[0];
+  const lastInstallments = liveProgress.installments.slice(1);
   const effectiveLocation = data.projectLocationOverride?.trim() || project.location;
 
   const updateBoqItem = (id: string, patch: Partial<ContractBoqItem>) => {
@@ -616,7 +626,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5">
                 <span className={slotClass()}>
                   {firstInstallment
-                    ? `${firstInstallment.percent}% giá trị Hợp đồng (${firstInstallment.computedAmount.toLocaleString('vi-VN')} VNĐ) sau khi bên A ký hợp đồng với bên B`
+                    ? `${firstInstallment.label} ${firstInstallment.termBracketText} — ${firstInstallment.dueCondition || 'sau khi bên A ký hợp đồng với bên B'}`
                     : 'Theo thỏa thuận PO'}
                 </span>
                 <br />
@@ -632,7 +642,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
                   <div className="space-y-0.5 mb-1">
                     {lastInstallments.map((inst) => (
                       <p key={inst.id} className={slotClass()}>
-                        - {inst.label}: {inst.percent}% ({inst.computedAmount.toLocaleString('vi-VN')} VNĐ) — {inst.dueCondition || 'Theo nghiệm thu hoàn thành'}
+                        - {inst.label} {inst.termBracketText} — {inst.dueCondition || 'Theo nghiệm thu hoàn thành'}
                       </p>
                     ))}
                   </div>
@@ -900,6 +910,233 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
+      </div>
+
+      {/* TRANG RIÊNG — BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC */}
+      <div
+        data-testid="hdtc-acceptance-minutes"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      >
+        <div className="text-center space-y-0.5">
+          <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
+          <p className="font-bold text-[11.5px] underline underline-offset-4">
+            Độc lập - Tự do - Hạnh phúc
+          </p>
+          <h2 className="text-base font-extrabold uppercase pt-2">
+            BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC
+          </h2>
+          <p className="italic text-[11.5px]">
+            Căn cứ Hợp đồng số: {contractNumber || po.contractNumber || po.poNumber} · PO: {po.poNumber}
+          </p>
+        </div>
+
+        <table className="w-full border-collapse border border-slate-900 text-[11px]">
+          <tbody>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5 w-[32%] font-semibold">Bên A (Chủ đầu tư / Nhà thầu chính)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5">
+                <strong>CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH</strong> — Đại diện: <strong>Ông NGUYỄN DUY HƯNG</strong> (Giám đốc)
+              </td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Bên B (Nhà thầu phụ / NCC)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">{po.partnerName}</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Công trình / Hạng mục</td>
+              <td className="border border-slate-900 px-2.5 py-1.5">
+                <strong>{project.name}</strong> — {po.workScope}
+              </td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Thời gian hoàn thành &amp; nghiệm thu</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">
+                {formatDateVN(po.startDate)} đến {formatDateVN(po.endDate)}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p className="font-bold">1. Kết quả nghiệm thu khối lượng &amp; giá trị hoàn thành</p>
+        <table className="w-full border-collapse border border-slate-900 text-[11px]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="border border-slate-900 px-2 py-1.5 w-[8%]">STT</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[50%] text-left">Nội dung đối chiếu</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[24%] text-right">Giá trị (VNĐ)</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[18%]">Ghi chú</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc đã ký (bao gồm VAT {fin.vatPercent}%)</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liveProgress.baseContractAmount.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">Theo HĐ/PO gốc</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh nghiệm thu (+/-)</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liveProgress.variationAmount > 0
+                  ? `+${liveProgress.variationAmount.toLocaleString('vi-VN')} VNĐ`
+                  : liveProgress.variationAmount < 0
+                  ? `-${Math.abs(liveProgress.variationAmount).toLocaleString('vi-VN')} VNĐ`
+                  : '0 VNĐ'}
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">
+                {liveProgress.variationAmount === 0 ? 'Không phát sinh' : 'Điều chỉnh/VO'}
+              </td>
+            </tr>
+            <tr className="bg-slate-50 font-bold">
+              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
+              <td className="border border-slate-900 px-2 py-1.5 uppercase">Tổng giá trị nghiệm thu / quyết toán cuối cùng</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
+                {liveProgress.finalSettlementGross.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">ĐẠT YÊU CẦU</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p className="italic text-[11.5px]">
+          (Bằng chữ: <strong>{numberToVietnameseWords(liveProgress.finalSettlementGross)}</strong>)
+        </p>
+        <p className="nikkoh-keep-with-next">
+          <strong>2. Kết luận:</strong> Hai bên thống nhất nghiệm thu toàn bộ khối lượng công việc hoàn thành đạt yêu cầu kỹ thuật, chất lượng, tiến độ làm cơ sở thanh toán và thanh lý Hợp đồng.
+        </p>
+
+        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
+            <div className="h-16" />
+            <p className="font-bold">NGUYỄN DUY HƯNG</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN B</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
+            <div className="h-16" />
+            <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* TRANG RIÊNG — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
+      <div
+        data-testid="hdtc-liquidation-minutes"
+        className="nikkoh-print-page-break-before break-before-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      >
+        <div className="text-center space-y-0.5">
+          <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
+          <p className="font-bold text-[11.5px] underline underline-offset-4">
+            Độc lập - Tự do - Hạnh phúc
+          </p>
+          <h2 className="text-base font-extrabold uppercase pt-2">
+            BIÊN BẢN THANH LÝ HỢP ĐỒNG
+          </h2>
+          <p className="italic text-[11.5px]">
+            Hợp đồng số: {contractNumber || po.contractNumber || po.poNumber} · Dự án: {project.name}
+          </p>
+        </div>
+
+        <p className="font-bold">1. Đối chiếu giá trị quyết toán &amp; công nợ thanh toán</p>
+        <table className="w-full border-collapse border border-slate-900 text-[11px]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className="border border-slate-900 px-2 py-1.5 w-[7%]">STT</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[48%] text-left">Nội dung đối chiếu</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[27%] text-right">Số tiền (VNĐ)</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[18%]">Ghi chú</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc đã ký</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liveProgress.baseContractAmount.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">Đã gồm VAT {fin.vatPercent}%</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liveProgress.variationAmount > 0
+                  ? `+${liveProgress.variationAmount.toLocaleString('vi-VN')} VNĐ`
+                  : liveProgress.variationAmount < 0
+                  ? `-${Math.abs(liveProgress.variationAmount).toLocaleString('vi-VN')} VNĐ`
+                  : '0 VNĐ'}
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">
+                {liveProgress.variationAmount === 0 ? 'Không phát sinh' : 'Theo nghiệm thu/VO'}
+              </td>
+            </tr>
+            <tr className="bg-slate-50 font-bold">
+              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
+              <td className="border border-slate-900 px-2 py-1.5 uppercase">Tổng giá trị Quyết toán cuối cùng</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
+                {liveProgress.finalSettlementGross.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">= (1) + (2)</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
+              <td className="border border-slate-900 px-2 py-1.5">Số tiền Bên A đã thanh toán các đợt</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liveProgress.actualPaidTotal.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">Đã chuyển khoản</td>
+            </tr>
+            <tr className="bg-slate-100 font-bold">
+              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
+              <td className="border border-slate-900 px-2 py-1.5 uppercase">Số tiền còn lại Bên A phải thanh toán</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
+                {liveProgress.remainingPayable.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">= (3) - (4)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p className="italic text-[11.5px]">
+          Số tiền còn lại bằng chữ:{' '}
+          <strong>
+            {liveProgress.remainingPayable === 0
+              ? 'Đã thanh toán đủ 100% giá trị quyết toán'
+              : liveProgress.remainingPayableInWords}
+          </strong>
+        </p>
+
+        <p className="font-bold">2. Thỏa thuận thanh lý</p>
+        <p>
+          2.1. Bên A thanh toán nốt số tiền còn lại là{' '}
+          <strong className="font-mono-tabular">
+            {liveProgress.remainingPayable.toLocaleString('vi-VN')} VNĐ
+          </strong>{' '}
+          vào tài khoản của Bên B (STK: <strong className="font-mono-tabular">{po.bankAccountNumber || '—'}</strong> tại {po.bankName || '—'}) sau khi nhận đủ hồ sơ thanh toán và hóa đơn hợp lệ.
+        </p>
+        <p className="nikkoh-keep-with-next">
+          2.2. Sau khi Bên A hoàn tất thanh toán theo Mục 2.1, Hợp đồng số {contractNumber || po.contractNumber || po.poNumber} mặc nhiên được thanh lý; nghĩa vụ bảo hành {po.warrantyMonths} tháng của Bên B tiếp tục có hiệu lực theo điều khoản Hợp đồng.
+        </p>
+
+        <div className="nikkoh-signature-keep break-inside-avoid print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
+            <div className="h-16" />
+            <p className="font-bold">NGUYỄN DUY HƯNG</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN B</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
+            <div className="h-16" />
+            <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
+          </div>
+        </div>
       </div>
     </div>
   );

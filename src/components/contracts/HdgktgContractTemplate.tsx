@@ -10,8 +10,10 @@ import { formatDateVN } from '../../utils/formatters';
 import {
   computeHdgktgLiquidation,
   computePoFinancials,
+  computePoLivePaymentProgress,
   suggestContractNumber,
 } from '../../utils/purchaseOrders';
+import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 import { NikkohLogo } from '../NikkohLogo';
 
 interface HdgktgContractTemplateProps {
@@ -40,7 +42,17 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   onChangeData,
 }) => {
   const fin = computePoFinancials(po);
-  const liq = computeHdgktgLiquidation(po, data);
+  const liveProgress = computePoLivePaymentProgress(
+    po,
+    project.paymentRequests,
+    project.purchaseOrders
+  );
+  const liq = computeHdgktgLiquidation(
+    po,
+    data,
+    project.paymentRequests,
+    project.purchaseOrders
+  );
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
@@ -438,8 +450,8 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             </tr>
           </thead>
           <tbody>
-            {fin.installments.map((inst) => {
-              const instGross = inst.computedAmount;
+            {liveProgress.installments.map((inst) => {
+              const instGross = inst.displayAmount;
               const instTncn =
                 liq.tncnRate > 0 ? Math.round((instGross * liq.tncnRate) / 100) : 0;
               const instNet = Math.max(0, instGross - instTncn);
@@ -838,7 +850,23 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <table className="w-full border-collapse border border-slate-900 text-[11px]">
           <tbody>
             <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 w-[38%]">Giá trị đề nghị nghiệm thu (gross)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 w-[38%]">Giá trị Hợp đồng gốc đã ký (gross)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
+                {liq.contractGross.toLocaleString('vi-VN')} VNĐ
+              </td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
+                {liq.variationGross > 0
+                  ? `+${liq.variationGross.toLocaleString('vi-VN')} VNĐ`
+                  : liq.variationGross < 0
+                  ? `-${Math.abs(liq.variationGross).toLocaleString('vi-VN')} VNĐ`
+                  : '0 VNĐ'}
+              </td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2.5 py-1.5">Tổng giá trị quyết toán / đề nghị nghiệm thu (gross)</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
                 {liq.acceptanceProposedGross.toLocaleString('vi-VN')} VNĐ
               </td>
@@ -922,22 +950,36 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <tbody>
             <tr>
               <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gross</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc (gross)</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
                 {liq.contractGross.toLocaleString('vi-VN')} VNĐ
               </td>
-              <td className="border border-slate-900 px-2 py-1.5" />
+              <td className="border border-slate-900 px-2 py-1.5">Theo HĐ/PO gốc</td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị nghiệm thu gross</td>
-              <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold ${slotClass('acceptanceApprovedGross')}`}>
-                {liq.acceptanceApprovedGross.toLocaleString('vi-VN')} VNĐ
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+                {liq.variationGross > 0
+                  ? `+${liq.variationGross.toLocaleString('vi-VN')} VNĐ`
+                  : liq.variationGross < 0
+                  ? `-${Math.abs(liq.variationGross).toLocaleString('vi-VN')} VNĐ`
+                  : '0 VNĐ'}
               </td>
-              <td className="border border-slate-900 px-2 py-1.5" />
+              <td className="border border-slate-900 px-2 py-1.5">
+                {liq.variationGross === 0 ? 'Không phát sinh' : 'Điều chỉnh/VO'}
+              </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
+              <td className="border border-slate-900 px-2 py-1.5 font-semibold">Tổng giá trị Quyết toán cuối cùng (gross)</td>
+              <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold ${slotClass('acceptanceApprovedGross')}`}>
+                {liq.acceptanceApprovedGross.toLocaleString('vi-VN')} VNĐ
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5">= (1) + (2)</td>
+            </tr>
+            <tr>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
               <td className="border border-slate-900 px-2 py-1.5">Giảm trừ/phạt/bồi thường</td>
               <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular ${slotClass('liquidationDeductionAmount')}`}>
                 {editMode ? (
@@ -966,7 +1008,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5">{data.liquidationDeductionNote || ''}</td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
               <td className="border border-slate-900 px-2 py-1.5">Thuế TNCN đã khấu trừ</td>
               <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular ${slotClass('liquidationTncnRate')}`}>
                 {liq.tncnWithheld.toLocaleString('vi-VN')} VNĐ
@@ -996,7 +1038,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               </td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">6</td>
               <td className="border border-slate-900 px-2 py-1.5">Số tiền thực trả (net)</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-bold">
                 {liq.netPayable.toLocaleString('vi-VN')} VNĐ
@@ -1004,16 +1046,16 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">6</td>
-              <td className="border border-slate-900 px-2 py-1.5">Số đã thanh toán</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
+              <td className="border border-slate-900 px-2 py-1.5 text-center">7</td>
+              <td className="border border-slate-900 px-2 py-1.5">Số tiền đã thanh toán</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
                 {liq.alreadyPaid.toLocaleString('vi-VN')} VNĐ
               </td>
               <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr className="bg-slate-50 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-center">7</td>
-              <td className="border border-slate-900 px-2 py-1.5">Số còn phải thanh toán/hoàn trả</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">8</td>
+              <td className="border border-slate-900 px-2 py-1.5">Số tiền còn lại phải thanh toán/hoàn trả</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
                 {liq.remainingPayable.toLocaleString('vi-VN')} VNĐ
               </td>
@@ -1033,7 +1075,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <strong className="font-mono-tabular">
             {liq.remainingPayable.toLocaleString('vi-VN')} VND
           </strong>{' '}
-          chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
+          (<em>Bằng chữ: {numberToVietnameseWords(liq.remainingPayable)}</em>) chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
         </p>
         <p className="nikkoh-keep-with-next">
           2.3. Sau khi hoàn tất khoản 2.2, các bên xác nhận đã quyết toán nghĩa vụ thông thường. Nghĩa vụ thuế, bảo mật, dữ liệu, sở hữu trí tuệ, lỗi ẩn và trách nhiệm do vi phạm xảy ra trước thanh lý vẫn tiếp tục theo Hợp đồng và pháp luật.
