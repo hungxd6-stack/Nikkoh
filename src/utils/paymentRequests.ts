@@ -16,6 +16,7 @@ import {
 } from './permissions';
 import {
   computePoFinancials,
+  computePoLivePaymentProgress,
   formatPoDisplayNumber,
   needsFormalContract,
   normalizeLaborSettlementToGross,
@@ -339,6 +340,7 @@ export function syncPaymentRequestsWithPurchaseOrders(
     }
 
     const fin = computePoFinancials(po);
+    const liveProg = computePoLivePaymentProgress(po, existingReqs, pos);
     const basis = getPoBasisInfo(po);
     let poChanged = false;
 
@@ -347,7 +349,10 @@ export function syncPaymentRequestsWithPurchaseOrders(
       validPairKeys.add(pairKey);
 
       const instFin = fin.installments[idx];
-      const computedGrossOrStandardAmt = instFin
+      const instLive = liveProg.installments[idx];
+      const computedGrossOrStandardAmt = instLive
+        ? instLive.displayAmount
+        : instFin
         ? instFin.computedAmount
         : Math.max(0, Math.round(Number(inst.amount) || 0));
       const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
@@ -358,7 +363,9 @@ export function syncPaymentRequestsWithPurchaseOrders(
       const computedAmt = laborBreakdown
         ? laborBreakdown.laborNetAmount
         : computedGrossOrStandardAmt;
-      const instPercent = instFin ? instFin.percent : Number(inst.percent) || 0;
+      const instPercent = instFin
+        ? Math.min(100, Math.max(0, instFin.percent))
+        : Math.min(100, Math.max(0, Number(inst.percent) || 0));
 
       const existing =
         reqByKey.get(pairKey) ||
@@ -519,6 +526,7 @@ export function syncPaymentRequestsWithPurchaseOrders(
 
         markIfChanged('projectTitleHeader', existing.projectTitleHeader, nextHeader);
         markIfChanged('contractNumber', existing.contractNumber, basis.contractNumber);
+        markIfChanged('contractDate', existing.contractDate, basis.contractDate);
         markIfChanged('partnerName', existing.partnerName, po.partnerName);
         markIfChanged('contractTotalAmount', existing.contractTotalAmount, basis.contractTotalAmount);
         markIfChanged('installmentPercent', existing.installmentPercent, instPercent);
@@ -535,6 +543,7 @@ export function syncPaymentRequestsWithPurchaseOrders(
           projectTitleHeader: nextHeader,
           basisType: basis.basisType,
           contractNumber: basis.contractNumber,
+          contractDate: basis.contractDate,
           partnerName: po.partnerName,
           contractTotalAmount: basis.contractTotalAmount,
           installmentPercent: instPercent,
@@ -557,6 +566,13 @@ export function syncPaymentRequestsWithPurchaseOrders(
           accountantApprovedForPrint: financialOrPartnerChanged
             ? false
             : existing.accountantApprovedForPrint,
+          ...(financialOrPartnerChanged
+            ? {
+                dnttInlineHtml: undefined,
+                dnttInlineEditedBy: undefined,
+                dnttInlineEditedAt: undefined,
+              }
+            : {}),
         });
       } else {
         nextRequests.push({

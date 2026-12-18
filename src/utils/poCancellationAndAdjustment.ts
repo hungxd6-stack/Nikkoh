@@ -18,6 +18,7 @@ import {
   buildWorkScopeSummaryFromLaborItems,
   calculateLaborNetToGross,
   computePoFinancials,
+  computePoLivePaymentProgress,
   formatPoDisplayNumber,
   getLaborTncnRateForNet,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
@@ -608,6 +609,7 @@ export interface PoAdjustmentPayload {
   warrantyRetentionPercent?: number;
   warrantyMonths?: number;
   termsNote?: string;
+  finalSettlementAmount?: number | null;
 }
 
 export interface PoAdjustmentResult {
@@ -939,9 +941,17 @@ export function applyPoAdjustmentWithRevision(
           newTotalAmount
         );
 
-  // Điều chỉnh giá trị quyết toán cuối cùng nếu trước đó đã chốt theo giá trị cũ
+  // Điều chỉnh giá trị quyết toán cuối cùng nếu được truyền trực tiếp hoặc trước đó đã chốt theo giá trị cũ
   let nextFinalSettlementAmount = existing.finalSettlementAmount;
-  if (typeof existing.finalSettlementAmount === 'number' && existing.finalSettlementAmount > 0) {
+  if (payload.finalSettlementAmount === null) {
+    nextFinalSettlementAmount = undefined;
+  } else if (
+    typeof payload.finalSettlementAmount === 'number' &&
+    Number.isFinite(payload.finalSettlementAmount) &&
+    payload.finalSettlementAmount >= 0
+  ) {
+    nextFinalSettlementAmount = Math.round(payload.finalSettlementAmount);
+  } else if (typeof existing.finalSettlementAmount === 'number' && existing.finalSettlementAmount > 0) {
     if (
       existing.finalSettlementAmount === oldTotalAmount ||
       (existing.partnerType === 'LABOR' &&
@@ -950,6 +960,74 @@ export function applyPoAdjustmentWithRevision(
     ) {
       nextFinalSettlementAmount = newTotalAmount;
     }
+  }
+
+  // Đồng bộ dữ liệu Hợp đồng HĐTC & HĐGKTG (kèm BBNT & BBTL) theo PO mới
+  const effectiveSettlementForContract =
+    typeof nextFinalSettlementAmount === 'number' && nextFinalSettlementAmount >= 0
+      ? nextFinalSettlementAmount
+      : newTotalAmount;
+
+  let nextHdtcData = existing.hdtcData;
+  if (existing.hdtcData) {
+    const syncedBoq =
+      existing.hdtcData.boqItems && existing.hdtcData.boqItems.length === 1
+        ? [
+            {
+              ...existing.hdtcData.boqItems[0],
+              name:
+                existing.hdtcData.boqItems[0].name === existing.workScope
+                  ? nextWorkScope
+                  : existing.hdtcData.boqItems[0].name,
+              unitPrice:
+                existing.hdtcData.boqItems[0].amount === oldTotalAmount
+                  ? newTotalAmount
+                  : existing.hdtcData.boqItems[0].unitPrice,
+              amount:
+                existing.hdtcData.boqItems[0].amount === oldTotalAmount
+                  ? newTotalAmount
+                  : existing.hdtcData.boqItems[0].amount,
+            },
+          ]
+        : existing.hdtcData.boqItems;
+    nextHdtcData = {
+      ...existing.hdtcData,
+      contractDate:
+        !existing.hdtcData.contractDate || existing.hdtcData.contractDate === existing.poDate
+          ? nextPoDate
+          : existing.hdtcData.contractDate,
+      partyBRepName:
+        !existing.hdtcData.partyBRepName ||
+        existing.hdtcData.partyBRepName === existing.partnerAttention
+          ? nextPartnerAttention || existing.hdtcData.partyBRepName
+          : existing.hdtcData.partyBRepName,
+      boqItems: syncedBoq,
+    };
+  }
+
+  if (nextHdgktgData) {
+    nextHdgktgData = {
+      ...nextHdgktgData,
+      contractDate:
+        !nextHdgktgData.contractDate || nextHdgktgData.contractDate === existing.poDate
+          ? nextPoDate
+          : nextHdgktgData.contractDate,
+      partyBDob: nextPartnerDob || nextHdgktgData.partyBDob,
+      acceptanceDate:
+        !nextHdgktgData.acceptanceDate || nextHdgktgData.acceptanceDate === existing.endDate
+          ? nextEndDate
+          : nextHdgktgData.acceptanceDate,
+      liquidationPaymentDeadline:
+        !nextHdgktgData.liquidationPaymentDeadline ||
+        nextHdgktgData.liquidationPaymentDeadline === existing.endDate
+          ? nextEndDate
+          : nextHdgktgData.liquidationPaymentDeadline,
+      progressMilestones: (nextHdgktgData.progressMilestones ?? []).map((ms) =>
+        ms.deadline === existing.endDate ? { ...ms, deadline: nextEndDate } : ms
+      ),
+      acceptanceProposedGross: effectiveSettlementForContract,
+      acceptanceApprovedGross: effectiveSettlementForContract,
+    };
   }
 
   const changedFields: string[] = [];
@@ -1072,6 +1150,20 @@ export function applyPoAdjustmentWithRevision(
   }
   if ((nextTermsNote ?? '') !== (existing.termsNote ?? '')) {
     changedFields.push('termsNote');
+  }
+  if ((nextFinalSettlementAmount ?? null) !== (existing.finalSettlementAmount ?? null)) {
+    changedFields.push('finalSettlementAmount');
+    summaryParts.push(
+      `Quyết toán: ${
+        typeof existing.finalSettlementAmount === 'number'
+          ? formatVND(existing.finalSettlementAmount)
+          : 'Theo HĐ gốc'
+      } → ${
+        typeof nextFinalSettlementAmount === 'number'
+          ? formatVND(nextFinalSettlementAmount)
+          : 'Theo HĐ gốc'
+      }`
+    );
   }
 
   if (changedFields.length === 0) {
@@ -1237,6 +1329,19 @@ export function applyPoAdjustmentWithRevision(
     pushFieldLog('warrantyMonths', 'Thời hạn bảo hành', `${existing.warrantyMonths} tháng`, `${nextWarrantyMonths} tháng`);
   }
 
+  if ((nextFinalSettlementAmount ?? null) !== (existing.finalSettlementAmount ?? null)) {
+    pushFieldLog(
+      'finalSettlementAmount',
+      'Giá trị quyết toán cuối cùng',
+      typeof existing.finalSettlementAmount === 'number'
+        ? formatVND(existing.finalSettlementAmount)
+        : formatVND(oldTotalAmount),
+      typeof nextFinalSettlementAmount === 'number'
+        ? formatVND(nextFinalSettlementAmount)
+        : formatVND(newTotalAmount)
+    );
+  }
+
   const mergedHighlightFields = Array.from(
     new Set([...(existing.postCompletionEditedFields ?? []), ...changedFields])
   );
@@ -1264,6 +1369,7 @@ export function applyPoAdjustmentWithRevision(
     laborTncnTax: nextLaborTncnTax,
     laborTotalGross: nextLaborTotalGross,
     installments: nextInstallments,
+    paymentStages: nextInstallments,
     finalSettlementAmount: nextFinalSettlementAmount,
     bankAccountNumber: nextBankAccountNumber,
     bankName: nextBankName,
@@ -1274,7 +1380,12 @@ export function applyPoAdjustmentWithRevision(
     warrantyRetentionPercent: nextWarrantyRetentionPercent,
     warrantyMonths: nextWarrantyMonths,
     termsNote: nextTermsNote,
+    hdtcData: nextHdtcData,
     hdgktgData: nextHdgktgData,
+    // Xóa bản HTML sửa tay cũ của Hợp đồng khi PO thay đổi để HĐTC/HĐGKTG/BBNT/BBTL đồng bộ 100% tức thì
+    contractInlineHtml: undefined,
+    contractInlineEditedBy: undefined,
+    contractInlineEditedAt: undefined,
     // Giữ nguyên chữ ký Purchasing, PM & Giám đốc (APPROVED) khi điều chỉnh lưu vết để không khóa ngược Tab ĐNTT
     requesterSignature: existing.requesterSignature,
     pmApproval: existing.pmApproval,
@@ -1290,9 +1401,14 @@ export function applyPoAdjustmentWithRevision(
     p.id === poId ? updatedPo : p
   );
 
-  // Đồng bộ tất cả Phiếu ĐNTT liên kết (kể cả phiếu đã PAID để khớp lại Gross & TNCN = 0đ)
+  // Đồng bộ 100% tất cả Phiếu ĐNTT liên kết (Số HĐ, Ngày, Tài khoản NH, Giá trị HĐ, Đợt quyết toán)
   const basis = getPoBasisInfo(updatedPo);
   const updatedFin = computePoFinancials(updatedPo);
+  const updatedLiveProgress = computePoLivePaymentProgress(
+    updatedPo,
+    project.paymentRequests,
+    nextPos
+  );
   const nextPaymentRequests: PaymentRequest[] = (project.paymentRequests ?? []).map(
     (req) => {
       if (req.poId !== poId) return req;
@@ -1300,13 +1416,42 @@ export function applyPoAdjustmentWithRevision(
         (i) => i.id === req.installmentId || i.linkedPaymentRequestId === req.id
       );
       const inst = instIdx >= 0 ? updatedPo.installments[instIdx] : undefined;
+      const instLive = instIdx >= 0 ? updatedLiveProgress.installments[instIdx] : undefined;
       const instFin = instIdx >= 0 ? updatedFin.installments[instIdx] : undefined;
       const instGross =
+        instLive?.displayAmount ??
         instFin?.computedAmount ??
         inst?.amount ??
         (oldTotalAmount > 0
           ? Math.round(((req.laborGrossAmount || req.actualPaymentAmount) * newTotalAmount) / oldTotalAmount)
           : newTotalAmount);
+
+      const commonSyncedFields = {
+        poNumberDisplay: basis.poDisplay,
+        basisType: basis.basisType,
+        contractNumber: basis.contractNumber,
+        contractDate: basis.contractDate,
+        partnerName: updatedPo.partnerName,
+        projectTitleHeader: `${updatedPo.workScope} - ${project.name}`,
+        contractTotalAmount: updatedFin.totalAmount,
+        installmentLabel: inst?.label ?? req.installmentLabel,
+        installmentPercent:
+          inst && Number.isFinite(inst.percent)
+            ? Math.min(100, Math.max(0, inst.percent))
+            : req.installmentPercent,
+        bankAccountNumber: updatedPo.bankAccountNumber || req.bankAccountNumber,
+        bankName: updatedPo.bankName || req.bankName,
+        beneficiaryName:
+          updatedPo.bankAccountHolder || updatedPo.partnerName || req.beneficiaryName,
+        ...(req.status !== 'PAID'
+          ? {
+              dnttInlineHtml: undefined,
+              dnttInlineEditedBy: undefined,
+              dnttInlineEditedAt: undefined,
+            }
+          : {}),
+        updatedAt: nowIso,
+      };
 
       if (updatedPo.partnerType === 'LABOR') {
         const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
@@ -1319,40 +1464,38 @@ export function applyPoAdjustmentWithRevision(
         const nextGross = laborBreakdown ? laborBreakdown.laborGrossAmount : instGross;
         return {
           ...req,
-          poNumberDisplay: basis.poDisplay,
-          partnerName: updatedPo.partnerName,
-          projectTitleHeader: `${updatedPo.workScope} - ${project.name}`,
-          contractTotalAmount: updatedFin.totalAmount,
+          ...commonSyncedFields,
           requestedAmount: nextNet,
-          actualPaymentAmount: nextNet,
+          actualPaymentAmount:
+            req.status === 'PAID' &&
+            req.actualPaymentAmount > 0 &&
+            oldTncnTax === (nextLaborTncnTax ?? 0) &&
+            oldTotalAmount === newTotalAmount
+              ? req.actualPaymentAmount
+              : nextNet,
           isLaborTncnContract: true,
           laborGrossAmount: nextGross,
           laborTncnTaxAmount: nextTncn,
           laborNetAmount: nextNet,
           laborWorkItems: updatedPo.laborWorkItems,
-          updatedAt: nowIso,
         };
       }
 
       return {
         ...req,
-        poNumberDisplay: basis.poDisplay,
-        partnerName: updatedPo.partnerName,
-        projectTitleHeader: `${updatedPo.workScope} - ${project.name}`,
-        contractTotalAmount: updatedFin.totalAmount,
-        requestedAmount: instGross,
+        ...commonSyncedFields,
+        requestedAmount: req.status === 'PAID' ? req.requestedAmount : instGross,
         actualPaymentAmount:
-          req.status === 'PAID' && req.actualPaymentAmount === oldTotalAmount
-            ? instGross
-            : req.status === 'PAID'
-            ? Math.min(req.actualPaymentAmount, instGross)
+          req.status === 'PAID'
+            ? req.actualPaymentAmount === oldTotalAmount && oldTotalAmount !== newTotalAmount
+              ? instGross
+              : req.actualPaymentAmount
             : instGross,
-        updatedAt: nowIso,
       };
     }
   );
 
-  // Đồng bộ sang Bảng Chi phí & Công nợ KT-02 — tự động trừ sạch thuế TNCN thừa khỏi tổng chi phí dự án
+  // Đồng bộ sang Bảng Chi phí & Công nợ KT-02 — tự động cập nhật cam kết, quyết toán & thực chi
   const kt02Sync = syncPurchaseOrderToKt02(
     updatedPo,
     project.kt02Entries ?? [],
@@ -1397,19 +1540,33 @@ export function applyPoAdjustmentWithRevision(
       return inst;
     });
 
-    const nextSettledAmount =
-      entry.isSettled &&
-      (entry.settledAmount === oldTotalAmount ||
-        (oldTotalAmount > newTotalAmount && entry.settledAmount > newTotalAmount))
-        ? newTotalAmount
-        : entry.settledAmount;
+    const nextIsSettled = updatedFin.hasFinalSettlement
+      ? true
+      : payload.finalSettlementAmount === null
+      ? false
+      : entry.isSettled;
+    const nextSettledAmount = updatedFin.hasFinalSettlement
+      ? updatedFin.finalSettlementAmount!
+      : payload.finalSettlementAmount === null
+      ? 0
+      : entry.isSettled &&
+        (entry.settledAmount === oldTotalAmount ||
+          (oldTotalAmount > newTotalAmount && entry.settledAmount > newTotalAmount))
+      ? newTotalAmount
+      : entry.settledAmount;
 
     return {
       ...entry,
+      vendorName: updatedPo.partnerName,
+      workScope: updatedPo.workScope,
       preTaxAmount: updatedFin.preTaxAmount,
       vatPercent: updatedFin.vatPercent,
       tncnPercent: nextEntryTncnPercent,
+      hasWarrantyRetention: updatedPo.warrantyMode === 'RETENTION',
+      warrantyPercent:
+        updatedPo.warrantyMode === 'RETENTION' ? updatedPo.warrantyRetentionPercent : 0,
       installments: cleanedInstallments,
+      isSettled: nextIsSettled,
       settledAmount: nextSettledAmount,
       editHistory: [kt02EditLog, ...(entry.editHistory ?? [])],
       updatedAt: nowIso,

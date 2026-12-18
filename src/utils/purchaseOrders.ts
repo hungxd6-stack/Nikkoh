@@ -783,7 +783,7 @@ export function computePoFinancials(
 
   const finalSettlementRemainingPayable = Math.max(
     0,
-    baseForWarranty - paidTotal - warrantyRetentionAmount
+    baseForWarranty - paidTotal
   );
 
   return {
@@ -812,8 +812,238 @@ export function computePoFinancials(
   };
 }
 
+export interface PoLiveInstallmentDisplay extends ComputedPoInstallment {
+  displayAmount: number;
+  displayAmountInWords: string;
+  isSettlementRemainderTerm: boolean;
+  termBracketText: string;
+}
+
+export interface PoLivePaymentProgress {
+  baseContractAmount: number;
+  addendumsTotal: number;
+  variationAmount: number;
+  finalSettlementGross: number;
+  hasSettlementOrVariation: boolean;
+  isLabor: boolean;
+  tncnRate: number;
+  settlementTncn: number;
+  settlementNet: number;
+  actualPaidTotal: number;
+  actualPaidGrossTotal: number;
+  remainingPayable: number;
+  remainingPayableGross: number;
+  remainingPayableInWords: string;
+  installments: PoLiveInstallmentDisplay[];
+}
+
+/**
+ * Nguồn tính toán duy nhất (Single Source of Truth) cho:
+ * - Phiếu PO (Còn lại phải thanh toán & Điều kiện thanh toán các đợt không còn % ảo > 100%)
+ * - Hợp đồng (HĐTC / HĐGKTG), Biên bản Nghiệm thu & Biên bản Thanh lý
+ * Công thức bắt buộc: Còn lại phải thanh toán = Giá trị Quyết toán cuối cùng - Tổng số tiền đã thanh toán thực tế của các đợt.
+ */
+export function computePoLivePaymentProgress(
+  po: PurchaseOrder,
+  paymentRequests?: PaymentRequest[],
+  allProjectPos?: PurchaseOrder[]
+): PoLivePaymentProgress {
+  const fin = computePoFinancials(po);
+  const allReqs = paymentRequests ?? [];
+  const allPos = allProjectPos ?? [];
+
+  const childAddendumPos = allPos.filter(
+    (p) =>
+      p.id !== po.id &&
+      p.isAddendum === true &&
+      p.parentPoId === po.id &&
+      p.status !== 'CANCELLED' &&
+      !p.isPaidFromAdvance
+  );
+  const childAddendumTotal = childAddendumPos.reduce(
+    (sum, a) => sum + computePoFinancials(a).totalAmount,
+    0
+  );
+  const addendumsTotal = childAddendumTotal + fin.approvedAddendumsTotal;
+
+  const baseContractAmount = fin.totalAmount;
+  const finalSettlementGross = fin.hasFinalSettlement
+    ? fin.finalSettlementAmount!
+    : Math.max(0, baseContractAmount + addendumsTotal);
+  const variationAmount = finalSettlementGross - baseContractAmount;
+  const hasSettlementOrVariation = fin.hasFinalSettlement || variationAmount !== 0;
+
+  const isLabor = po.partnerType === 'LABOR';
+  const tncnRate = isLabor ? resolveLaborTncnRateForPo(po) : 0;
+  const netRatio = Math.max(0.5, (100 - tncnRate) / 100);
+  const settlementTncn =
+    isLabor && tncnRate > 0 ? Math.round((finalSettlementGross * tncnRate) / 100) : 0;
+  const settlementNet = Math.max(0, finalSettlementGross - settlementTncn);
+
+  const matchedPaidReqIds = new Set<string>();
+  let actualPaidTotal = 0;
+  let actualPaidGrossTotal = 0;
+
+  const baseInstMeta = fin.installments.map((inst) => {
+    const matchedPaidPr = allReqs.find(
+      (r) =>
+        r.poId === po.id &&
+        r.status === 'PAID' &&
+        (r.installmentId === inst.id ||
+          (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
+    );
+    const isPaid = Boolean(inst.isPaid || matchedPaidPr);
+    if (matchedPaidPr) matchedPaidReqIds.add(matchedPaidPr.id);
+
+    let paidAmountNetOrStd = 0;
+    let paidAmountGross = 0;
+    if (isPaid) {
+      if (isLabor && tncnRate > 0) {
+        paidAmountGross = Math.max(
+          0,
+          Math.round(
+            inst.computedAmount > 0
+              ? inst.computedAmount
+              : matchedPaidPr?.laborGrossAmount ||
+                  Math.round((matchedPaidPr?.actualPaymentAmount || 0) / netRatio)
+          )
+        );
+        paidAmountNetOrStd = Math.max(
+          0,
+          Math.round(
+            matchedPaidPr?.actualPaymentAmount ||
+              matchedPaidPr?.laborNetAmount ||
+              Math.max(0, paidAmountGross - Math.round((paidAmountGross * tncnRate) / 100))
+          )
+        );
+      } else {
+        paidAmountNetOrStd = Math.max(
+          0,
+          Math.round(
+            matchedPaidPr?.actualPaymentAmount ||
+              matchedPaidPr?.requestedAmount ||
+              inst.computedAmount
+          )
+        );
+        paidAmountGross = paidAmountNetOrStd;
+      }
+      actualPaidTotal += paidAmountNetOrStd;
+      actualPaidGrossTotal += paidAmountGross;
+    }
+
+    return {
+      inst,
+      matchedPaidPr,
+      isPaid,
+      paidAmountNetOrStd,
+      paidAmountGross,
+    };
+  });
+
+  // Cộng thêm mọi ĐNTT đột xuất đã PAID gắn với PO này nhưng chưa nằm trong mảng installments
+  for (const r of allReqs) {
+    if (r.poId !== po.id || r.status !== 'PAID' || matchedPaidReqIds.has(r.id)) continue;
+    const paidAmt = Math.max(0, Math.round(r.actualPaymentAmount || r.requestedAmount || 0));
+    if (paidAmt <= 0) continue;
+    actualPaidTotal += paidAmt;
+    if (isLabor && tncnRate > 0) {
+      actualPaidGrossTotal += Math.max(
+        0,
+        Math.round(r.laborGrossAmount || Math.round(paidAmt / netRatio))
+      );
+    } else {
+      actualPaidGrossTotal += paidAmt;
+    }
+  }
+
+  const remainingPayable =
+    isLabor && tncnRate > 0
+      ? Math.max(0, settlementNet - actualPaidTotal)
+      : Math.max(0, finalSettlementGross - actualPaidTotal);
+  const remainingPayableGross = Math.max(0, finalSettlementGross - actualPaidGrossTotal);
+
+  const totalPercentSum = fin.installments.reduce(
+    (sum, item) => sum + (Number(item.percent) || 0),
+    0
+  );
+  const hasInvalidPercentSum = Math.abs(totalPercentSum - 100) > 0.5;
+  const lastUnpaidIdx = (() => {
+    for (let i = baseInstMeta.length - 1; i >= 0; i--) {
+      if (!baseInstMeta[i].isPaid) return i;
+    }
+    return -1;
+  })();
+
+  const installments: PoLiveInstallmentDisplay[] = baseInstMeta.map((meta, idx) => {
+    const { inst, matchedPaidPr, isPaid, paidAmountNetOrStd, paidAmountGross } = meta;
+    const isLastInstallment = idx === baseInstMeta.length - 1;
+    const isFinalUnpaidSettlement =
+      !isPaid && idx === lastUnpaidIdx && hasSettlementOrVariation;
+
+    const rawPct = Number(inst.percent) || 0;
+    const isBogusPct =
+      rawPct > 100 ||
+      hasInvalidPercentSum ||
+      (baseContractAmount > 0 &&
+        rawPct > 0 &&
+        Math.abs(inst.computedAmount - Math.round((baseContractAmount * rawPct) / 100)) > 1000 &&
+        isLastInstallment);
+
+    const isSettlementRemainderTerm =
+      isLastInstallment &&
+      (hasSettlementOrVariation ||
+        isBogusPct ||
+        (/quy[eế]t\s*to[aá]n/i.test(inst.label) && (hasSettlementOrVariation || hasInvalidPercentSum)));
+
+    let displayAmount: number;
+    if (isPaid) {
+      displayAmount = isLabor && tncnRate > 0 ? paidAmountGross : paidAmountNetOrStd;
+    } else if (isFinalUnpaidSettlement) {
+      displayAmount = isLabor && tncnRate > 0 ? remainingPayableGross : remainingPayable;
+    } else {
+      displayAmount = inst.computedAmount;
+    }
+
+    const termBracketText = isSettlementRemainderTerm
+      ? `(Phần còn lại theo quyết toán — ${displayAmount.toLocaleString('vi-VN')} VND)`
+      : rawPct > 100 || rawPct <= 0
+      ? `(${displayAmount.toLocaleString('vi-VN')} VND)`
+      : `(${rawPct}% — ${displayAmount.toLocaleString('vi-VN')} VND)`;
+
+    return {
+      ...inst,
+      isPaid,
+      paidDate: matchedPaidPr?.paidDate || inst.paidDate,
+      voucherNumber: matchedPaidPr?.voucherNumber || inst.voucherNumber,
+      displayAmount,
+      displayAmountInWords: numberToVietnameseWords(displayAmount),
+      isSettlementRemainderTerm,
+      termBracketText,
+    };
+  });
+
+  return {
+    baseContractAmount,
+    addendumsTotal,
+    variationAmount,
+    finalSettlementGross,
+    hasSettlementOrVariation,
+    isLabor,
+    tncnRate,
+    settlementTncn,
+    settlementNet,
+    actualPaidTotal,
+    actualPaidGrossTotal,
+    remainingPayable,
+    remainingPayableGross,
+    remainingPayableInWords: numberToVietnameseWords(remainingPayable),
+    installments,
+  };
+}
+
 export interface HdgktgLiquidationSummary {
   contractGross: number;
+  variationGross: number;
   acceptanceProposedGross: number;
   acceptanceApprovedGross: number;
   deductionAmount: number;
@@ -827,32 +1057,40 @@ export interface HdgktgLiquidationSummary {
 
 export function computeHdgktgLiquidation(
   po: PurchaseOrder,
-  contractData?: HdgktgContractData
+  contractData?: HdgktgContractData,
+  paymentRequests?: PaymentRequest[],
+  allProjectPos?: PurchaseOrder[]
 ): HdgktgLiquidationSummary {
   const fin = computePoFinancials(po);
+  const progress = computePoLivePaymentProgress(po, paymentRequests, allProjectPos);
   const contractGross = fin.totalAmount;
   const poWithContractData = {
     ...po,
     hdgktgData: contractData ?? po.hdgktgData,
   };
   const acceptanceProposedGross =
-    typeof contractData?.acceptanceProposedGross === 'number' &&
-    contractData.acceptanceProposedGross > 0
+    fin.hasFinalSettlement && typeof fin.finalSettlementAmount === 'number'
+      ? fin.finalSettlementAmount
+      : typeof contractData?.acceptanceProposedGross === 'number' &&
+        contractData.acceptanceProposedGross > 0
       ? normalizeLaborSettlementToGross(
           poWithContractData,
           contractData.acceptanceProposedGross,
           contractGross
         )
-      : fin.finalSettlementAmount ?? contractGross;
+      : progress.finalSettlementGross;
   const acceptanceApprovedGross =
-    typeof contractData?.acceptanceApprovedGross === 'number' &&
-    contractData.acceptanceApprovedGross > 0
+    fin.hasFinalSettlement && typeof fin.finalSettlementAmount === 'number'
+      ? fin.finalSettlementAmount
+      : typeof contractData?.acceptanceApprovedGross === 'number' &&
+        contractData.acceptanceApprovedGross > 0
       ? normalizeLaborSettlementToGross(
           poWithContractData,
           contractData.acceptanceApprovedGross,
           contractGross
         )
       : acceptanceProposedGross;
+  const variationGross = acceptanceApprovedGross - contractGross;
   const deductionAmount = Math.max(
     0,
     Math.round(contractData?.liquidationDeductionAmount ?? 0)
@@ -862,17 +1100,20 @@ export function computeHdgktgLiquidation(
   const tncnWithheld = Math.round((taxableBase * tncnRate) / 100);
   const netPayable = Math.max(0, taxableBase - tncnWithheld);
   const alreadyPaid =
-    typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0 && contractGross > 0
+    paymentRequests && paymentRequests.length > 0
+      ? progress.actualPaidTotal
+      : typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0 && contractGross > 0
       ? fin.paidTotal === contractGross
         ? Math.round(po.laborTotalNet)
         : Math.round((fin.paidTotal * po.laborTotalNet) / contractGross)
       : tncnRate > 0 && contractGross > 0
       ? Math.max(0, fin.paidTotal - Math.round((fin.paidTotal * tncnRate) / 100))
       : fin.paidTotal;
-  const remainingPayable = netPayable - alreadyPaid;
+  const remainingPayable = Math.max(0, netPayable - alreadyPaid);
 
   return {
     contractGross,
+    variationGross,
     acceptanceProposedGross,
     acceptanceApprovedGross,
     deductionAmount,
@@ -1763,6 +2004,10 @@ export function upsertPurchaseOrder(
       payload.supplementResolvedAt !== undefined
         ? payload.supplementResolvedAt
         : existing.supplementResolvedAt,
+    // Xóa bản HTML sửa tay cũ của Hợp đồng khi thông số PO thay đổi để HĐ/BBNT/BBTL luôn đồng bộ 100% theo PO
+    contractInlineHtml: undefined,
+    contractInlineEditedBy: undefined,
+    contractInlineEditedAt: undefined,
     supplementResolvedByName:
       payload.supplementResolvedByName !== undefined
         ? payload.supplementResolvedByName
@@ -2363,14 +2608,10 @@ export function syncPurchaseOrderToKt02(
     (sum, item) => sum + computePoFinancials(item).preTaxAmount,
     0
   );
-  const childAddendumAfterTax = childAddendums.reduce(
-    (sum, item) => sum + computePoFinancials(item).totalAmount,
-    0
-  );
   const totalVariationPreTax = childVariationPreTax + fin.approvedAddendumsPreTax;
   const totalAddendumsCount = childAddendums.length + fin.approvedAddendumsCount;
   const combinedSettledAmount = fin.hasFinalSettlement
-    ? fin.finalSettlementAmount! + childAddendumAfterTax + fin.approvedAddendumsTotal
+    ? fin.finalSettlementAmount!
     : 0;
 
   const paidPoInstallments: Kt02Installment[] = [po, ...childAddendums].flatMap(
@@ -2378,17 +2619,41 @@ export function syncPurchaseOrderToKt02(
       const pkgFin = pkgPo.id === po.id ? fin : computePoFinancials(pkgPo);
       const pkgDisp = formatPoDisplayNumber(pkgPo.poNumber, pkgPo.revision);
       return pkgFin.installments
-        .filter((i) => i.isPaid)
-        .map((i) => ({
-          id: `kt02-po-${i.id}`,
-          label: `${i.label} (${pkgDisp})`,
-          amount: i.computedAmount,
-          date: i.paidDate || pkgPo.poDate,
-          note: i.voucherNumber ? `UNC/CT: ${i.voucherNumber}` : i.dueCondition,
-          approved: true,
-          approvedBy: i.paidByName || actor.name,
-          approvedAt: nowIso,
-        }));
+        .map((i): Kt02Installment | null => {
+          const matchedPaidPr = paymentRequests.find(
+            (r) =>
+              r.poId === pkgPo.id &&
+              r.status === 'PAID' &&
+              (r.installmentId === i.id ||
+                (i.linkedPaymentRequestId && r.id === i.linkedPaymentRequestId))
+          );
+          if (!i.isPaid && !matchedPaidPr) return null;
+          const paidAmt =
+            pkgPo.partnerType === 'LABOR'
+              ? i.computedAmount
+              : Math.max(
+                  0,
+                  Math.round(
+                    matchedPaidPr?.actualPaymentAmount ||
+                      matchedPaidPr?.requestedAmount ||
+                      i.computedAmount
+                  )
+                );
+          return {
+            id: `kt02-po-${i.id}`,
+            label: `${i.label} (${pkgDisp})`,
+            amount: paidAmt,
+            date: matchedPaidPr?.paidDate || i.paidDate || pkgPo.poDate,
+            note:
+              matchedPaidPr?.voucherNumber || i.voucherNumber
+                ? `UNC/CT: ${matchedPaidPr?.voucherNumber || i.voucherNumber}`
+                : i.dueCondition,
+            approved: true,
+            approvedBy: i.paidByName || actor.name,
+            approvedAt: nowIso,
+          };
+        })
+        .filter((x): x is Kt02Installment => x !== null);
     }
   );
 
