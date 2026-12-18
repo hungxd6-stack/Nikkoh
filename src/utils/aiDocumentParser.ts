@@ -32,13 +32,13 @@ function scoreActiveGeminiModel(modelId: string): number {
   let score = 0;
 
   // Ưu tiên hàng đầu các model dòng flash-lite và flash để tiết kiệm chi phí & tốc độ tối đa
-  if (lower.includes('flash-lite')) score += 20_000;
-  else if (lower.includes('flash')) score += 15_000;
-  else if (lower.includes('hydrogen')) score += 12_000;
-  // Chỉ fallback sang dòng carbon hoặc pro khi toàn bộ các model flash không khả dụng
-  else if (lower.includes('gemini-4-carbon') || lower.includes('carbon')) score += 1_000;
-  else if (lower.includes('pro')) score += 500;
-  else score += 2_000;
+  if (lower.includes('flash-lite')) score += 30_000;
+  else if (lower.includes('flash')) score += 20_000;
+  else if (lower.includes('hydrogen')) score += 10_000;
+  // Chỉ fallback sang gemini-4-carbon hoặc pro khi toàn bộ các model flash không khả dụng
+  else if (lower.includes('gemini-4-carbon') || lower.includes('carbon')) score += 200;
+  else if (lower.includes('pro')) score += 100;
+  else score += 5_000;
 
   const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
@@ -86,15 +86,21 @@ export function extractSuggestedModelFromError(
 }
 
 /**
- * Đẩy model vừa hoạt động hoặc vừa được gợi ý lên đầu cache 30 phút
- * để các lần gọi kế tiếp chạy ngay lập tức mà không gặp lại 404.
+ * Đẩy model flash vừa hoạt động lên đầu cache 30 phút (không đẩy pro/carbon lên trên flash)
+ * để các lần gọi kế tiếp chạy ngay lập tức với chi phí tiết kiệm nhất.
  */
 export function promoteActiveGeminiModel(modelName: string, apiKey?: string): void {
   const clean = (modelName || '').replace(/^models\//i, '').trim();
   if (!clean) return;
+  const lower = clean.toLowerCase();
+  const isFlashFamily = lower.includes('flash');
   const keyTag = (apiKey || '').trim().slice(-8) || cachedActiveModels?.keyTag || 'default';
   const existing = cachedActiveModels?.models ?? [...GEMINI_FALLBACK_SEED_MODELS];
-  const merged = [clean, ...existing.filter((m) => m !== clean)];
+  const merged = isFlashFamily
+    ? [clean, ...existing.filter((m) => m !== clean)]
+    : [...existing.filter((m) => m !== clean), clean].sort(
+        (a, b) => scoreActiveGeminiModel(b) - scoreActiveGeminiModel(a)
+      );
   cachedActiveModels = {
     keyTag,
     models: merged,
@@ -1046,11 +1052,14 @@ export async function deleteGeminiUploadedFile(
   }
 }
 
+const RATE_LIMIT_RETRY_DELAYS_MS = [3000, 6000, 9000] as const;
+
 async function callGeminiVisionDirectRest(params: {
   apiKey: string;
   parts: GeminiRestPart[];
   responseSchema?: Record<string, unknown>;
   timeoutMs?: number;
+  onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; modelUsed?: string }> {
   let lastError = 'Không thể kết nối Gemini Vision API.';
   // Mỗi lần gọi model giới hạn cứng tối đa 45 giây (45000 ms) — quá 45s lập tức chuyển sang model dự phòng kế tiếp
@@ -1203,16 +1212,19 @@ async function callGeminiVisionDirectRest(params: {
     }
   };
 
-  // Vòng 1: xoay vòng qua danh sách model sống lấy từ getActiveGeminiModels(apiKey)
-  // Nếu gặp 404 có chứa `models/<tên_mới>`, lập tức tách và đưa lên đầu hàng đợi gọi lại ngay!
-  const queue: string[] = [...activeModels.slice(0, 6)];
-  let sawTransientFailure = false;
+  // Thử model flash ưu tiên nhất trước; nếu 404 thì chuyển ngay; nếu 429/503/timeout thì đợi 3s -> 6s -> 9s (tối đa 3 lần)
+  const candidatePool: string[] = [...activeModels];
+  let candidateIdx = 0;
+  let transientRetriesUsed = 0;
+  let nonTransientAttempts = 0;
 
-  while (queue.length > 0) {
-    const modelName = queue.shift()!;
-    if (triedModels.has(modelName) || unavailableModels.has(modelName)) continue;
+  while (candidatePool.length > 0) {
+    const livePool = candidatePool.filter((m) => !unavailableModels.has(m));
+    if (livePool.length === 0) break;
 
-    const attempt = await trySingleModel(modelName, queue.length > 0);
+    const modelName = livePool[candidateIdx % livePool.length];
+    const hasFallback = livePool.length > 1 || transientRetriesUsed < RATE_LIMIT_RETRY_DELAYS_MS.length;
+    const attempt = await trySingleModel(modelName, hasFallback);
     if (attempt.outcome === 'success') {
       return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
     }
@@ -1220,38 +1232,55 @@ async function callGeminiVisionDirectRest(params: {
       return { ok: false, error: attempt.error };
     }
     lastError = attempt.error;
-    if (attempt.transient) {
-      sawTransientFailure = true;
+
+    if (attempt.notFound) {
+      unavailableModels.add(modelName);
+      if (
+        attempt.suggestedModel &&
+        !unavailableModels.has(attempt.suggestedModel) &&
+        !candidatePool.includes(attempt.suggestedModel)
+      ) {
+        promoteActiveGeminiModel(attempt.suggestedModel, params.apiKey);
+        candidatePool.unshift(attempt.suggestedModel);
+        candidateIdx = 0;
+      }
+      continue;
     }
+
+    if (attempt.transient) {
+      if (transientRetriesUsed >= RATE_LIMIT_RETRY_DELAYS_MS.length) {
+        break;
+      }
+      const delayMs = RATE_LIMIT_RETRY_DELAYS_MS[transientRetriesUsed];
+      transientRetriesUsed += 1;
+      params.onProgress?.({
+        stage: 'analyzing',
+        message: `Hệ thống AI tạm quá tải (429/503) — tự động đợi ${Math.round(
+          delayMs / 1000
+        )}s và thử lại (lần ${transientRetriesUsed}/${RATE_LIMIT_RETRY_DELAYS_MS.length})...`,
+        percent: 70 + transientRetriesUsed * 6,
+      });
+      await new Promise((r) => setTimeout(r, delayMs));
+      candidateIdx += 1;
+      continue;
+    }
+
     if (
       attempt.suggestedModel &&
-      !triedModels.has(attempt.suggestedModel) &&
-      !unavailableModels.has(attempt.suggestedModel)
+      !unavailableModels.has(attempt.suggestedModel) &&
+      !candidatePool.includes(attempt.suggestedModel)
     ) {
       promoteActiveGeminiModel(attempt.suggestedModel, params.apiKey);
-      queue.unshift(attempt.suggestedModel);
+      candidatePool.unshift(attempt.suggestedModel);
+      candidateIdx = 0;
+      continue;
     }
-  }
 
-  // Vòng retry 2 nếu chỉ bị lỗi tạm thời (503/429/timeout) trên các model còn sống
-  if (sawTransientFailure) {
-    const retryPool = activeModels
-      .filter((m) => !unavailableModels.has(m))
-      .slice(0, 3);
-    if (retryPool.length > 0) {
-      await new Promise((r) => setTimeout(r, 500));
-      const rotated = retryPool.length > 1 ? [...retryPool.slice(1), retryPool[0]] : retryPool;
-      for (let i = 0; i < rotated.length; i++) {
-        const attempt = await trySingleModel(rotated[i], i < rotated.length - 1);
-        if (attempt.outcome === 'success') {
-          return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
-        }
-        if (attempt.outcome === 'fatal') {
-          return { ok: false, error: attempt.error };
-        }
-        lastError = attempt.error;
-      }
+    nonTransientAttempts += 1;
+    if (nonTransientAttempts >= Math.min(3, livePool.length)) {
+      break;
     }
+    candidateIdx += 1;
   }
 
   return { ok: false, error: lastError };
@@ -1268,14 +1297,14 @@ interface BackendCallOutcome {
 
 async function tryBackendGeminiAnalyze(
   body: Record<string, unknown>,
-  timeoutMs = GEMINI_PER_ATTEMPT_TIMEOUT_MS
+  timeoutMs = GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<BackendCallOutcome & { modelUsed?: string }> {
-  const MAX_BACKEND_RETRIES = 2;
-  // Server có thể tự fallback giữa 2-3 model (mỗi model tối đa 45s), nên mỗi lượt gọi backend cho phép 55s trước khi retry
-  const perAttemptMs = Math.max(Math.min(timeoutMs, GEMINI_PER_ATTEMPT_TIMEOUT_MS), 45_000) + 10_000;
+  // Server đã tự thực hiện giãn cách 3s -> 6s -> 9s (tổng chờ ~18s + thời gian model), nên cho phép tối đa 75s mỗi request
+  const perAttemptMs = Math.max(Math.min(timeoutMs, GEMINI_PER_ATTEMPT_TIMEOUT_MS), 45_000) + 30_000;
   let lastError = 'Không thể xử lý yêu cầu phân tích AI lúc này.';
 
-  for (let attempt = 1; attempt <= MAX_BACKEND_RETRIES; attempt++) {
+  for (let retryIdx = 0; retryIdx <= RATE_LIMIT_RETRY_DELAYS_MS.length; retryIdx++) {
     const controller = new AbortController();
     const timerId = setTimeout(() => controller.abort(), perAttemptMs);
     try {
@@ -1300,8 +1329,19 @@ async function tryBackendGeminiAnalyze(
         return { handled: false, ok: false };
       }
       if (!contentType.includes('application/json')) {
-        if ((res.status === 503 || res.status === 504 || res.status === 429) && attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 600 * attempt));
+        if (
+          (res.status === 503 || res.status === 504 || res.status === 429) &&
+          retryIdx < RATE_LIMIT_RETRY_DELAYS_MS.length
+        ) {
+          const delayMs = RATE_LIMIT_RETRY_DELAYS_MS[retryIdx];
+          onProgress?.({
+            stage: 'analyzing',
+            message: `Máy chủ AI tạm quá tải (${res.status}) — đợi ${Math.round(
+              delayMs / 1000
+            )}s thử lại (lần ${retryIdx + 1}/${RATE_LIMIT_RETRY_DELAYS_MS.length})...`,
+            percent: 72 + retryIdx * 6,
+          });
+          await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
         if (res.status !== 503 && resolveGeminiApiKey()) {
@@ -1323,8 +1363,9 @@ async function tryBackendGeminiAnalyze(
       } | null;
 
       if (!json) {
-        if (res.status >= 500 && attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 600 * attempt));
+        if (res.status >= 500 && retryIdx < RATE_LIMIT_RETRY_DELAYS_MS.length) {
+          const delayMs = RATE_LIMIT_RETRY_DELAYS_MS[retryIdx];
+          await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
         return res.status >= 500 && !resolveGeminiApiKey()
@@ -1345,20 +1386,41 @@ async function tryBackendGeminiAnalyze(
         };
       }
 
-      const isTransientOverload =
+      // Nếu /api/gemini-analyze đã tự chạy đủ vòng đợi 3s->6s->9s mà vẫn trả JSON AI_RATE_LIMITED / AI_OVERLOADED -> trả thẳng thông báo, KHÔNG bắn lại thêm đợt mới gây 429 kép
+      const isStructuredBackendExhausted =
+        json.code === 'AI_RATE_LIMITED' ||
+        json.code === 'AI_OVERLOADED' ||
+        json.code === 'AI_TIMEOUT';
+
+      if (isStructuredBackendExhausted) {
+        return {
+          handled: true,
+          ok: false,
+          error:
+            json.error ||
+            'Hệ thống AI tạm quá tải hạn mức (429/503) sau khi đã tự động đợi và thử lại 3 lần. Vui lòng thử lại sau giây lát.',
+        };
+      }
+
+      const isTransientStatus =
         res.status === 503 ||
         res.status === 504 ||
         res.status === 429 ||
-        json.code === 'AI_OVERLOADED' ||
-        json.code === 'AI_RATE_LIMITED' ||
-        json.code === 'AI_TIMEOUT' ||
         /503|504|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|timeout/i.test(json.error || '');
 
-      if (isTransientOverload) {
+      if (isTransientStatus) {
         lastError =
-          json.error || 'Hệ thống AI tạm quá tải hoặc phản hồi chậm. Vui lòng thử lại sau giây lát.';
-        if (attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 700 * attempt));
+          json.error || 'Hệ thống AI tạm quá tải hạn mức (429/503). Vui lòng thử lại sau giây lát.';
+        if (retryIdx < RATE_LIMIT_RETRY_DELAYS_MS.length) {
+          const delayMs = RATE_LIMIT_RETRY_DELAYS_MS[retryIdx];
+          onProgress?.({
+            stage: 'analyzing',
+            message: `Hệ thống AI tạm quá tải (429/503) — đợi ${Math.round(
+              delayMs / 1000
+            )}s thử lại (lần ${retryIdx + 1}/${RATE_LIMIT_RETRY_DELAYS_MS.length})...`,
+            percent: 72 + retryIdx * 6,
+          });
+          await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
         return {
@@ -1387,11 +1449,7 @@ async function tryBackendGeminiAnalyze(
         err instanceof Error &&
         (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
       if (isAbort) {
-        lastError = 'Hết thời gian chờ AI phản hồi (45 giây/lượt). Vui lòng thử lại.';
-        if (attempt < MAX_BACKEND_RETRIES) {
-          continue;
-        }
-        // Nếu có client API key trên trình duyệt, trả handled: false để tự fallback thẳng sang REST direct
+        lastError = 'Hết thời gian chờ AI phản hồi. Vui lòng thử lại.';
         if (resolveGeminiApiKey()) {
           return { handled: false, ok: false, error: lastError };
         }
@@ -1402,8 +1460,8 @@ async function tryBackendGeminiAnalyze(
         };
       }
       lastError = err instanceof Error ? err.message : 'Lỗi kết nối máy chủ AI.';
-      if (attempt < MAX_BACKEND_RETRIES) {
-        await new Promise((r) => setTimeout(r, 500 * attempt));
+      if (retryIdx < RATE_LIMIT_RETRY_DELAYS_MS.length) {
+        await new Promise((r) => setTimeout(r, RATE_LIMIT_RETRY_DELAYS_MS[retryIdx]));
         continue;
       }
       return { handled: false, ok: false };
@@ -3119,7 +3177,8 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
           prompt: finalPrompt,
           responseSchema,
         },
-        effectiveAttemptTimeoutMs
+        effectiveAttemptTimeoutMs,
+        onProgress
       );
 
       if (backendRes.handled) {
@@ -3195,6 +3254,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
               parts,
               responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
               timeoutMs: effectiveAttemptTimeoutMs,
+              onProgress,
             });
 
             if (!direct.ok || !direct.data) {
@@ -3257,6 +3317,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       parts: directParts,
       responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
       timeoutMs: effectiveAttemptTimeoutMs,
+      onProgress,
     });
 
     if (directInline.ok && directInline.data) {
@@ -3287,7 +3348,8 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       prompt: finalPrompt,
       responseSchema,
     },
-    fastMode ? Math.min(effectiveAttemptTimeoutMs, 35_000) : effectiveAttemptTimeoutMs
+    fastMode ? Math.min(effectiveAttemptTimeoutMs, 35_000) : effectiveAttemptTimeoutMs,
+    onProgress
   );
 
   if (backendRes.handled) {
@@ -3328,7 +3390,8 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
           prompt: finalPrompt,
           responseSchema,
         },
-        effectiveAttemptTimeoutMs
+        effectiveAttemptTimeoutMs,
+        onProgress
       );
       if (retryBackend.ok && retryBackend.data) {
         onProgress?.({
@@ -3369,6 +3432,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     parts,
     responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
     timeoutMs: effectiveAttemptTimeoutMs,
+    onProgress,
   });
 
   if (!direct.ok || !direct.data) {

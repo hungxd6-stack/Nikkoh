@@ -6,7 +6,6 @@ import {
 } from '../types/nikkoh';
 import {
   extractSignedContractTermsWithAi,
-  extractTemplateTextFromFile,
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -188,13 +187,10 @@ export async function handleSignedContractUpload(
       // Tiếp tục chạy AI
     }
 
-    // 4) Gọi AI đọc Hợp đồng đã ký qua analyzeAnyDocumentSmart (/api/gemini-analyze / getActiveGeminiModels)
-    const [rawSignedText, aiRes] = await Promise.all([
-      extractTemplateTextFromFile(file).catch(() => ''),
-      extractSignedContractTermsWithAi(file, project, (p) =>
-        onProgress?.(p.message)
-      ),
-    ]);
+    // 4) Gọi AI 1 lần duy nhất (Single-Pass JSON) đọc Hợp đồng đã ký
+    const aiRes = await extractSignedContractTermsWithAi(file, project, (p) =>
+      onProgress?.(p.message)
+    );
 
     if (!aiRes.ok || !aiRes.data) {
       return {
@@ -210,10 +206,7 @@ export async function handleSignedContractUpload(
 
     const d = aiRes.data;
     const now = new Date().toISOString();
-    const verbatimSignedText =
-      rawSignedText && !rawSignedText.startsWith('[Vui lòng')
-        ? rawSignedText
-        : d.extractedText || rawSignedText;
+    const verbatimSignedText = d.extractedText || '';
 
     // 5) Đồng bộ tỷ lệ đợt thanh toán & 3 mốc ngày dự kiến theo Ưu tiên 1 (Điều khoản HĐ) -> Ưu tiên 2 (Tiến độ & 70%)
     const currentTerms = normalizeClientPaymentTerms(project);

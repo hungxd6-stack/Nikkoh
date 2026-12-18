@@ -436,8 +436,8 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   * Trường hợp A — Hợp đồng ghi rõ ngày cụ thể (VD: "Đợt 1 thanh toán ngày 05/12/2026"): điền fixedDate chuẩn ISO "YYYY-MM-DD" (VD: "2026-12-05").
   * Trường hợp B — Hợp đồng ghi số ngày kể từ mốc sự kiện (VD: "trong vòng 05 ngày kể từ ngày ký HĐ", "trong vòng 07 ngày sau nghiệm thu 70%", "trong vòng 15 ngày sau bàn giao/quyết toán"): điền offsetDays (số nguyên dương, VD: 5, 7, 15) và conditionNote (mô tả ngắn nguyên văn điều kiện).
 - extractedText (chỉ cần trích xuất đầy đủ khi đầu vào là PDF/Ảnh scan): PHẢI trích xuất NGUYÊN VĂN 100% từ Quốc hiệu, TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ Điều khoản, bảng biểu phân tách cột "|" và chữ ký/con dấu/chữ viết tay hai bên. CẤM viết lại hoặc thêm đoạn văn.
-- discrepancies: các điểm sai sót/mâu thuẫn thật sự phát hiện trong hợp đồng (location, excerpt nguyên văn giàu ngữ cảnh, suggestion, riskLevel).
-- summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.${baselineBlock}`,
+- discrepancies: rà soát & soi lỗi điều khoản, chính tả, số tiền bằng chữ vs số, công thức %, điều khoản bất lợi cho Nikkoh; MỖI mục PHẢI có đủ: location, excerpt (nguyên văn giàu ngữ cảnh), exactErrorPhrase, suggestion (giải thích rủi ro/sai sót), suggestedReplacement (câu văn hoàn chỉnh gợi ý sửa chuẩn bảo vệ quyền lợi Nikkoh), riskLevel ("HIGH"|"MEDIUM"|"LOW").
+- summary: tóm tắt rõ điều khoản thanh toán & kết quả rà soát pháp lý bằng tiếng Việt.${baselineBlock}`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -1622,7 +1622,7 @@ export async function auditContractDraftWithAi(params: {
           ? 'Dự thảo Hợp đồng đạt chuẩn 100% (0 lỗi) — Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
           : `Phát hiện ${totalErrors} lỗi / điểm cần hiệu chỉnh trước khi Lưu bản chuẩn & Xuất PDF.`,
       extractedPartner:
-        auditPartnerLegal || auditNikkohLegal || parsedAuditSignatories.length > 0
+        auditPartnerLegal || auditNikkohLegal || parsedAuditSignatories.length > 0 || auditWorkCategory
           ? {
               partnerName: auditPartnerLegal?.companyName,
               partnerType: auditPartnerType,
@@ -2037,6 +2037,9 @@ export async function extractSignedContractTermsWithAi(
         kind: 'mismatch' as const,
         location: d.location,
         excerpt: d.excerpt,
+        originalSnippet: d.originalSnippet,
+        exactErrorPhrase: d.exactErrorPhrase,
+        suggestedReplacement: d.suggestedReplacement,
         suggestion: d.suggestion,
         riskLevel: d.riskLevel,
         categoryLabel: 'Đối chiếu HĐ đã ký vs Dự án & BOQ',
