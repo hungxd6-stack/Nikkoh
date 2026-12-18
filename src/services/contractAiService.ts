@@ -1,13 +1,16 @@
 import * as XLSX from 'xlsx';
 import {
+  AiTrainingAggregatedSourceData,
   AiTrainingColumnRule,
   AiTrainingDocument,
   AiTrainingFieldRule,
+  AiTrainingHighlightBrushCategory,
   AiTrainingHighlightSpan,
   AiTrainingLanguage,
   AiTrainingProfile,
   AiTrainingSlotKey,
   AiTrainingSpecialSheetSubType,
+  AiTrainingStageSpec,
   AiTrainingTestDataset,
   ContractAuditIssue,
   ContractDraftAuditReport,
@@ -63,9 +66,12 @@ import {
   buildAutoFilledInlineIssues,
   buildDatasetFromProject,
   buildDeterministicReplacementsForDocument,
+  buildTrainingDatasetFromAggregatedSources,
   detectDocumentLanguage,
   findMatchingFinalizedAiTrainingProfiles,
   formatDateEN,
+  mapBrushCategoryToColor,
+  mapColorToBrushCategory,
   numberToEnglishCurrencyWords,
 } from './aiTrainingStore';
 import { renderTemplateWithProjectData } from '../utils/contractWorkflow';
@@ -5096,5 +5102,1016 @@ export async function exportAiTrainingTestOutput(params: {
   });
   return { ok: true, downloadedFileName: `Ban_Chuan_${baseName}.rtf` };
 }
+
+// ============================================================================
+// AI TRAINING 2-CỘT: ĐỌC SINGLE-PASS (1 LẦN GỌI DUY NHẤT / FILE, ƯU TIÊN FLASH-LITE / FLASH)
+// ============================================================================
+
+function normalizeBrushCategory(
+  rawCat: unknown,
+  rawColor?: unknown,
+  fieldKey?: string
+): AiTrainingHighlightBrushCategory {
+  const s = typeof rawCat === 'string' ? rawCat.trim().toUpperCase() : '';
+  if (s === 'CLIENT_PENDING' || s === 'GREEN') return 'CLIENT_PENDING';
+  if (s === 'APPENDIX_INSERT' || s === 'PURPLE') return 'APPENDIX_INSERT';
+  if (s === 'SOURCE_AUTO_FILL' || s === 'YELLOW') return 'SOURCE_AUTO_FILL';
+  return mapColorToBrushCategory({
+    color: typeof rawColor === 'string' ? rawColor : undefined,
+    fieldKey,
+  });
+}
+
+function inferDefaultStagesFromContractText(rawText: string): AiTrainingStageSpec[] {
+  const text = (rawText || '').replace(/\s+/g, ' ');
+  const pctMatches = Array.from(text.matchAll(/(\d{1,3})\s*%/g))
+    .map((m) => Number(m[1]))
+    .filter((n) => n > 0 && n <= 100);
+
+  let p1 = 30;
+  let p2 = 40;
+  let p3 = 30;
+  if (pctMatches.length >= 2) {
+    const advMatch = text.match(/tạm\s*ứng[^.%\n]{0,80}?(\d{1,2})\s*%/i);
+    if (advMatch) p1 = Number(advMatch[1]);
+    const st2Match = text.match(/(?:đợt\s*2|giai\s*đoạn|lần\s*2|nghiệm\s*thu\s*khối\s*lượng)[^.%\n]{0,80}?(\d{1,2})\s*%/i);
+    if (st2Match) p2 = Number(st2Match[1]);
+    const st3Match = text.match(/(?:quyết\s*toán|đợt\s*3|hoàn\s*thành|bàn\s*giao)[^.%\n]{0,80}?(\d{1,2})\s*%/i);
+    if (st3Match) p3 = Number(st3Match[1]);
+    else if (p1 + p2 < 100) p3 = 100 - p1 - p2;
+  }
+
+  const parsed = mergePaymentDocsWithTextFallback(rawText, [], []);
+  const s1Docs = parsed.stage2
+    .filter((d) => d.stageKey === 'ADVANCE_1')
+    .map((d) => d.title);
+  const s2Docs = parsed.stage2
+    .filter((d) => d.stageKey === 'PAYMENT_2')
+    .map((d) => d.title);
+  const s3Docs = parsed.stage3.map((d) => d.title);
+
+  return [
+    {
+      id: 'stage-adv-1',
+      stageKey: 'ADVANCE_1',
+      stageName: 'Đợt 1 — Tạm ứng',
+      percent: p1,
+      requiredDocuments:
+        s1Docs.length > 0 ? s1Docs : ['Đề nghị tạm ứng', 'Bảo lãnh tạm ứng (nếu có)'],
+    },
+    {
+      id: 'stage-pay-2',
+      stageKey: 'PAYMENT_2',
+      stageName: 'Đợt 2 — Thanh toán theo giai đoạn',
+      percent: p2,
+      requiredDocuments:
+        s2Docs.length > 0
+          ? s2Docs
+          : ['Đề nghị thanh toán giai đoạn', 'Biên bản nghiệm thu khối lượng hoàn thành'],
+    },
+    {
+      id: 'stage-set-3',
+      stageKey: 'SETTLEMENT',
+      stageName: 'Đợt 3 — Quyết toán',
+      percent: p3,
+      requiredDocuments:
+        s3Docs.length > 0
+          ? s3Docs
+          : ['Đề nghị thanh toán quyết toán', 'Biên bản nghiệm thu bàn giao hoàn thành', 'Bảng giá trị quyết toán'],
+    },
+  ];
+}
+
+/**
+ * Upload Hợp đồng mẫu (Mẫu CĐT / Mẫu Nikkoh) -> 1 lần gọi AI duy nhất:
+ * - Đọc toàn văn bản (Office đọc cục bộ 0đ + 1 pass AI; PDF/Ảnh đọc 1 pass OCR + phân tích)
+ * - Tự trích xuất Các đợt thanh toán (% & danh sách hồ sơ từng đợt)
+ * - Tự đánh dấu các vị trí Highlight 3 màu (Xanh lá / Vàng / Tím)
+ */
+export async function analyzeContractTemplateForTrainingWithAi(params: {
+  file: File;
+  docId: string;
+  contractOwnerType: 'CLIENT' | 'NIKKOH';
+  partnerName?: string;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  language: AiTrainingLanguage;
+  extractedText: string;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  paymentStages: AiTrainingStageSpec[];
+  partnerLegal?: Partial<PartnerLegalInfo>;
+  summary: string;
+  error?: string;
+}> {
+  const { file, docId, contractOwnerType, partnerName, onProgress } = params;
+  const lower = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+  const isPdfOrImage =
+    lower.endsWith('.pdf') ||
+    mime === 'application/pdf' ||
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lower);
+
+  let localOfficeText = '';
+  let officeHighlights: AiTrainingHighlightSpan[] = [];
+  let fileFormat: AiTrainingDocument['fileFormat'] = 'other';
+
+  try {
+    if (
+      lower.endsWith('.docx') ||
+      mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ) {
+      fileFormat = 'docx';
+      onProgress?.({ stage: 'extracting', message: `Đang giải mã XML & highlight trong ${file.name}...`, percent: 25 });
+      const buf = await file.arrayBuffer();
+      const { text, highlights } = await extractDocxHighlightsWithJsZip(buf);
+      localOfficeText = cleanVietnameseDiacritics(text);
+      const docLang = detectDocumentLanguage(file.name, localOfficeText);
+      officeHighlights = highlights.map((h, idx) => {
+        const meta = inferFieldMetaFromHighlightText(h.text, h.contextExcerpt);
+        const brushCategory = normalizeBrushCategory(undefined, h.color, meta.fieldKey);
+        return {
+          id: `hl-${docId}-ox-${idx}`,
+          text: cleanVietnameseDiacritics(h.text),
+          color: mapBrushCategoryToColor(brushCategory),
+          brushCategory,
+          fieldKey: meta.fieldKey,
+          fieldLabel: meta.fieldLabel,
+          language: docLang,
+          sourceDocId: docId,
+          sourceDocName: file.name,
+          slot: 'CONTRACT',
+          contextExcerpt: cleanVietnameseDiacritics(h.contextExcerpt || ''),
+          confirmed: true,
+        };
+      });
+    } else if (lower.endsWith('.rtf') || mime.includes('rtf') || lower.endsWith('.doc')) {
+      fileFormat = lower.endsWith('.rtf') ? 'rtf' : 'other';
+      onProgress?.({ stage: 'extracting', message: `Đang đọc nội dung ${file.name}...`, percent: 25 });
+      const raw = lower.endsWith('.doc')
+        ? extractLegacyDocRawText(await file.arrayBuffer())
+        : extractRtfRawText(await file.text());
+      localOfficeText = cleanVietnameseDiacritics(raw);
+    } else if (isPdfOrImage) {
+      fileFormat = lower.endsWith('.pdf') || mime === 'application/pdf' ? 'pdf' : 'other';
+    } else {
+      localOfficeText = cleanVietnameseDiacritics((await file.text()).trim());
+    }
+
+    const ownerNote =
+      contractOwnerType === 'CLIENT'
+        ? 'Đây là MẪU HỢP ĐỒNG CHỦ ĐẦU TƯ.'
+        : 'Đây là MẪU HỢP ĐỒNG CHUẨN CỦA NIKKOH.';
+
+    const prompt = `Bạn là trợ lý pháp lý & kiểm soát hồ sơ thanh quyết toán xây dựng của Nikkoh. ${ownerNote}${
+      partnerName ? ` Đối tác: "${partnerName}".` : ''
+    }
+Thực hiện TRONG 1 LẦN GỌI DUY NHẤT (Single-Pass JSON) các việc sau:
+${
+  isPdfOrImage
+    ? '1. extractedText: Trích xuất NGUYÊN VĂN 100% nội dung văn bản & bảng biểu (dùng "|" phân tách cột bảng, không rút gọn "...").'
+    : '1. extractedText: Không cần lặp lại toàn văn bản (để trống ""), chỉ tập trung phân tích văn bản được cung cấp.'
+}
+2. paymentStages: Trích xuất danh sách CÁC ĐỢT THANH TOÁN ghi trong điều khoản thanh toán:
+   - stageKey: "ADVANCE_1" (tạm ứng/đợt 1), "PAYMENT_2" (thanh toán giai đoạn/đợt 2), "SETTLEMENT" (quyết toán/thanh lý/đợt cuối), hoặc "STAGE_N".
+   - stageName: Tên đợt rõ ràng (VD: "Đợt 1 — Tạm ứng").
+   - percent: Tỷ lệ % (số nguyên/thập phân, VD: 30).
+   - requiredDocuments: Mảng tên từng loại hồ sơ cần nộp ở đợt đó (VD: ["Công văn đề nghị tạm ứng", "Bảo lãnh tạm ứng"]).
+3. detectedHighlights: Liệt kê 10–35 vị trí/cụm từ quan trọng trong hợp đồng cần đánh dấu 3 màu để học quy tắc tự động điền sau này:
+   - brushCategory:
+     * "CLIENT_PENDING" (Xanh lá): các ô trống, "....", hoặc Số HĐ, Ngày ký, Người ký phía CĐT chờ chốt.
+     * "SOURCE_AUTO_FILL" (Vàng): Giá trị HĐ, số tiền từng đợt, tên dự án, ngày bắt đầu/kết thúc, thông tin pháp nhân CĐT/Nhà thầu lấy từ Báo giá/Dự án/Danh bạ.
+     * "APPENDIX_INSERT" (Tím): Vị trí nhắc đến Phụ lục (Phụ lục 1 BOQ, Phụ lục Tiến độ, Phụ lục phát sinh...) để sau này chèn bảng vào.
+   - text: ĐÚNG chuỗi nguyên văn xuất hiện trong tài liệu (để highlight trực tiếp trên văn bản).
+   - fieldKey, fieldLabel, contextExcerpt, reason.
+4. partnerLegal: Thông tin pháp nhân Bên A/Chủ đầu tư đọc được trong hợp đồng (nếu có).
+5. summary: Tóm tắt 2–3 câu ngắn gọn bằng tiếng Việt về cấu trúc các đợt thanh toán & lưu ý hồ sơ.`;
+
+    const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+      file: isPdfOrImage ? file : undefined,
+      documentText: !isPdfOrImage ? localOfficeText.slice(0, 65000) : undefined,
+      fileName: file.name,
+      fastMode: true,
+      timeoutMs: isPdfOrImage ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+      onProgress,
+      prompt,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          extractedText: { type: 'STRING' },
+          paymentStages: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                stageKey: { type: 'STRING' },
+                stageName: { type: 'STRING' },
+                percent: { type: 'NUMBER' },
+                requiredDocuments: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          },
+          detectedHighlights: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                text: { type: 'STRING' },
+                brushCategory: { type: 'STRING' },
+                fieldKey: { type: 'STRING' },
+                fieldLabel: { type: 'STRING' },
+                contextExcerpt: { type: 'STRING' },
+                reason: { type: 'STRING' },
+              },
+            },
+          },
+          partnerLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+            },
+          },
+          summary: { type: 'STRING' },
+        },
+      },
+    });
+
+    const aiExtractedText =
+      smartRes.ok && smartRes.data && typeof smartRes.data.extractedText === 'string'
+        ? cleanVietnameseDiacritics(smartRes.data.extractedText.trim())
+        : '';
+
+    const finalText = localOfficeText || aiExtractedText;
+    if (!finalText) {
+      return {
+        ok: false,
+        fileFormat,
+        language: detectDocumentLanguage(file.name, ''),
+        extractedText: '',
+        detectedHighlights: [],
+        paymentStages: inferDefaultStagesFromContractText(''),
+        summary: '',
+        error: smartRes.error || `Không thể trích xuất nội dung từ "${file.name}".`,
+      };
+    }
+
+    const docLang = detectDocumentLanguage(file.name, finalText);
+
+    const rawStages =
+      smartRes.ok && smartRes.data && Array.isArray(smartRes.data.paymentStages)
+        ? smartRes.data.paymentStages
+        : [];
+    const parsedStages: AiTrainingStageSpec[] = rawStages
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .map((s, idx) => {
+        const rawKey = typeof s.stageKey === 'string' ? s.stageKey.trim().toUpperCase() : '';
+        const stageName =
+          typeof s.stageName === 'string' && s.stageName.trim()
+            ? cleanVietnameseDiacritics(s.stageName.trim())
+            : `Đợt ${idx + 1}`;
+        const inferredKey =
+          rawKey === 'ADVANCE_1' || rawKey === 'PAYMENT_2' || rawKey === 'SETTLEMENT'
+            ? rawKey
+            : idx === 0 || /tạm\s*ứng|advance/i.test(stageName)
+            ? 'ADVANCE_1'
+            : /quyết\s*toán|thanh\s*lý|settlement/i.test(stageName)
+            ? 'SETTLEMENT'
+            : idx === 1
+            ? 'PAYMENT_2'
+            : `STAGE_${idx + 1}`;
+        const docsRaw = Array.isArray(s.requiredDocuments) ? s.requiredDocuments : [];
+        const requiredDocuments = Array.from(
+          new Set(
+            docsRaw
+              .flatMap((d) => splitCompoundContractDocTitles(cleanVietnameseDiacritics(String(d || ''))))
+              .filter(Boolean)
+          )
+        );
+        return {
+          id: `stage-${docId}-${idx}`,
+          stageKey: inferredKey,
+          stageName,
+          percent: Math.max(0, Math.min(100, Number(s.percent) || 0)),
+          requiredDocuments,
+        };
+      })
+      .filter((s) => s.stageName);
+
+    const finalStages =
+      parsedStages.length > 0 ? parsedStages : inferDefaultStagesFromContractText(finalText);
+
+    const rawAiHighlights =
+      smartRes.ok && smartRes.data && Array.isArray(smartRes.data.detectedHighlights)
+        ? smartRes.data.detectedHighlights
+        : [];
+    const seenHl = new Set<string>(officeHighlights.map((h) => h.text.toLowerCase()));
+    const aiHighlights: AiTrainingHighlightSpan[] = [];
+    rawAiHighlights.forEach((item, idx) => {
+      if (!item || typeof item !== 'object') return;
+      const obj = item as Record<string, unknown>;
+      const text = typeof obj.text === 'string' ? cleanVietnameseDiacritics(obj.text.trim()) : '';
+      if (text.length < 2 || seenHl.has(text.toLowerCase())) return;
+      seenHl.add(text.toLowerCase());
+      const contextExcerpt =
+        typeof obj.contextExcerpt === 'string'
+          ? cleanVietnameseDiacritics(obj.contextExcerpt.trim())
+          : '';
+      const fallbackMeta = inferFieldMetaFromHighlightText(text, contextExcerpt);
+      const fieldKey =
+        typeof obj.fieldKey === 'string' && obj.fieldKey.trim()
+          ? obj.fieldKey.trim()
+          : fallbackMeta.fieldKey;
+      const brushCategory = normalizeBrushCategory(obj.brushCategory, obj.color, fieldKey);
+      aiHighlights.push({
+        id: `hl-${docId}-ai-${idx}`,
+        text,
+        color: mapBrushCategoryToColor(brushCategory),
+        brushCategory,
+        fieldKey,
+        fieldLabel:
+          typeof obj.fieldLabel === 'string' && obj.fieldLabel.trim()
+            ? cleanVietnameseDiacritics(obj.fieldLabel.trim())
+            : fallbackMeta.fieldLabel,
+        language: docLang,
+        sourceDocId: docId,
+        sourceDocName: file.name,
+        slot: 'CONTRACT',
+        contextExcerpt,
+        reason: typeof obj.reason === 'string' ? cleanVietnameseDiacritics(obj.reason.trim()) : undefined,
+        confirmed: true,
+      });
+    });
+
+    const rawLegal =
+      smartRes.ok && smartRes.data && smartRes.data.partnerLegal && typeof smartRes.data.partnerLegal === 'object'
+        ? (smartRes.data.partnerLegal as Record<string, unknown>)
+        : undefined;
+    const str = (v: unknown) =>
+      typeof v === 'string' && v.trim() ? cleanVietnameseDiacritics(v.trim()) : undefined;
+    const partnerLegal = rawLegal
+      ? {
+          companyName: str(rawLegal.companyName),
+          taxCode: str(rawLegal.taxCode),
+          address: str(rawLegal.address),
+          representative: str(rawLegal.representative),
+          title: str(rawLegal.title),
+          bankAccount: str(rawLegal.bankAccount),
+          bankName: str(rawLegal.bankName),
+        }
+      : undefined;
+
+    const summary =
+      (smartRes.ok && smartRes.data && str(smartRes.data.summary)) ||
+      `Đã trích xuất ${finalStages.length} đợt thanh toán & ${
+        officeHighlights.length + aiHighlights.length
+      } vị trí cần lưu ý từ ${file.name}.`;
+
+    return {
+      ok: true,
+      fileFormat,
+      language: docLang,
+      extractedText: finalText,
+      detectedHighlights: [...officeHighlights, ...aiHighlights],
+      paymentStages: finalStages,
+      partnerLegal,
+      summary,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      fileFormat,
+      language: detectDocumentLanguage(file.name, localOfficeText),
+      extractedText: localOfficeText,
+      detectedHighlights: officeHighlights,
+      paymentStages: inferDefaultStagesFromContractText(localOfficeText),
+      summary: '',
+      error: err instanceof Error ? err.message : `Lỗi khi đọc hợp đồng "${file.name}".`,
+    };
+  }
+}
+
+/**
+ * Hồ sơ nguồn 1: Báo giá (BOQ) -> 1 lần gọi AI duy nhất trích xuất Giá tổng, Breakdown, Số & Ngày báo giá + giữ bảng hiển thị.
+ */
+export async function analyzeSourceBoqForTrainingWithAi(
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  extractedText: string;
+  boq?: AiTrainingAggregatedSourceData['boq'];
+  error?: string;
+}> {
+  const lower = file.name.toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+  const isSpreadsheet =
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('excel');
+
+  let localText = '';
+  let fileFormat: AiTrainingDocument['fileFormat'] = isSpreadsheet
+    ? 'xlsx'
+    : lower.endsWith('.docx')
+    ? 'docx'
+    : lower.endsWith('.pdf')
+    ? 'pdf'
+    : 'other';
+
+  if (isSpreadsheet) {
+    const parsed = await extractSpreadsheetWithHighlights(await file.arrayBuffer(), file.name);
+    localText = cleanVietnameseDiacritics(parsed.text);
+  } else if (lower.endsWith('.docx')) {
+    localText = cleanVietnameseDiacritics(await extractDocxTextWithJsZip(await file.arrayBuffer()));
+  }
+
+  const isBinary = !localText;
+  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    file: isBinary ? file : undefined,
+    documentText: !isBinary ? localText.slice(0, 65000) : undefined,
+    fileName: file.name,
+    fastMode: true,
+    timeoutMs: isBinary ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+    onProgress,
+    prompt: `Bạn là kỹ sư QS Nikkoh. Đọc Báo giá (BOQ) này trong 1 lần gọi duy nhất và trả về JSON:
+- ${isBinary ? 'extractedText: nội dung bảng báo giá đầy đủ (dùng "|" ngăn cột).' : 'extractedText: ""'}
+- quoteNumber: số báo giá (nếu có)
+- quoteDate: ngày báo giá YYYY-MM-DD (nếu có)
+- projectName: tên công trình / dự án
+- clientName: tên chủ đầu tư / khách hàng
+- subtotal: tổng giá trị trước VAT (số nguyên VNĐ)
+- vatRate: thuế suất VAT (%)
+- vatAmount: tiền VAT (số nguyên VNĐ)
+- totalAfterVat: tổng giá trị sau VAT (số nguyên VNĐ)
+- boqItems: mảng đầu việc chính [{ stt, description, unit, quantity, unitPrice, totalPrice }] (bỏ dòng Optional)
+- summary: tóm tắt 1-2 câu tiếng Việt.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        extractedText: { type: 'STRING' },
+        quoteNumber: { type: 'STRING' },
+        quoteDate: { type: 'STRING' },
+        projectName: { type: 'STRING' },
+        clientName: { type: 'STRING' },
+        subtotal: { type: 'NUMBER' },
+        vatRate: { type: 'NUMBER' },
+        vatAmount: { type: 'NUMBER' },
+        totalAfterVat: { type: 'NUMBER' },
+        boqItems: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              stt: { type: 'STRING' },
+              description: { type: 'STRING' },
+              unit: { type: 'STRING' },
+              quantity: { type: 'NUMBER' },
+              unitPrice: { type: 'NUMBER' },
+              totalPrice: { type: 'NUMBER' },
+            },
+          },
+        },
+        summary: { type: 'STRING' },
+      },
+    },
+  });
+
+  if (!smartRes.ok || !smartRes.data) {
+    return {
+      ok: false,
+      fileFormat,
+      extractedText: localText,
+      error: smartRes.error || `Không thể bóc tách Báo giá "${file.name}".`,
+    };
+  }
+
+  const d = smartRes.data;
+  const str = (v: unknown) =>
+    typeof v === 'string' && v.trim() ? cleanVietnameseDiacritics(v.trim()) : undefined;
+  const rawItems = Array.isArray(d.boqItems) ? d.boqItems : [];
+  const boqItems = rawItems
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((x, idx) => {
+      const quantity = Math.max(0, parseFlexibleVndNumber(x.quantity));
+      const unitPrice = Math.max(0, Math.round(parseFlexibleVndNumber(x.unitPrice)));
+      const rawTotal = Math.max(0, Math.round(parseFlexibleVndNumber(x.totalPrice ?? x.amount)));
+      return {
+        stt: str(x.stt) || String(idx + 1),
+        description: str(x.description) || str(x.itemName) || `Hạng mục #${idx + 1}`,
+        unit: str(x.unit) || 'Gói',
+        quantity: quantity > 0 ? quantity : 1,
+        unitPrice,
+        totalPrice: rawTotal > 0 ? rawTotal : Math.round(quantity * unitPrice),
+      };
+    })
+    .filter((it) => it.totalPrice > 0 || it.description);
+
+  const sumItems = boqItems.reduce((s, it) => s + it.totalPrice, 0);
+  const subtotal = Math.max(0, Math.round(parseFlexibleVndNumber(d.subtotal))) || sumItems;
+  const vatRate = Math.max(0, parseFlexibleVndNumber(d.vatRate)) || undefined;
+  const vatAmount =
+    Math.max(0, Math.round(parseFlexibleVndNumber(d.vatAmount))) ||
+    (vatRate && subtotal > 0 ? Math.round((subtotal * vatRate) / 100) : 0);
+  const totalAfterVat =
+    Math.max(0, Math.round(parseFlexibleVndNumber(d.totalAfterVat))) ||
+    (subtotal > 0 ? subtotal + vatAmount : sumItems);
+
+  const finalText =
+    localText ||
+    str(d.extractedText) ||
+    [
+      `BÁO GIÁ: ${str(d.quoteNumber) || file.name}`,
+      str(d.projectName) ? `Dự án: ${str(d.projectName)}` : '',
+      'STT | Hạng mục công việc | ĐVT | Khối lượng | Đơn giá | Thành tiền',
+      ...boqItems.map(
+        (it) =>
+          `${it.stt} | ${it.description} | ${it.unit} | ${it.quantity} | ${it.unitPrice.toLocaleString('vi-VN')} | ${it.totalPrice.toLocaleString('vi-VN')}`
+      ),
+      `Tổng trước VAT | ${subtotal.toLocaleString('vi-VN')} VNĐ`,
+      `Tổng sau VAT | ${totalAfterVat.toLocaleString('vi-VN')} VNĐ`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  return {
+    ok: true,
+    fileFormat,
+    extractedText: finalText,
+    boq: {
+      fileName: file.name,
+      quoteNumber: str(d.quoteNumber),
+      quoteDate: str(d.quoteDate),
+      projectName: str(d.projectName),
+      clientName: str(d.clientName),
+      subtotal: subtotal > 0 ? subtotal : undefined,
+      vatRate,
+      vatAmount: vatAmount > 0 ? vatAmount : undefined,
+      totalAfterVat,
+      boqItems,
+      summary:
+        str(d.summary) ||
+        `Đã bóc tách ${boqItems.length} đầu việc BOQ · Tổng sau VAT: ${totalAfterVat.toLocaleString('vi-VN')} đ.`,
+    },
+  };
+}
+
+/**
+ * Hồ sơ nguồn 2: Bảng Tiến độ -> 1 lần gọi AI duy nhất.
+ */
+export async function analyzeSourceScheduleForTrainingWithAi(
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  extractedText: string;
+  schedule?: AiTrainingAggregatedSourceData['schedule'];
+  error?: string;
+}> {
+  const lower = file.name.toLowerCase();
+  const isSpreadsheet = /\.(xlsx?|csv)$/i.test(lower);
+  let localText = '';
+  const fileFormat: AiTrainingDocument['fileFormat'] = isSpreadsheet
+    ? 'xlsx'
+    : lower.endsWith('.docx')
+    ? 'docx'
+    : lower.endsWith('.pdf')
+    ? 'pdf'
+    : 'other';
+
+  if (isSpreadsheet) {
+    const parsed = await extractSpreadsheetWithHighlights(await file.arrayBuffer(), file.name);
+    localText = cleanVietnameseDiacritics(parsed.text);
+  } else if (lower.endsWith('.docx')) {
+    localText = cleanVietnameseDiacritics(await extractDocxTextWithJsZip(await file.arrayBuffer()));
+  }
+
+  const isBinary = !localText;
+  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    file: isBinary ? file : undefined,
+    documentText: !isBinary ? localText.slice(0, 60000) : undefined,
+    fileName: file.name,
+    fastMode: true,
+    timeoutMs: isBinary ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+    onProgress,
+    prompt: `Bạn là kỹ sư tiến độ Nikkoh. Đọc Bảng Tiến độ này trong 1 lần gọi duy nhất và trả về JSON:
+- ${isBinary ? 'extractedText: nội dung bảng tiến độ đầy đủ (dùng "|" phân tách cột).' : 'extractedText: ""'}
+- startDate: ngày bắt đầu YYYY-MM-DD (nếu có)
+- endDate: ngày kết thúc / bàn giao YYYY-MM-DD (nếu có)
+- durationDays: tổng số ngày thi công (số nguyên)
+- milestones: danh sách mốc chính [{ title, startDate, endDate, category }]
+- summaryText: tóm tắt tiến độ 1-2 câu để chèn vào Điều khoản / Phụ lục Tiến độ của Hợp đồng.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        extractedText: { type: 'STRING' },
+        startDate: { type: 'STRING' },
+        endDate: { type: 'STRING' },
+        durationDays: { type: 'NUMBER' },
+        milestones: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              title: { type: 'STRING' },
+              startDate: { type: 'STRING' },
+              endDate: { type: 'STRING' },
+              category: { type: 'STRING' },
+            },
+          },
+        },
+        summaryText: { type: 'STRING' },
+      },
+    },
+  });
+
+  if (!smartRes.ok || !smartRes.data) {
+    return {
+      ok: false,
+      fileFormat,
+      extractedText: localText,
+      error: smartRes.error || `Không thể đọc Bảng Tiến độ "${file.name}".`,
+    };
+  }
+
+  const d = smartRes.data;
+  const str = (v: unknown) =>
+    typeof v === 'string' && v.trim() ? cleanVietnameseDiacritics(v.trim()) : undefined;
+  const milestones = (Array.isArray(d.milestones) ? d.milestones : [])
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m, idx) => ({
+      title: str(m.title) || `Mốc tiến độ #${idx + 1}`,
+      startDate: str(m.startDate),
+      endDate: str(m.endDate),
+      category: str(m.category),
+    }));
+
+  const finalText =
+    localText ||
+    str(d.extractedText) ||
+    [
+      `BẢNG TIẾN ĐỘ THI CÔNG (${file.name})`,
+      str(d.startDate) || str(d.endDate)
+        ? `Thời gian: ${str(d.startDate) || '...'} → ${str(d.endDate) || '...'}`
+        : '',
+      'Hạng mục / Mốc | Bắt đầu | Kết thúc | Nhóm',
+      ...milestones.map(
+        (m) => `${m.title} | ${m.startDate || ''} | ${m.endDate || ''} | ${m.category || ''}`
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  return {
+    ok: true,
+    fileFormat,
+    extractedText: finalText,
+    schedule: {
+      fileName: file.name,
+      startDate: str(d.startDate),
+      endDate: str(d.endDate),
+      durationDays: Math.max(0, Math.round(Number(d.durationDays) || 0)) || undefined,
+      milestones,
+      summaryText:
+        str(d.summaryText) ||
+        `Đã trích xuất ${milestones.length} mốc tiến độ${
+          str(d.durationDays) || d.durationDays ? ` (${d.durationDays} ngày)` : ''
+        }.`,
+    },
+  };
+}
+
+/**
+ * Hồ sơ nguồn 3: Bảng Quyết toán -> 1 lần gọi (hoặc 0 lần nếu Excel chuẩn) trích xuất Giá trị Quyết toán & Phát sinh.
+ * Nếu có Phát sinh (> 0), tự động đề xuất thêm Phụ lục Hợp đồng phát sinh!
+ */
+export async function analyzeSourceSettlementForTrainingWithAi(
+  file: File,
+  contractBaseValue?: number,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  extractedText: string;
+  settlement?: AiTrainingAggregatedSourceData['settlement'];
+  error?: string;
+}> {
+  const lower = file.name.toLowerCase();
+  const isSpreadsheet = /\.(xlsx?|csv)$/i.test(lower);
+  let localText = '';
+  const fileFormat: AiTrainingDocument['fileFormat'] = isSpreadsheet
+    ? 'xlsx'
+    : lower.endsWith('.docx')
+    ? 'docx'
+    : lower.endsWith('.pdf')
+    ? 'pdf'
+    : 'other';
+
+  if (isSpreadsheet) {
+    const parsed = await extractSpreadsheetWithHighlights(await file.arrayBuffer(), file.name);
+    localText = cleanVietnameseDiacritics(parsed.text);
+  } else if (lower.endsWith('.docx')) {
+    localText = cleanVietnameseDiacritics(await extractDocxTextWithJsZip(await file.arrayBuffer()));
+  }
+
+  const parsedSettlement = await parseSettlementReport(file, undefined, onProgress);
+  if (!parsedSettlement.ok || !parsedSettlement.data) {
+    return {
+      ok: false,
+      fileFormat,
+      extractedText: localText,
+      error: parsedSettlement.error || `Không thể đọc Bảng Quyết toán "${file.name}".`,
+    };
+  }
+
+  const data = parsedSettlement.data;
+  const variationAmount = Math.round(data.totalVariationsAmount || 0);
+  const settlementValue = Math.round(data.finalSettlementValue || data.grandTotalSettlement || 0);
+  const finalText =
+    localText ||
+    data.extractedText ||
+    [
+      `BẢNG QUYẾT TOÁN (${file.name})`,
+      `Giá trị hợp đồng gốc: ${Math.round(data.contractBaseSettled || 0).toLocaleString('vi-VN')} VNĐ`,
+      `Tổng giá trị phát sinh: ${variationAmount.toLocaleString('vi-VN')} VNĐ`,
+      `Tổng giá trị quyết toán: ${settlementValue.toLocaleString('vi-VN')} VNĐ`,
+      data.variations.length > 0
+        ? 'STT | Nội dung phát sinh | Loại | Thành tiền'
+        : '',
+      ...data.variations.map(
+        (v, idx) =>
+          `${idx + 1} | ${v.description} | ${v.adjustmentType === 'DECREASE' ? 'Giảm trừ' : 'Phát sinh tăng'} | ${Math.round(v.amount).toLocaleString('vi-VN')}`
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  return {
+    ok: true,
+    fileFormat,
+    extractedText: finalText,
+    settlement: {
+      fileName: file.name,
+      contractBaseSettled: Math.round(data.contractBaseSettled || 0),
+      settlementValue,
+      variationAmount,
+      variations: data.variations.map((v) => ({
+        title: v.description,
+        amount: Math.round(v.amount),
+        adjustmentType: v.adjustmentType,
+      })),
+      autoProposedAddendum: variationAmount !== 0,
+      summary: data.summary,
+    },
+  };
+}
+
+/**
+ * Hồ sơ nguồn 4: Ảnh / PDF Hợp đồng đã ký hoàn thiện -> 1 lần gọi AI đọc đối chiếu bố cục chuẩn.
+ */
+export async function analyzeSignedReferenceForTrainingWithAi(
+  file: File,
+  docId: string,
+  draftContractText?: string,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  extractedText: string;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  signedReference?: AiTrainingAggregatedSourceData['signedReference'];
+  error?: string;
+}> {
+  const lower = file.name.toLowerCase();
+  const fileFormat: AiTrainingDocument['fileFormat'] = lower.endsWith('.pdf') ? 'pdf' : 'other';
+
+  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    file,
+    fileName: file.name,
+    fastMode: true,
+    timeoutMs: SCANNED_PDF_TIMEOUT_MS,
+    onProgress,
+    prompt: `Bạn là chuyên gia kiểm tra văn bản pháp lý Nikkoh. Đọc Ảnh / PDF Hợp đồng đã ký hoàn thiện này trong 1 lần gọi duy nhất:
+1. extractedText: Trích xuất NGUYÊN VĂN nội dung hợp đồng đã ký (dùng "|" phân tách bảng).
+2. detectedHighlights: Liệt kê các thông tin đã điền thực tế trên bản ký (Số HĐ, Ngày ký, Giá trị, Người ký, Điều khoản thanh toán) kèm brushCategory ("CLIENT_PENDING" | "SOURCE_AUTO_FILL" | "APPENDIX_INSERT").
+3. layoutNotes: Nhận xét ngắn về bố cục, vị trí chữ ký, con dấu giáp lai và phụ lục đính kèm so với bản dự thảo.${
+      draftContractText ? `\nTham khảo tóm tắt bản dự thảo đang có:\n${draftContractText.slice(0, 3000)}` : ''
+    }
+4. summary: Tóm tắt 2 câu tiếng Việt kết quả đối chiếu.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        extractedText: { type: 'STRING' },
+        detectedHighlights: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              text: { type: 'STRING' },
+              brushCategory: { type: 'STRING' },
+              fieldKey: { type: 'STRING' },
+              fieldLabel: { type: 'STRING' },
+              contextExcerpt: { type: 'STRING' },
+            },
+          },
+        },
+        layoutNotes: { type: 'STRING' },
+        summary: { type: 'STRING' },
+      },
+    },
+  });
+
+  if (!smartRes.ok || !smartRes.data) {
+    return {
+      ok: false,
+      fileFormat,
+      extractedText: '',
+      detectedHighlights: [],
+      error: smartRes.error || `Không thể đọc bản ký hoàn thiện "${file.name}".`,
+    };
+  }
+
+  const str = (v: unknown) =>
+    typeof v === 'string' && v.trim() ? cleanVietnameseDiacritics(v.trim()) : '';
+  const extractedText = str(smartRes.data.extractedText);
+  const docLang = detectDocumentLanguage(file.name, extractedText);
+  const rawHl = Array.isArray(smartRes.data.detectedHighlights)
+    ? smartRes.data.detectedHighlights
+    : [];
+  const detectedHighlights: AiTrainingHighlightSpan[] = rawHl
+    .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+    .map((h, idx) => {
+      const text = str(h.text);
+      const contextExcerpt = str(h.contextExcerpt);
+      const fallbackMeta = inferFieldMetaFromHighlightText(text, contextExcerpt);
+      const fieldKey = str(h.fieldKey) || fallbackMeta.fieldKey;
+      const brushCategory = normalizeBrushCategory(h.brushCategory, undefined, fieldKey);
+      return {
+        id: `hl-${docId}-ref-${idx}`,
+        text,
+        color: mapBrushCategoryToColor(brushCategory),
+        brushCategory,
+        fieldKey,
+        fieldLabel: str(h.fieldLabel) || fallbackMeta.fieldLabel,
+        language: docLang,
+        sourceDocId: docId,
+        sourceDocName: file.name,
+        slot: 'CONTRACT' as const,
+        contextExcerpt,
+        confirmed: true,
+      };
+    })
+    .filter((h) => h.text.length >= 2);
+
+  return {
+    ok: true,
+    fileFormat,
+    extractedText,
+    detectedHighlights,
+    signedReference: {
+      fileName: file.name,
+      summary: str(smartRes.data.summary) || 'Đã nạp bản Hợp đồng đã ký để đối chiếu bố cục.',
+      layoutNotes: str(smartRes.data.layoutNotes),
+    },
+  };
+}
+
+/**
+ * Upload biểu mẫu trong từng Đợt thanh toán (ĐNTT, Biên bản nghiệm thu, Phụ lục...):
+ * - Đọc file (0 lần AI cho Word/Excel; tối đa 1 lần OCR cho PDF/Ảnh)
+ * - TỰ ĐỘNG ĐIỀN SẴN các số liệu vừa đọc từ Hợp đồng + Báo giá + Quyết toán + Đối tác
+ */
+export async function extractAndPreFillStageFormForTrainingWithAi(params: {
+  file: File;
+  slot: AiTrainingSlotKey;
+  docId: string;
+  stageKey?: string;
+  requiredDocTitle?: string;
+  profile: AiTrainingProfile;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  language: AiTrainingLanguage;
+  extractedText: string;
+  preFilledText: string;
+  autoFillPreview: Array<{ label: string; oldText: string; newText: string }>;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  columnRules: AiTrainingColumnRule[];
+  error?: string;
+}> {
+  const { file, slot, docId, profile, onProgress } = params;
+  const readRes = await extractTrainingDocumentWithHighlights({
+    file,
+    slot,
+    docId,
+    onProgress,
+  });
+
+  if (!readRes.ok) {
+    return {
+      ...readRes,
+      preFilledText: '',
+      autoFillPreview: [],
+    };
+  }
+
+  const normalizedText = cleanVietnameseDiacritics(readRes.extractedText);
+  const dataset = buildTrainingDatasetFromAggregatedSources(profile);
+  const stubDoc: AiTrainingDocument = {
+    id: docId,
+    slot,
+    fileName: file.name,
+    fileFormat: readRes.fileFormat,
+    language: readRes.language,
+    extractedText: normalizedText,
+    detectedHighlights: readRes.detectedHighlights.map((h) => ({
+      ...h,
+      brushCategory: mapColorToBrushCategory(h),
+    })),
+    uploadedAt: new Date().toISOString(),
+  };
+
+  const { replacements, filledText } = buildDeterministicReplacementsForDocument(
+    stubDoc,
+    profile.fieldRules ?? [],
+    dataset
+  );
+
+  // Bổ sung tự điền thông minh các placeholder phổ biến ({{...}} hoặc [...]) bằng dữ liệu tổng hợp
+  let enrichedText = filledText || normalizedText;
+  const preview: Array<{ label: string; oldText: string; newText: string }> = replacements.map(
+    (r) => ({
+      label: 'Quy tắc đã học',
+      oldText: r.oldText,
+      newText: r.newText,
+    })
+  );
+
+  const placeholderMappings: Array<{ regex: RegExp; label: string; value: string }> = [
+    { regex: /\{\{Ten_CDT\}\}|\[Tên\s*Chủ\s*đầu\s*tư\]/gi, label: 'Tên CĐT', value: dataset.clientName },
+    { regex: /\{\{MST_CDT\}\}|\[MST\s*CĐT\]/gi, label: 'MST CĐT', value: dataset.clientTaxCode },
+    { regex: /\{\{Dia_Chi_CDT\}\}|\[Địa\s*chỉ\s*CĐT\]/gi, label: 'Địa chỉ CĐT', value: dataset.clientAddress },
+    { regex: /\{\{Dai_Dien_CDT\}\}|\[Đại\s*diện\s*CĐT\]/gi, label: 'Người đại diện CĐT', value: dataset.clientRepresentative },
+    { regex: /\{\{Ten_Du_An\}\}|\[Tên\s*Dự\s*án\]/gi, label: 'Tên dự án', value: dataset.projectName },
+    {
+      regex: /\{\{Gia_Tri_HD\}\}|\[Giá\s*trị\s*Hợp\s*đồng\]/gi,
+      label: 'Giá trị Hợp đồng (BOQ)',
+      value: dataset.contractValue > 0 ? `${dataset.contractValue.toLocaleString('vi-VN')} VNĐ` : '',
+    },
+    {
+      regex: /\{\{Gia_Tri_Tam_Ung\}\}|\[Tiền\s*Tạm\s*ứng\]/gi,
+      label: 'Tiền Tạm ứng Đợt 1',
+      value: dataset.advanceAmount > 0 ? `${dataset.advanceAmount.toLocaleString('vi-VN')} VNĐ` : '',
+    },
+    {
+      regex: /\{\{Gia_Tri_Dot_2\}\}|\[Tiền\s*Đợt\s*2\]/gi,
+      label: 'Tiền Thanh toán Đợt 2',
+      value: dataset.stage2Amount > 0 ? `${dataset.stage2Amount.toLocaleString('vi-VN')} VNĐ` : '',
+    },
+    {
+      regex: /\{\{Gia_Tri_Quyet_Toan\}\}|\[Giá\s*trị\s*Quyết\s*toán\]/gi,
+      label: 'Giá trị Quyết toán',
+      value: dataset.settlementValue > 0 ? `${dataset.settlementValue.toLocaleString('vi-VN')} VNĐ` : '',
+    },
+    {
+      regex: /\{\{Gia_Tri_Phat_Sinh\}\}|\[Giá\s*trị\s*Phát\s*sinh\]/gi,
+      label: 'Giá trị Phát sinh',
+      value: dataset.variationAmount !== 0 ? `${dataset.variationAmount.toLocaleString('vi-VN')} VNĐ` : '',
+    },
+  ];
+
+  for (const pm of placeholderMappings) {
+    if (!pm.value) continue;
+    const match = enrichedText.match(pm.regex);
+    if (match && match[0]) {
+      enrichedText = enrichedText.replace(pm.regex, pm.value);
+      preview.push({ label: pm.label, oldText: match[0], newText: pm.value });
+    }
+  }
+
+  return {
+    ok: true,
+    fileFormat: readRes.fileFormat,
+    language: readRes.language,
+    extractedText: normalizedText,
+    preFilledText: enrichedText,
+    autoFillPreview: preview,
+    detectedHighlights: stubDoc.detectedHighlights,
+    columnRules: readRes.columnRules,
+  };
+}
+
 
 

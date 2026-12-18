@@ -1,9 +1,12 @@
 import {
   AiTrainingDocument,
   AiTrainingFieldRule,
+  AiTrainingHighlightBrushCategory,
+  AiTrainingHighlightSpan,
   AiTrainingLanguage,
   AiTrainingProfile,
   AiTrainingSlotKey,
+  AiTrainingStageSpec,
   AiTrainingTestDataset,
   DocumentTextReplacement,
   PartnerKnowledgeProfile,
@@ -1553,4 +1556,229 @@ export async function syncProjectBundleToAiTraining(
     syncedToCloud,
   };
 }
+
+export const AI_TRAINING_BRUSH_META: Record<
+  AiTrainingHighlightBrushCategory,
+  {
+    category: AiTrainingHighlightBrushCategory;
+    color: 'green' | 'yellow' | 'purple';
+    shortLabel: string;
+    label: string;
+    description: string;
+  }
+> = {
+  CLIENT_PENDING: {
+    category: 'CLIENT_PENDING',
+    color: 'green',
+    shortLabel: 'Chờ CĐT quyết định',
+    label: 'Xanh lá — Chờ CĐT quyết định',
+    description: 'Các ô trống / placeholder chờ Chủ đầu tư chốt (Số HĐ, Ngày ký, Người ký...)',
+  },
+  SOURCE_AUTO_FILL: {
+    category: 'SOURCE_AUTO_FILL',
+    color: 'yellow',
+    shortLabel: 'Lấy từ nguồn sau này',
+    label: 'Vàng — Lấy từ form nguồn sau này',
+    description: 'Vị trí tự động điền từ Báo giá BOQ, Quyết toán, Thông tin dự án hoặc Danh bạ đối tác',
+  },
+  APPENDIX_INSERT: {
+    category: 'APPENDIX_INSERT',
+    color: 'purple',
+    shortLabel: 'Vị trí chèn Phụ lục',
+    label: 'Tím — Vị trí chèn Phụ lục',
+    description: 'Điểm neo trong Hợp đồng để chèn bảng BOQ, Tiến độ, hoặc Phụ lục phát sinh',
+  },
+};
+
+export function mapBrushCategoryToColor(
+  cat?: AiTrainingHighlightBrushCategory
+): 'green' | 'yellow' | 'purple' {
+  if (cat === 'CLIENT_PENDING') return 'green';
+  if (cat === 'APPENDIX_INSERT') return 'purple';
+  return 'yellow';
+}
+
+export function mapColorToBrushCategory(
+  span: Pick<AiTrainingHighlightSpan, 'brushCategory' | 'color' | 'fieldKey'>
+): AiTrainingHighlightBrushCategory {
+  if (span.brushCategory) return span.brushCategory;
+  const c = (span.color || '').toLowerCase();
+  if (c === 'green' || c === 'emerald' || c === 'teal') return 'CLIENT_PENDING';
+  if (c === 'purple' || c === 'violet' || c === 'magenta') return 'APPENDIX_INSERT';
+  if (c === 'yellow' || c === 'amber' || c === 'orange') return 'SOURCE_AUTO_FILL';
+  const fk = (span.fieldKey || '').toLowerCase();
+  if (/contractnumber|signeddate|signatory|clientpending/.test(fk)) return 'CLIENT_PENDING';
+  if (/appendix|boqtable|scheduletable|variationaddendum/.test(fk)) return 'APPENDIX_INSERT';
+  return 'SOURCE_AUTO_FILL';
+}
+
+export function mapStageKeyToSlot(stageKey?: string): AiTrainingSlotKey {
+  if (stageKey === 'ADVANCE_1') return 'STAGE_1_ADVANCE';
+  if (stageKey === 'PAYMENT_2') return 'STAGE_2_INTERIM';
+  if (stageKey === 'SETTLEMENT') return 'STAGE_3_SETTLEMENT';
+  if (stageKey === 'ADDENDUM') return 'ADDENDUM';
+  return 'STAGE_2_INTERIM';
+}
+
+/**
+ * Tự động tính toán giá trị từng Đợt thanh toán dựa trên:
+ * - % các đợt AI đã trích xuất từ Hợp đồng mẫu
+ * - Tổng giá trị Báo giá (BOQ) cho Đợt 1, Đợt 2
+ * - Giá trị Quyết toán + Phát sinh (và tự đề xuất Phụ lục phát sinh) cho Đợt 3
+ */
+export function computeStageAmountsFromProfile(
+  profile: AiTrainingProfile
+): AiTrainingStageSpec[] {
+  const agg = profile.trainingAggregatedData;
+  const baseStages = agg?.paymentStages;
+  const boqTotal = Math.max(0, Math.round(agg?.boq?.totalAfterVat ?? 0));
+  const settlementTotal = Math.max(0, Math.round(agg?.settlement?.settlementValue ?? 0));
+  const variationAmount = Math.round(agg?.settlement?.variationAmount ?? 0);
+
+  const stages: AiTrainingStageSpec[] =
+    baseStages && baseStages.length > 0
+      ? baseStages.map((s: AiTrainingStageSpec) => ({
+          ...s,
+          requiredDocuments: [...(s.requiredDocuments ?? [])],
+        }))
+      : [
+          {
+            id: 'stage-advance-1',
+            stageKey: 'ADVANCE_1',
+            stageName: 'Đợt 1 — Tạm ứng',
+            percent: 30,
+            requiredDocuments: ['Công văn / Đề nghị tạm ứng', 'Bảo lãnh tạm ứng (nếu có)'],
+          },
+          {
+            id: 'stage-payment-2',
+            stageKey: 'PAYMENT_2',
+            stageName: 'Đợt 2 — Thanh toán theo giai đoạn',
+            percent: 40,
+            requiredDocuments: [
+              'Đề nghị thanh toán giai đoạn',
+              'Biên bản nghiệm thu khối lượng hoàn thành',
+            ],
+          },
+          {
+            id: 'stage-settlement-3',
+            stageKey: 'SETTLEMENT',
+            stageName: 'Đợt 3 — Quyết toán',
+            percent: 30,
+            requiredDocuments: [
+              'Đề nghị thanh toán quyết toán',
+              'Biên bản nghiệm thu bàn giao hoàn thành',
+              'Bảng giá trị quyết toán chi tiết',
+            ],
+          },
+        ];
+
+  const hasAddendumDoc = (docs: string[]) =>
+    docs.some((d) => /phụ\s*lục|phát\s*sinh|addendum|variation/i.test(d));
+
+  return stages.map((stage, idx) => {
+    const isSettlement =
+      stage.stageKey === 'SETTLEMENT' ||
+      /quyết\s*toán|thanh\s*lý|settlement/i.test(stage.stageName) ||
+      (idx === stages.length - 1 && stages.length >= 2 && stage.stageKey !== 'ADVANCE_1');
+
+    const docs = [...stage.requiredDocuments];
+    if (isSettlement && variationAmount !== 0 && !hasAddendumDoc(docs)) {
+      docs.push('Phụ lục Hợp đồng phát sinh');
+    }
+
+    let computedAmount = 0;
+    if (isSettlement) {
+      if (settlementTotal > 0) {
+        const prevPaidEstimate =
+          boqTotal > 0
+            ? stages
+                .slice(0, idx)
+                .reduce((sum, prev) => sum + Math.round((boqTotal * (prev.percent || 0)) / 100), 0)
+            : 0;
+        computedAmount =
+          prevPaidEstimate > 0 && settlementTotal > prevPaidEstimate
+            ? settlementTotal - prevPaidEstimate
+            : Math.round((settlementTotal * (stage.percent || 100)) / 100);
+      } else if (boqTotal > 0 && stage.percent > 0) {
+        computedAmount = Math.round((boqTotal * stage.percent) / 100);
+      }
+    } else if (boqTotal > 0 && stage.percent > 0) {
+      computedAmount = Math.round((boqTotal * stage.percent) / 100);
+    }
+
+    return {
+      ...stage,
+      amount: computedAmount > 0 ? computedAmount : stage.amount,
+      requiredDocuments: docs,
+    };
+  });
+}
+
+/**
+ * Xây dựng bộ dữ liệu tổng hợp từ Hợp đồng + Báo giá BOQ + Tiến độ + Quyết toán + Đối tác
+ * để tự động điền ngay vào các Form Đợt 1 / 2 / 3 vừa tải lên.
+ */
+export function buildTrainingDatasetFromAggregatedSources(
+  profile: AiTrainingProfile
+): AiTrainingTestDataset {
+  const agg = profile.trainingAggregatedData;
+  const computedStages = computeStageAmountsFromProfile(profile);
+  const stage1 = computedStages.find((s) => s.stageKey === 'ADVANCE_1') ?? computedStages[0];
+  const stage2 = computedStages.find((s) => s.stageKey === 'PAYMENT_2') ?? computedStages[1];
+  const stage3 =
+    computedStages.find((s) => s.stageKey === 'SETTLEMENT') ??
+    computedStages[computedStages.length - 1];
+
+  const boqTotal = Math.round(agg?.boq?.totalAfterVat ?? 0);
+  const settlementVal = Math.round(agg?.settlement?.settlementValue ?? 0) || boqTotal;
+  const variationVal = Math.round(agg?.settlement?.variationAmount ?? 0);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const clientName =
+    profile.partnerLegal?.companyName ||
+    agg?.boq?.clientName ||
+    profile.partnerName ||
+    'Chủ đầu tư';
+  const projectName =
+    agg?.boq?.projectName ||
+    (profile.partnerName
+      ? `Dự án ${profile.packageType || 'Fit-out'} — ${profile.partnerName}`
+      : 'Dự án mẫu');
+  const rep = profile.partnerLegal?.representative || '';
+
+  return {
+    projectName,
+    projectNameEn: stripVietnameseDiacritics(projectName),
+    projectCode: agg?.boq?.quoteNumber || 'NK-TEMPLATE',
+    contractNumber: '',
+    signedDate: agg?.boq?.quoteDate || todayIso,
+    clientName,
+    clientNameEn:
+      profile.partnerLegal?.companyNameEn || stripVietnameseDiacritics(clientName),
+    clientTaxCode: profile.partnerLegal?.taxCode || '',
+    clientAddress: profile.partnerLegal?.address || '',
+    clientAddressEn:
+      profile.partnerLegal?.addressEn || stripVietnameseDiacritics(profile.partnerLegal?.address),
+    clientRepresentative: rep,
+    clientRepresentativeEn: stripVietnameseDiacritics(rep),
+    clientBankAccount: profile.partnerLegal?.bankAccount || '',
+    clientBankName: profile.partnerLegal?.bankName || '',
+    clientBankNameEn: stripVietnameseDiacritics(profile.partnerLegal?.bankName),
+    contractValue: boqTotal,
+    vatPercent: agg?.boq?.vatRate ?? 8,
+    advanceAmount: Math.round(stage1?.amount ?? 0),
+    stage2Amount: Math.round(stage2?.amount ?? 0),
+    settlementValue: settlementVal || Math.round(stage3?.amount ?? 0),
+    variationAmount: variationVal,
+    warrantyRetentionAmount: settlementVal > 0 ? Math.round(settlementVal * 0.05) : 0,
+    signatoryName: rep,
+    signatoryNameEn: stripVietnameseDiacritics(rep),
+    signatoryTitle: profile.partnerLegal?.title || '',
+    signatoryTitleEn:
+      profile.partnerLegal?.titleEn || translateTitleToEnglish(profile.partnerLegal?.title),
+    constructionStartDate: agg?.schedule?.startDate || '',
+    constructionEndDate: agg?.schedule?.endDate || '',
+  };
+}
+
 

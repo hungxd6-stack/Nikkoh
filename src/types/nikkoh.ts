@@ -2564,10 +2564,92 @@ export type AiTrainingSpecialSheetSubType =
 
 export type AiTrainingLanguage = 'VN' | 'EN' | 'BILINGUAL';
 
+export type AiTrainingHighlightBrushCategory =
+  | 'CLIENT_PENDING'
+  | 'SOURCE_AUTO_FILL'
+  | 'APPENDIX_INSERT';
+
+export type AiTrainingDocumentRole =
+  | 'CONTRACT_DRAFT'
+  | 'SIGNED_REFERENCE'
+  | 'SOURCE_BOQ'
+  | 'SOURCE_SCHEDULE'
+  | 'SOURCE_SETTLEMENT'
+  | 'STAGE_FORM'
+  | 'ADDENDUM';
+
+export interface AiTrainingStageSpec {
+  id: string;
+  stageKey: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT' | string;
+  stageName: string;
+  percent: number;
+  amount?: number;
+  requiredDocuments: string[];
+  note?: string;
+}
+
+export interface AiTrainingAggregatedSourceData {
+  contractOwnerType?: 'CLIENT' | 'NIKKOH';
+  paymentStages?: AiTrainingStageSpec[];
+  contractSummary?: string;
+  boq?: {
+    fileName: string;
+    quoteNumber?: string;
+    quoteDate?: string;
+    projectName?: string;
+    clientName?: string;
+    subtotal?: number;
+    vatRate?: number;
+    vatAmount?: number;
+    totalAfterVat: number;
+    boqItems?: Array<{
+      stt: string;
+      description: string;
+      unit: string;
+      quantity: number;
+      unitPrice: number;
+      totalPrice: number;
+    }>;
+    summary?: string;
+  };
+  schedule?: {
+    fileName: string;
+    startDate?: string;
+    endDate?: string;
+    durationDays?: number;
+    summaryText?: string;
+    milestones?: Array<{
+      title: string;
+      startDate?: string;
+      endDate?: string;
+      category?: string;
+    }>;
+  };
+  settlement?: {
+    fileName: string;
+    contractBaseSettled?: number;
+    settlementValue: number;
+    variationAmount: number;
+    variations?: Array<{
+      title: string;
+      amount: number;
+      adjustmentType?: 'INCREASE' | 'DECREASE';
+    }>;
+    autoProposedAddendum?: boolean;
+    summary?: string;
+  };
+  signedReference?: {
+    fileName: string;
+    summary?: string;
+    layoutNotes?: string;
+  };
+}
+
 export interface AiTrainingHighlightSpan {
   id: string;
   text: string;
   color?: string;
+  brushCategory?: AiTrainingHighlightBrushCategory;
   fieldKey?: string;
   fieldLabel?: string;
   language?: AiTrainingLanguage;
@@ -2609,6 +2691,10 @@ export interface AiTrainingDocument {
   id: string;
   slot: AiTrainingSlotKey;
   subType?: AiTrainingSpecialSheetSubType;
+  docRole?: AiTrainingDocumentRole;
+  contractOwnerType?: 'CLIENT' | 'NIKKOH';
+  stageKey?: string;
+  requiredDocTitle?: string;
   language?: AiTrainingLanguage;
   parseStatus?: 'PARSING' | 'READY' | 'NEEDS_RESCAN';
   parseError?: string;
@@ -2619,6 +2705,13 @@ export interface AiTrainingDocument {
   fileUrl?: string;
   originalFileBase64?: string;
   extractedText: string;
+  preFilledText?: string;
+  autoFillPreview?: Array<{
+    label: string;
+    oldText: string;
+    newText: string;
+  }>;
+  aiSummary?: string;
   detectedHighlights: AiTrainingHighlightSpan[];
   columnRules?: AiTrainingColumnRule[];
   uploadedAt: string;
@@ -2679,6 +2772,7 @@ export interface AiTrainingProfile {
   missingHighlightAlerts: AiTrainingHighlightSpan[];
   boqColumnSchema: AiTrainingColumnRule[];
   partnerLegal?: PartnerLegalInfo;
+  trainingAggregatedData?: AiTrainingAggregatedSourceData;
   learnedSummary?: string;
   lastScannedAt?: string;
   finalizedAt?: string;
