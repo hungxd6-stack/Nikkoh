@@ -192,6 +192,7 @@ interface ProjectPurchaseOrdersTabProps {
       hdgktgData?: HdgktgContractData;
       contractCustomText?: string;
       contractBaselineText?: string;
+      contractInlineHtml?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteLinkedContract?: (
@@ -1124,7 +1125,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       const nextPo = res.purchaseOrder ?? po;
       setFeedback({
         type: 'ok',
-        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Vui lòng kiểm tra Checklist 3 bước trước khi gửi duyệt.`,
+        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Bạn có thể bấm "✓ Chốt & Gửi duyệt PO" ngay.`,
       });
       openEditPo(nextPo, 'PO');
     } finally {
@@ -1152,7 +1153,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       }
       setFeedback({
         type: 'ok',
-        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Vui lòng kiểm tra Checklist 3 bước.`,
+        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Sẵn sàng chốt & gửi duyệt PO.`,
       });
       if (res.purchaseOrder) {
         openEditPo(res.purchaseOrder, 'PO');
@@ -1354,9 +1355,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             };
           }
           return {
-            label: 'Kiểm tra & Gửi duyệt PO',
+            label: '✓ Chốt & Gửi duyệt PO',
             tone: 'amber',
-            onClick: () => openEditPo(po, 'PO'),
+            onClick: async () => {
+              if (!onCompletePurchaseOrder) {
+                openEditPo(po, 'PO');
+                return;
+              }
+              setFeedback(null);
+              const res = await onCompletePurchaseOrder(project.id, po.id);
+              if (!res.ok) {
+                setFeedback({
+                  type: 'err',
+                  text: res.error || 'Không thể chốt & gửi duyệt PO.',
+                });
+              } else {
+                setFeedback({
+                  type: 'ok',
+                  text: `Đã chốt & gửi duyệt PO ${po.poNumber} thành công.`,
+                });
+              }
+            },
           };
         }
         if (doesPoRequirePendingContractAction(po, paymentRequests)) {
@@ -1932,6 +1951,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                     const myReasons = getRowMyActionReasons(row);
                     const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+                    const isChildVoRow = Boolean(po?.isAddendum && po?.parentPoId);
 
                     return (
                       <tr
@@ -1942,14 +1962,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         className={`group align-middle transition-colors cursor-pointer ${
                           isCancelledRow
                             ? 'bg-slate-50/90 opacity-65 hover:opacity-90'
+                            : isChildVoRow
+                            ? 'bg-purple-50/25 hover:bg-purple-50/50'
                             : isMyActionRow
                             ? 'bg-rose-50/40 hover:bg-rose-50/70'
                             : 'hover:bg-slate-50/70'
                         }`}
                       >
                         {/* Col 1: Đối tác & Lĩnh vực thi công */}
-                        <td className="py-3.5 px-4">
+                        <td className={`py-3.5 pr-4 ${isChildVoRow ? 'pl-9 border-l-4 border-l-purple-400' : 'pl-4'}`}>
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {isChildVoRow && (
+                              <span
+                                aria-hidden="true"
+                                className="inline-flex items-center text-sm font-black text-purple-600 select-none"
+                              >
+                                ↳
+                              </span>
+                            )}
                             <span
                               data-testid={`po-row-partner-${row.id}`}
                               className={`font-bold text-[13px] ${
@@ -1963,16 +1993,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             <span className="text-[11px] font-medium text-slate-500">
                               · {row.categoryLabel}
                             </span>
-                            {isMyActionRow && (
-                              <span
-                                data-testid={`po-my-action-badge-${row.id}`}
-                                title={myReasons.join(' • ')}
-                                className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
-                              >
-                                🔴 Việc của bạn: {myReasons[0]}
-                                {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
-                              </span>
-                            )}
                             {isCancelledRow && (
                               <span
                                 data-testid={`row-cancelled-badge-${row.id}`}
@@ -2092,14 +2112,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
                               </span>
                             )}
-                            {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
-                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                PO · Chờ Checklist 3 bước
-                              </span>
-                            )}
                             {po?.isAddendum && (
-                              <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
-                                PO phát sinh
+                              <span className="inline-flex items-center rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                                PO Phát sinh
                               </span>
                             )}
                             {!isCancelledRow && po && (po.revision ?? 0) > 0 && (
@@ -2549,6 +2564,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                 const myReasons = getRowMyActionReasons(row);
                 const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+                const isChildVoRow = Boolean(po?.isAddendum && po?.parentPoId);
 
                 return (
                   <div
@@ -2556,8 +2572,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     id={`${row.domId}-mobile`}
                     onClick={handleCardClick}
                     className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
+                      isChildVoRow ? 'ml-4 border-l-4 border-l-purple-400 ' : ''
+                    }${
                       isCancelledRow
                         ? 'bg-slate-50 opacity-70'
+                        : isChildVoRow
+                        ? 'bg-purple-50/25 active:bg-purple-50/50'
                         : isMyActionRow
                         ? 'bg-rose-50/40 active:bg-rose-50/70'
                         : 'bg-white active:bg-slate-50'
@@ -2566,6 +2586,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {isChildVoRow && (
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center text-sm font-black text-purple-600 select-none"
+                            >
+                              ↳
+                            </span>
+                          )}
                           <span
                             className={`font-bold text-sm ${
                               isCancelledRow
@@ -2575,13 +2603,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           >
                             {row.partnerName}
                           </span>
-                          {isMyActionRow && (
-                            <span
-                              title={myReasons.join(' • ')}
-                              className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
-                            >
-                              🔴 Việc của bạn: {myReasons[0]}
-                              {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
+                          {po?.isAddendum && (
+                            <span className="rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                              PO Phát sinh
                             </span>
                           )}
                           {isCancelledRow && (
@@ -2622,11 +2646,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           {!isCancelledRow && !isNeedsInfo && isPrStageRow && !isReadyForPo && (
                             <span className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
                               {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
-                            </span>
-                          )}
-                          {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
-                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                              PO · Chờ Checklist 3 bước
                             </span>
                           )}
                           {!isCancelledRow && dupVendorPoCount >= 2 && (
@@ -3141,6 +3160,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           onAdjustPo={
             onAdjustPurchaseOrder
               ? (po) => setAdjustingPoId(po.id)
+              : undefined
+          }
+          onSavePoAdjustment={
+            onAdjustPurchaseOrder
+              ? async (poId, payload) => {
+                  const res = await onAdjustPurchaseOrder(project.id, poId, payload);
+                  if (res.ok) {
+                    const targetPo = pos.find((p) => p.id === poId);
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã lưu điều chỉnh ${targetPo?.poNumber || 'PO'} (Rev.${String(
+                        ((targetPo?.revision ?? 0) + 1)
+                      ).padStart(2, '0')}) và đồng bộ Hợp đồng / ĐNTT / KT-02.`,
+                    });
+                  }
+                  return res;
+                }
               : undefined
           }
           onMarkInstallmentPaid={

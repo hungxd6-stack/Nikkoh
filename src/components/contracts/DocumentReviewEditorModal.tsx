@@ -605,10 +605,11 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
     window.setTimeout(() => {
       const container = docPaneRef.current;
-      // Gọi chính xác ID riêng biệt `issue-anchor-${resolvedIdx}` tương ứng đúng thẻ lỗi thứ `idx` ở cột bên phải
+      // Gọi chính xác ID riêng biệt `review-card-anchor-${resolvedIdx}` tương ứng đúng thẻ cảnh báo thứ `idx` ở cột bên phải
       const byExactIndexEl =
         resolvedIdx >= 0
-          ? (document.getElementById(`issue-anchor-${resolvedIdx}`) as HTMLElement | null)
+          ? ((document.getElementById(`review-card-anchor-${resolvedIdx}`) ||
+              document.getElementById(`issue-anchor-${resolvedIdx}`)) as HTMLElement | null)
           : null;
       const refEl = resolvedId ? issueElementRefs.current[resolvedId] : null;
       const byDataIdEl = resolvedId
@@ -1073,7 +1074,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       const assignedLineForIssue =
         issueIdx >= 0 ? issueLineAssignments.byIndex[issueIdx]?.lineIdx : -1;
 
-      // Chỉ gắn `id="issue-anchor-${issueIdx}"` ĐÚNG 1 LẦN tại đúng dòng mục tiêu riêng biệt của thẻ lỗi đó
+      // Chỉ gắn `id="review-card-anchor-${issueIdx}"` ĐÚNG 1 LẦN tại đúng dòng mục tiêu riêng biệt của thẻ cảnh báo đó
       let anchorId: string | undefined;
       if (
         issueIdx >= 0 &&
@@ -1082,7 +1083,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         (assignedLineForIssue === lineIdx || assignedLineForIssue === -1)
       ) {
         claimedAnchorIndices.add(issueIdx);
-        anchorId = `issue-anchor-${issueIdx}`;
+        anchorId = `review-card-anchor-${issueIdx}`;
       }
 
       const status = iss.status ?? 'pending';
@@ -1314,7 +1315,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={`anchor-${a.issueIdx}`}
-            id={`issue-anchor-${a.issueIdx}`}
+            id={`review-card-anchor-${a.issueIdx}`}
             data-issue-id={a.issue.id}
             data-issue-index={a.issueIdx}
             className="scroll-mt-24"
@@ -1508,7 +1509,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               const assignedForEditLine = issueLineAssignments.byLine.get(blk.lineIdx) ?? [];
               const primaryEditAnchorId =
                 assignedForEditLine.length > 0 && !claimedAnchorIndices.has(assignedForEditLine[0].issueIdx)
-                  ? `issue-anchor-${assignedForEditLine[0].issueIdx}`
+                  ? `review-card-anchor-${assignedForEditLine[0].issueIdx}`
                   : undefined;
               if (primaryEditAnchorId) {
                 claimedAnchorIndices.add(assignedForEditLine[0].issueIdx);

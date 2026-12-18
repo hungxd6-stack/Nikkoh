@@ -421,25 +421,51 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <table className="w-full border-collapse border border-slate-900 text-[11px]">
           <thead>
             <tr className="bg-slate-100">
-              <th className="border border-slate-900 px-2 py-1.5 w-[20%]">Đợt</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[42%]">Điều kiện thanh toán</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[22%]">Số tiền gross</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[16%]">Hạn thanh toán</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[14%]">Đợt</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[30%]">Điều kiện thanh toán</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[14%] text-right">Số tiền Gross</th>
+              {liq.tncnRate > 0 && (
+                <>
+                  <th className="border border-slate-900 px-2 py-1.5 w-[14%] text-right">
+                    Khấu trừ TNCN ({liq.tncnRate}%)
+                  </th>
+                  <th className="border border-slate-900 px-2 py-1.5 w-[15%] text-right">
+                    Bên A thực chuyển (Net)
+                  </th>
+                </>
+              )}
+              <th className="border border-slate-900 px-2 py-1.5 w-[13%]">Hạn thanh toán</th>
             </tr>
           </thead>
           <tbody>
-            {fin.installments.map((inst) => (
-              <tr key={inst.id}>
-                <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
-                <td className="border border-slate-900 px-2 py-1.5">{inst.dueCondition}</td>
-                <td className={`border border-slate-900 px-2 py-1.5 font-mono-tabular font-semibold ${slotClass()}`}>
-                  {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
-                </td>
-                <td className="border border-slate-900 px-2 py-1.5 text-center">
-                  Trong {String(inst.paymentDays ?? 7).padStart(2, '0')} ngày làm việc
-                </td>
-              </tr>
-            ))}
+            {fin.installments.map((inst) => {
+              const instGross = inst.computedAmount;
+              const instTncn =
+                liq.tncnRate > 0 ? Math.round((instGross * liq.tncnRate) / 100) : 0;
+              const instNet = Math.max(0, instGross - instTncn);
+              return (
+                <tr key={inst.id}>
+                  <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
+                  <td className="border border-slate-900 px-2 py-1.5">{inst.dueCondition}</td>
+                  <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold ${slotClass()}`}>
+                    {instGross.toLocaleString('vi-VN')} VNĐ
+                  </td>
+                  {liq.tncnRate > 0 && (
+                    <>
+                      <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
+                        -{instTncn.toLocaleString('vi-VN')} VNĐ
+                      </td>
+                      <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-bold ${slotClass()}`}>
+                        {instNet.toLocaleString('vi-VN')} VNĐ
+                      </td>
+                    </>
+                  )}
+                  <td className="border border-slate-900 px-2 py-1.5 text-center">
+                    Trong {String(inst.paymentDays ?? 7).padStart(2, '0')} ngày làm việc
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         <p>4.5. Các đợt thanh toán phải gắn với đầu ra, khối lượng hoặc mốc nghiệm thu và có chứng từ.</p>
@@ -539,7 +565,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </p>
 
         {/* TRANG KÝ KẾT */}
-        <div className="nikkoh-signature-keep print-avoid-break text-center pt-4 space-y-2">
+        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break text-center pt-4 space-y-2">
           <p className="font-bold uppercase text-sm">TRANG KÝ KẾT</p>
           <p className="font-semibold">
             Các bên đã đọc, hiểu rõ quyền, nghĩa vụ, hậu quả pháp lý và ký xác nhận dưới đây.
@@ -718,7 +744,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         {/* Khung ký xác nhận 2 bên cuối Phụ lục 01 */}
         <div
           data-testid="hdgktg-appendix-signatures"
-          className="grid grid-cols-2 gap-6 pt-8 text-center nikkoh-signature-keep print-avoid-break"
+          className="grid grid-cols-2 gap-6 pt-8 text-center nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break"
         >
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
@@ -855,7 +881,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </tbody>
         </table>
 
-        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
@@ -874,7 +900,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
       {/* TRANG RIÊNG 3 — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
       <div
         data-testid="hdgktg-page-10-liquidation"
-        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+        className="nikkoh-print-page-break-before nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN THANH LÝ HỢP ĐỒNG</h2>
@@ -1013,7 +1039,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           2.3. Sau khi hoàn tất khoản 2.2, các bên xác nhận đã quyết toán nghĩa vụ thông thường. Nghĩa vụ thuế, bảo mật, dữ liệu, sở hữu trí tuệ, lỗi ẩn và trách nhiệm do vi phạm xảy ra trước thanh lý vẫn tiếp tục theo Hợp đồng và pháp luật.
         </p>
 
-        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
+        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên, chức vụ, đóng dấu)</p>

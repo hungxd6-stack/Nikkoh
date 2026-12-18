@@ -506,7 +506,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         </p>
 
         {/* Signature Block */}
-        <table className="nikkoh-signature-keep print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
+        <table className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
           <tbody>
             <tr>
               <td className="border border-slate-900 p-3 w-1/2 font-bold align-top">
