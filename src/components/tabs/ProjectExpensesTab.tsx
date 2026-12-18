@@ -60,6 +60,11 @@ import {
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
 import {
+  computePoFinancials,
+  computePoLivePaymentProgress,
+  formatPoDisplayNumber,
+} from '../../utils/purchaseOrders';
+import {
   canRequestPurchasingAudit,
   canResolveDuplicatePo,
   getDuplicateVendorPoStats,
@@ -2333,9 +2338,31 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       ? kt02ActionReasonById[entry.id]
                       : undefined;
 
+                    const childAddendumPos =
+                      !isInactive && linkedPo
+                        ? (project.purchaseOrders ?? [])
+                            .filter(
+                              (p) =>
+                                p.status !== 'CANCELLED' &&
+                                p.isAddendum &&
+                                p.parentPoId === linkedPo.id
+                            )
+                            .sort((a, b) =>
+                              (a.poNumber || '').localeCompare(b.poNumber || '', undefined, {
+                                numeric: true,
+                              })
+                            )
+                        : [];
+                    const childInlineAddendums =
+                      !isInactive && linkedPo
+                        ? (linkedPo.inlineAddendums ?? []).filter(
+                            (a) => a.status !== 'CANCELLED'
+                          )
+                        : [];
+
                     return (
+                      <React.Fragment key={entry.id}>
                       <tr
-                        key={entry.id}
                         id={`alert-target-kt02-${entry.id}`}
                         data-testid={`kt02-row-${entry.id}`}
                         className={`align-middle transition-colors ${
@@ -2426,36 +2453,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                     )}
                                 </>
                               )}
-                              {linkedPo &&
-                                (() => {
-                                  const approvedAddendumCount =
-                                    (linkedPo.inlineAddendums?.filter(
-                                      (a) => a.status === 'APPROVED'
-                                    ).length ?? 0) +
-                                    (project.purchaseOrders ?? []).filter(
-                                      (p) =>
-                                        p.status !== 'CANCELLED' &&
-                                        p.isAddendum &&
-                                        p.parentPoId === linkedPo.id
-                                    ).length;
-                                  if (approvedAddendumCount <= 0) return null;
-                                  return (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-addendum-badge-${entry.id}`}
-                                      onClick={() =>
-                                        onOpenPoWorkspace?.({
-                                          poId: linkedPo.id,
-                                          initialTab: 'ADDENDUMS',
-                                        })
-                                      }
-                                      title="Mở Thẻ ④ Phát sinh & Phụ lục HĐ"
-                                      className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer transition-colors"
-                                    >
-                                      +{approvedAddendumCount} Phụ lục / PS
-                                    </button>
-                                  );
-                                })()}
                               {linkedPo?.needsPurchasingAudit && (
                                 <span
                                   data-testid={`kt02-needs-audit-badge-${entry.id}`}
@@ -2786,6 +2783,228 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           )}
                         </td>
                       </tr>
+                      {linkedPo &&
+                        childAddendumPos.map((voPo) => {
+                          const voFin = computePoFinancials(voPo);
+                          const voLive = computePoLivePaymentProgress(
+                            voPo,
+                            project.paymentRequests,
+                            project.purchaseOrders
+                          );
+                          const voDisplayNo = formatPoDisplayNumber(
+                            voPo.poNumber,
+                            voPo.revision
+                          );
+                          const voTotal = voLive.finalSettlementGross || voFin.totalAmount;
+                          const voPaid = voLive.isLabor
+                            ? voLive.actualPaidGrossTotal
+                            : voLive.actualPaidTotal;
+                          const voRem = Math.max(0, voTotal - voPaid);
+                          const voFullyPaid = voTotal > 0 && voRem <= 0;
+                          const voDntts = (project.paymentRequests ?? []).filter(
+                            (r) => r.poId === voPo.id
+                          );
+                          const voTargetDntt =
+                            voDntts.find((r) => r.status !== 'PAID') ?? voDntts[0];
+                          return (
+                            <tr
+                              key={`${entry.id}-child-po-${voPo.id}`}
+                              data-testid={`kt02-child-vo-row-${voPo.id}`}
+                              className="align-middle transition-colors bg-purple-50/30 hover:bg-purple-50/55"
+                            >
+                              <td className="py-3 pr-4 pl-8 border-l-4 border-l-purple-500 break-words">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-flex items-center text-sm font-black text-purple-600 select-none"
+                                  >
+                                    ↳
+                                  </span>
+                                  <span className="inline-flex items-center rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                                    PO Phát sinh
+                                  </span>
+                                  <span className="font-mono-tabular text-[10.5px] font-semibold text-purple-900 bg-white border border-purple-200 rounded px-1.5 py-0.5">
+                                    {voDisplayNo}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace?.({
+                                        poId: voPo.id,
+                                        initialTab: 'PO',
+                                      })
+                                    }
+                                    className="text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-purple-700 hover:underline cursor-pointer"
+                                  >
+                                    {voPo.partnerName}
+                                  </button>
+                                </div>
+                                <div className="mt-0.5 text-[11px] leading-snug line-clamp-1 text-slate-600">
+                                  {voPo.workScope || 'Phát sinh khối lượng / Phụ lục hợp đồng'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <ThreeStepPoProgress
+                                  po={voPo}
+                                  paymentRequests={project.paymentRequests ?? []}
+                                  overrideStatusText={
+                                    voFullyPaid ? 'Đã thanh toán 100%' : undefined
+                                  }
+                                  forceFullPaid={voFullyPaid}
+                                  forcePartialPaid={!voFullyPaid && voPaid > 0}
+                                />
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-tabular">
+                                <div className="text-xs font-bold">
+                                  <span className="text-emerald-700">
+                                    {formatVND(voPaid)}
+                                  </span>
+                                  <span className="mx-1 text-slate-300 font-normal">/</span>
+                                  <span className="text-purple-900">
+                                    {formatVND(voTotal)}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-slate-600">
+                                  Còn lại:{' '}
+                                  <strong
+                                    className={
+                                      voRem > 0 ? 'text-slate-900' : 'text-emerald-700'
+                                    }
+                                  >
+                                    {formatVND(voRem)}
+                                  </strong>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace?.({
+                                        poId: voPo.id,
+                                        initialTab: 'PO',
+                                      })
+                                    }
+                                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Xem PO
+                                  </button>
+                                  {voTargetDntt && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setActivePoDnttId(voTargetDntt.id)}
+                                      className="inline-flex items-center px-2.5 py-1.5 rounded-lg border border-purple-300 bg-white hover:bg-purple-50 text-purple-900 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                    >
+                                      ĐNTT
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      {linkedPo &&
+                        childInlineAddendums.map((addendum, addIdx) => {
+                          const voCode =
+                            addendum.addendumPoNumber ||
+                            `${linkedPo.poNumber}-VO-${String(addIdx + 1).padStart(2, '0')}`;
+                          const isVoApproved = addendum.status === 'APPROVED';
+                          const isVoPending = addendum.status === 'PENDING_DIRECTOR';
+                          const voSign = addendum.totalAmount >= 0 ? '+' : '-';
+                          return (
+                            <tr
+                              key={`${entry.id}-inline-vo-${addendum.id}`}
+                              data-testid={`kt02-inline-vo-row-${addendum.id}`}
+                              className="align-middle transition-colors bg-purple-50/30 hover:bg-purple-50/55"
+                            >
+                              <td className="py-3 pr-4 pl-8 border-l-4 border-l-purple-500 break-words">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                  <span
+                                    aria-hidden="true"
+                                    className="inline-flex items-center text-sm font-black text-purple-600 select-none"
+                                  >
+                                    ↳
+                                  </span>
+                                  <span className="inline-flex items-center rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                                    PO Phát sinh
+                                  </span>
+                                  <span className="font-mono-tabular text-[10.5px] font-semibold text-purple-900 bg-white border border-purple-200 rounded px-1.5 py-0.5">
+                                    {voCode}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 font-bold text-[13px] leading-snug text-slate-900">
+                                  {entry.vendorName}
+                                </div>
+                                <div className="mt-0.5 text-[11px] leading-snug line-clamp-1 text-slate-600">
+                                  {addendum.workScope || 'Phát sinh khối lượng / Phụ lục hợp đồng'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`inline-flex items-center rounded border px-2 py-0.5 text-[10.5px] font-bold ${
+                                    isVoApproved
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                      : isVoPending
+                                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                      : 'border-slate-300 bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {isVoApproved
+                                    ? '✓ Đã duyệt (APPROVED)'
+                                    : isVoPending
+                                    ? 'Chờ Giám đốc duyệt'
+                                    : 'Bản nháp PS'}
+                                </span>
+                                <div className="mt-1 text-[10.5px] text-slate-500">
+                                  {isVoApproved
+                                    ? 'Đã cộng dồn vào giá trị Quyết toán PO gốc'
+                                    : 'Chưa cộng vào giá trị Quyết toán'}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-tabular">
+                                <div className="text-xs font-bold text-purple-900">
+                                  {voSign}
+                                  {formatVND(Math.abs(addendum.totalAmount))}
+                                </div>
+                                <div className="mt-0.5 text-[10.5px] text-slate-500">
+                                  Trước thuế: {addendum.preTaxAmount >= 0 ? '+' : '-'}
+                                  {formatVND(Math.abs(addendum.preTaxAmount))}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace?.({
+                                        poId: linkedPo.id,
+                                        initialTab: 'ADDENDUMS',
+                                      })
+                                    }
+                                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Xem Phát sinh
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace?.({
+                                        poId: linkedPo.id,
+                                        initialTab: 'DNTT',
+                                      })
+                                    }
+                                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg border border-purple-300 bg-white hover:bg-purple-50 text-purple-900 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    ĐNTT
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -2926,9 +3145,31 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   ? kt02ActionReasonById[entry.id]
                   : undefined;
 
+                const childAddendumPos =
+                  !isInactive && linkedPo
+                    ? (project.purchaseOrders ?? [])
+                        .filter(
+                          (p) =>
+                            p.status !== 'CANCELLED' &&
+                            p.isAddendum &&
+                            p.parentPoId === linkedPo.id
+                        )
+                        .sort((a, b) =>
+                          (a.poNumber || '').localeCompare(b.poNumber || '', undefined, {
+                            numeric: true,
+                          })
+                        )
+                    : [];
+                const childInlineAddendums =
+                  !isInactive && linkedPo
+                    ? (linkedPo.inlineAddendums ?? []).filter(
+                        (a) => a.status !== 'CANCELLED'
+                      )
+                    : [];
+
                 return (
+                  <React.Fragment key={entry.id}>
                   <div
-                    key={entry.id}
                     id={`alert-target-kt02-mobile-${entry.id}`}
                     className={`p-4 space-y-2.5 text-xs ${
                       isDeleted
@@ -2997,34 +3238,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                   )}
                               </>
                             )}
-                            {linkedPo &&
-                              (() => {
-                                const approvedAddendumCount =
-                                  (linkedPo.inlineAddendums?.filter(
-                                    (a) => a.status === 'APPROVED'
-                                  ).length ?? 0) +
-                                  (project.purchaseOrders ?? []).filter(
-                                    (p) =>
-                                      p.status !== 'CANCELLED' &&
-                                      p.isAddendum &&
-                                      p.parentPoId === linkedPo.id
-                                  ).length;
-                                if (approvedAddendumCount <= 0) return null;
-                                return (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenPoWorkspace?.({
-                                        poId: linkedPo.id,
-                                        initialTab: 'ADDENDUMS',
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer"
-                                  >
-                                    +{approvedAddendumCount} Phụ lục / PS
-                                  </button>
-                                );
-                              })()}
                             {linkedPo?.needsPurchasingAudit && (
                               <span className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
                                 🔍 Cần Pur kiểm tra
@@ -3208,6 +3421,164 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </div>
                     )}
                   </div>
+                  {linkedPo &&
+                    childAddendumPos.map((voPo) => {
+                      const voFin = computePoFinancials(voPo);
+                      const voLive = computePoLivePaymentProgress(
+                        voPo,
+                        project.paymentRequests,
+                        project.purchaseOrders
+                      );
+                      const voDisplayNo = formatPoDisplayNumber(voPo.poNumber, voPo.revision);
+                      const voTotal = voLive.finalSettlementGross || voFin.totalAmount;
+                      const voPaid = voLive.isLabor
+                        ? voLive.actualPaidGrossTotal
+                        : voLive.actualPaidTotal;
+                      const voRem = Math.max(0, voTotal - voPaid);
+                      const voFullyPaid = voTotal > 0 && voRem <= 0;
+                      const voDntts = (project.paymentRequests ?? []).filter(
+                        (r) => r.poId === voPo.id
+                      );
+                      const voTargetDntt =
+                        voDntts.find((r) => r.status !== 'PAID') ?? voDntts[0];
+                      return (
+                        <div
+                          key={`${entry.id}-child-po-mobile-${voPo.id}`}
+                          className="p-3.5 ml-4 pl-4 border-l-4 border-l-purple-500 bg-purple-50/30 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-black text-purple-600">↳</span>
+                                <span className="rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                                  PO Phát sinh
+                                </span>
+                                <span className="font-mono-tabular text-[10px] font-semibold text-purple-900 bg-white border border-purple-200 rounded px-1 py-0.5">
+                                  {voDisplayNo}
+                                </span>
+                              </div>
+                              <p className="font-bold text-slate-900 mt-0.5">{voPo.partnerName}</p>
+                              <p className="text-[11px] text-slate-600 line-clamp-1">
+                                {voPo.workScope || 'Phát sinh khối lượng / Phụ lục hợp đồng'}
+                              </p>
+                            </div>
+                            <div className="text-right font-mono-tabular shrink-0">
+                              <div className="font-bold text-purple-900">{formatVND(voTotal)}</div>
+                              <div className="text-[10px] text-emerald-700">
+                                Đã chi: {formatVND(voPaid)}
+                              </div>
+                            </div>
+                          </div>
+                          <ThreeStepPoProgress
+                            po={voPo}
+                            paymentRequests={project.paymentRequests ?? []}
+                            overrideStatusText={voFullyPaid ? 'Đã thanh toán 100%' : undefined}
+                            forceFullPaid={voFullyPaid}
+                            forcePartialPaid={!voFullyPaid && voPaid > 0}
+                          />
+                          <div className="flex items-center justify-end gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenPoWorkspace?.({ poId: voPo.id, initialTab: 'PO' })
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-purple-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Xem PO
+                            </button>
+                            {voTargetDntt && (
+                              <button
+                                type="button"
+                                onClick={() => setActivePoDnttId(voTargetDntt.id)}
+                                className="px-2.5 py-1 rounded-lg border border-purple-300 bg-white text-purple-900 text-[11px] font-semibold cursor-pointer"
+                              >
+                                ĐNTT
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  {linkedPo &&
+                    childInlineAddendums.map((addendum, addIdx) => {
+                      const voCode =
+                        addendum.addendumPoNumber ||
+                        `${linkedPo.poNumber}-VO-${String(addIdx + 1).padStart(2, '0')}`;
+                      const isVoApproved = addendum.status === 'APPROVED';
+                      const isVoPending = addendum.status === 'PENDING_DIRECTOR';
+                      const voSign = addendum.totalAmount >= 0 ? '+' : '-';
+                      return (
+                        <div
+                          key={`${entry.id}-inline-vo-mobile-${addendum.id}`}
+                          className="p-3.5 ml-4 pl-4 border-l-4 border-l-purple-500 bg-purple-50/30 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-black text-purple-600">↳</span>
+                                <span className="rounded border border-purple-300 bg-purple-100 px-1.5 py-0.5 text-[10px] font-extrabold text-purple-900">
+                                  PO Phát sinh
+                                </span>
+                                <span className="font-mono-tabular text-[10px] font-semibold text-purple-900 bg-white border border-purple-200 rounded px-1 py-0.5">
+                                  {voCode}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">
+                                {addendum.workScope || 'Phát sinh khối lượng / Phụ lục hợp đồng'}
+                              </p>
+                            </div>
+                            <div className="text-right font-mono-tabular font-bold text-purple-900 shrink-0">
+                              {voSign}
+                              {formatVND(Math.abs(addendum.totalAmount))}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span
+                              className={`inline-flex items-center rounded border px-2 py-0.5 text-[10px] font-bold ${
+                                isVoApproved
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : isVoPending
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                  : 'border-slate-300 bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {isVoApproved
+                                ? '✓ Đã duyệt (APPROVED)'
+                                : isVoPending
+                                ? 'Chờ Giám đốc duyệt'
+                                : 'Bản nháp PS'}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenPoWorkspace?.({
+                                    poId: linkedPo.id,
+                                    initialTab: 'ADDENDUMS',
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-purple-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Xem Phát sinh
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenPoWorkspace?.({
+                                    poId: linkedPo.id,
+                                    initialTab: 'DNTT',
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg border border-purple-300 bg-white text-purple-900 text-[11px] font-semibold cursor-pointer"
+                              >
+                                ĐNTT
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </React.Fragment>
                 );
               })}
             </div>

@@ -464,9 +464,8 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <tbody>
             {liveProgress.installments.map((inst) => {
               const instGross = inst.displayAmount;
-              const instTncn =
-                liq.tncnRate > 0 ? Math.round((instGross * liq.tncnRate) / 100) : 0;
-              const instNet = Math.max(0, instGross - instTncn);
+              const instTncn = inst.displayTncnAmount;
+              const instNet = inst.displayNetAmount;
               return (
                 <tr key={inst.id}>
                   <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
