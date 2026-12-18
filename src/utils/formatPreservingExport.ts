@@ -835,25 +835,76 @@ function applyWordPaginationAndSignatureProtection(xml: string): string {
     }
   }
 
+  const LIQUIDATION_HEADING_RE =
+    /BI[EÊ]N\s+B[AẢ]N\s+THANH\s+L[YÝ]\s+H[OỢ]P\s+[ĐD][OỒ]NG/i;
+
+  const hasMeaningfulFollowingContent = (fromIndex: number): boolean => {
+    for (let j = fromIndex + 1; j < tokens.length; j++) {
+      const nextTk = tokens[j];
+      if (nextTk.kind === 'other') continue;
+      if (nextTk.text.trim().length > 0) return true;
+    }
+    return false;
+  };
+
+  const nextTokenAlreadyHasPageBreak = (fromIndex: number): boolean => {
+    for (let j = fromIndex + 1; j < tokens.length; j++) {
+      const nextTk = tokens[j];
+      if (nextTk.kind === 'other') continue;
+      if (
+        /w:br\b[^>]*w:type="page"/i.test(nextTk.raw) ||
+        /w:pageBreakBefore/i.test(nextTk.raw)
+      ) {
+        return true;
+      }
+      if (nextTk.text.trim().length > 0) {
+        return false;
+      }
+    }
+    return false;
+  };
+
   const rebuilt = tokens.map((tk, idx) => {
     if (tk.kind === 'p') {
+      const isLiquidationHeading =
+        LIQUIDATION_HEADING_RE.test(tk.text) && tk.text.length <= 120;
       const isHeading = WORD_HEADING_RE.test(tk.text) && tk.text.length <= 160;
       const isAnchored = anchorPreSigIndices.has(idx);
       const isSigPara = signatureTokenIndices.has(idx);
       const nextIsSig = signatureTokenIndices.has(idx + 1);
 
-      if (isHeading || isAnchored || (isSigPara && nextIsSig)) {
-        return injectWordParagraphPrFlags(tk.raw, {
-          widowControl: true,
-          keepNext: true,
-          keepLines: true,
-        });
+      const prevRaw = idx > 0 ? tokens[idx - 1].raw : '';
+      const alreadyHasBreakBefore =
+        /w:br\b[^>]*w:type="page"/i.test(prevRaw) ||
+        /w:pageBreakBefore/i.test(tk.raw);
+      const pageBreakPrefix =
+        isLiquidationHeading && idx > 0 && !alreadyHasBreakBefore
+          ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+          : '';
+
+      if (isHeading || isLiquidationHeading || isAnchored || (isSigPara && nextIsSig)) {
+        return (
+          pageBreakPrefix +
+          injectWordParagraphPrFlags(tk.raw, {
+            widowControl: true,
+            keepNext: true,
+            keepLines: true,
+          })
+        );
       }
       if (isSigPara) {
-        return injectWordParagraphPrFlags(tk.raw, {
-          widowControl: true,
-          keepLines: true,
-        });
+        const sigPageBreakSuffix =
+          !nextIsSig &&
+          hasMeaningfulFollowingContent(idx) &&
+          !nextTokenAlreadyHasPageBreak(idx)
+            ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+            : '';
+        return (
+          injectWordParagraphPrFlags(tk.raw, {
+            widowControl: true,
+            keepLines: true,
+          }) + sigPageBreakSuffix
+        );
       }
       return injectWordParagraphPrFlags(tk.raw, { widowControl: true });
     }
@@ -864,7 +915,7 @@ function applyWordPaginationAndSignatureProtection(xml: string): string {
       if (!rowMatches || rowMatches.length === 0) return tk.raw;
 
       let rowIdx = 0;
-      return tk.raw.replace(/<w:tr\b[\s\S]*?<\/w:tr>/g, (trXml) => {
+      const updatedTbl = tk.raw.replace(/<w:tr\b[\s\S]*?<\/w:tr>/g, (trXml) => {
         const currentRowIdx = rowIdx++;
         const rowTextLen = extractPlainTextFromWordXmlFragment(trXml).length;
         if (isSigTbl) {
@@ -877,6 +928,14 @@ function applyWordPaginationAndSignatureProtection(xml: string): string {
         }
         return trXml;
       });
+      if (
+        isSigTbl &&
+        hasMeaningfulFollowingContent(idx) &&
+        !nextTokenAlreadyHasPageBreak(idx)
+      ) {
+        return `${updatedTbl}<w:p><w:r><w:br w:type="page"/></w:r></w:p>`;
+      }
+      return updatedTbl;
     }
 
     return tk.raw;
@@ -1889,39 +1948,70 @@ export function downloadRealRtfDocumentFile(params: {
       : 0;
   const useCompactA4 = overflowLines >= 1 && overflowLines <= 8;
 
-  // Tìm vị trí bắt đầu cụm chữ ký ở nửa cuối văn bản để gắn \keepn\keep khóa chặt 1 khối
-  let sigStartIdx = -1;
-  const scanStart = Math.floor(lines.length * 0.55);
-  for (let i = scanStart; i < lines.length; i++) {
+  const POST_SIG_SECTION_RE =
+    /^(B[AẢ]NG\s+THAM\s+CHI[EẾ]U|PH[UỤ]\s+L[UỤ]C|BI[EÊ]N\s+B[AẢ]N\s+(NGHI[EỆ]M\s+THU|THANH\s+L[YÝ])|C[OỘ]NG\s+H[OÒ]A\s+X[AÃ]\s+H[OỘ]I)/i;
+
+  // Nhận diện mọi cụm chữ ký trong văn bản để khóa \keepn\keep và ngắt trang cứng (\page) ngay sau mỗi cụm chữ ký nếu phía sau còn nội dung
+  const sigLineSet = new Set<number>();
+  const sigBlockEndSet = new Set<number>();
+  const preSigAnchorSet = new Set<number>();
+  for (let i = 0; i < lines.length; i++) {
     if (WORD_SIGNATURE_RE.test(lines[i])) {
-      sigStartIdx = i;
-      break;
+      for (let b = Math.max(0, i - 2); b < i; b++) {
+        preSigAnchorSet.add(b);
+      }
+      let endIdx = i;
+      for (let k = i; k < Math.min(lines.length, i + 7); k++) {
+        const t = lines[k].trim();
+        if (k > i && POST_SIG_SECTION_RE.test(t)) break;
+        sigLineSet.add(k);
+        endIdx = k;
+        if (k > i && t.length > 140) break;
+      }
+      sigBlockEndSet.add(endIdx);
+      i = endIdx;
     }
   }
-  const anchorStartIdx = sigStartIdx > 0 ? Math.max(0, sigStartIdx - 2) : -1;
 
+  let justInsertedPageBreak = false;
   const rtfParagraphs = lines.map((ln, idx) => {
     const trimmed = ln.trim();
+    const isLiquidationHeading =
+      idx > 0 &&
+      /BI[EÊ]N\s+B[AẢ]N\s+THANH\s+L[YÝ]\s+H[OỢ]P\s+[ĐD][OỒ]NG/i.test(trimmed) &&
+      trimmed.length <= 120;
     const isHeading = WORD_HEADING_RE.test(trimmed) && trimmed.length <= 160;
-    const isSigLine = sigStartIdx >= 0 && idx >= sigStartIdx;
-    const isPreSigAnchor = anchorStartIdx >= 0 && idx >= anchorStartIdx && idx < sigStartIdx;
+    const isSigLine = sigLineSet.has(idx);
+    const isSigEnd = sigBlockEndSet.has(idx);
+    const isPreSigAnchor = preSigAnchorSet.has(idx) && !isSigLine;
     const isLastLine = idx === lines.length - 1;
 
+    const hasContentAfter =
+      isSigEnd &&
+      lines.slice(idx + 1).some((later) => later.trim().length > 0);
+
+    const pagePrefix =
+      isLiquidationHeading && !justInsertedPageBreak ? '\\page' : '';
     const keepCtrl =
-      isHeading || isPreSigAnchor || (isSigLine && !isLastLine)
+      isHeading || isLiquidationHeading || isPreSigAnchor || (isSigLine && !isSigEnd && !isLastLine)
         ? '\\keepn\\keep'
         : isSigLine
         ? '\\keep'
         : '';
     const alignCtrl =
-      /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|Độc lập\s*-\s*Tự do)/i.test(trimmed)
+      /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|Độc lập\s*-\s*Tự do)/i.test(trimmed) ||
+      isLiquidationHeading
         ? '\\qc\\b '
         : isHeading
         ? '\\ql\\b '
         : '\\qj ';
     const endBold = /\\b /.test(alignCtrl) ? '\\b0' : '';
     const encoded = encodeRtfUnicodeText(ln);
-    return `\\pard\\widctlpar${keepCtrl}${alignCtrl}${encoded}${endBold}\\par`;
+    const sigPageSuffix = hasContentAfter ? '\\page' : '';
+    if (trimmed.length > 0) {
+      justInsertedPageBreak = Boolean(sigPageSuffix);
+    }
+    return `${pagePrefix}\\pard\\widctlpar${keepCtrl}${alignCtrl}${encoded}${endBold}\\par${sigPageSuffix}`;
   });
 
   if (hasAppendices && params.appendices) {

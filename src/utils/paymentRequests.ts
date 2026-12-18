@@ -18,6 +18,7 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   needsFormalContract,
+  normalizeLaborSettlementToGross,
   resolveLaborTncnRateForPo,
   suggestContractNumber,
   syncPurchaseOrderToKt02,
@@ -64,6 +65,8 @@ export interface UpsertPaymentRequestPayload {
   finalSettlementAmount?: number | null;
   /** Ghi chú căn cứ biên bản nghiệm thu khối lượng thực tế (Trường hợp A) */
   finalSettlementNote?: string;
+  /** Nội dung HTML A4 đã sửa trực tiếp ngay trên mặt form ĐNTT chuẩn */
+  dnttInlineHtml?: string;
 }
 
 export interface ConfirmPaymentRequestPaidPayload {
@@ -791,6 +794,22 @@ export function upsertPaymentRequestDetails(
     requestDate: nextRequestDate,
     paidDate: nextPaidDate,
     voucherNumber: nextVoucherNumber || undefined,
+    dnttInlineHtml:
+      updates.dnttInlineHtml !== undefined
+        ? updates.dnttInlineHtml || undefined
+        : existing.dnttInlineHtml,
+    dnttInlineEditedBy:
+      updates.dnttInlineHtml !== undefined
+        ? updates.dnttInlineHtml
+          ? actor.name
+          : undefined
+        : existing.dnttInlineEditedBy,
+    dnttInlineEditedAt:
+      updates.dnttInlineHtml !== undefined
+        ? updates.dnttInlineHtml
+          ? nowIso
+          : undefined
+        : existing.dnttInlineEditedAt,
     postCompletionEditedFields: Array.from(editedKeys),
     editHistory: [...changedFields, ...existing.editHistory],
     updatedAt: nowIso,
@@ -1397,7 +1416,7 @@ export function computeFinalSettlementDnttBreakdown(
   const addendumTotal = addendums.reduce((s, a) => s + a.amount, 0);
   const hasAddendums = addendums.length > 0 && addendumTotal !== 0;
 
-  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc
+  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc (luôn đối chiếu trên nền GROSS cho HĐ Nhân công)
   const rawAcceptance =
     override && override.actualBaseAcceptanceAmount !== undefined
       ? override.actualBaseAcceptanceAmount
@@ -1407,7 +1426,7 @@ export function computeFinalSettlementDnttBreakdown(
 
   const actualBaseAcceptanceAmount =
     typeof rawAcceptance === 'number' && Number.isFinite(rawAcceptance) && rawAcceptance >= 0
-      ? Math.round(rawAcceptance)
+      ? normalizeLaborSettlementToGross(rootPo, rawAcceptance, baseContractAmount)
       : baseContractAmount;
 
   const volumeAdjustmentDelta = actualBaseAcceptanceAmount - baseContractAmount;

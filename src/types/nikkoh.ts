@@ -1942,6 +1942,10 @@ export interface PaymentRequest {
   paidByName?: string;
   paidAt?: string;
   accountantAdjustmentNote?: string;
+  /** Nội dung HTML A4 đã sửa trực tiếp (WYSIWYG inline editing) kèm lưu vết */
+  dnttInlineHtml?: string;
+  dnttInlineEditedBy?: string;
+  dnttInlineEditedAt?: string;
   createdById: string;
   createdByName: string;
   createdAt: string;
@@ -2170,6 +2174,10 @@ export interface PurchaseOrder {
   contractBaselineText?: string;
   contractCustomUpdatedBy?: string;
   contractCustomUpdatedAt?: string;
+  /** Nội dung HTML A4 đã sửa trực tiếp ngay trên form chuẩn (HĐGKTG / HĐTC / Biên bản nghiệm thu / Biên bản thanh lý) */
+  contractInlineHtml?: string;
+  contractInlineEditedBy?: string;
+  contractInlineEditedAt?: string;
   editHistory: PoEditAuditLog[];
   linkedKt02EntryId?: string;
   linkedContractorId?: string;

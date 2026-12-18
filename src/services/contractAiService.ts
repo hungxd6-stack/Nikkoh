@@ -45,9 +45,24 @@ import {
   INLINE_DATA_MAX_BYTES,
   SCANNED_PDF_TIMEOUT_MS,
   type SmartAiProgress,
+  type SmartAnalyzeParams,
+  type SmartAnalyzeResult,
 } from '../utils/aiDocumentParser';
 
 export { extractSuggestedModelFromError, getActiveGeminiModels };
+
+/**
+ * Hàm trung tâm DUY NHẤT gọi Gemini AI cho toàn bộ ứng dụng Nikkoh ERP
+ * (Đọc ảnh CCCD 2 mặt, Hợp đồng dự thảo/đã ký, Báo giá BOQ, Quyết toán, ĐNTT/Hóa đơn/PO, Tiến độ, Vật tư KCT...).
+ * Tự động phát hiện model sống (ưu tiên Flash-Lite / Flash, loại bỏ hoàn toàn model cũ đã ngừng hoạt động),
+ * tự nén ảnh <= 1200px, gửi PDF < 12MB qua inlineData trực tiếp, retry 2s -> 4s -> 6s khi gặp 429/503,
+ * và trả về mã lỗi chi tiết (402/404/429/503) nếu thất bại.
+ */
+export async function callCentralGeminiAI<T = Record<string, unknown>>(
+  params: SmartAnalyzeParams
+): Promise<SmartAnalyzeResult<T>> {
+  return analyzeAnyDocumentSmart<T>(params);
+}
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
   buildClientReferenceKnowledge,
@@ -988,7 +1003,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
       payload.rawFile.size >= INLINE_DATA_MAX_BYTES
   );
 
-  const result = await analyzeAnyDocumentSmart<T>({
+  const result = await callCentralGeminiAI<T>({
     file: shouldUseFileApi ? payload.rawFile : !payload.filePayload && !payload.documentText ? payload.rawFile : undefined,
     fileName: payload.fileName,
     documentText: payload.documentText,
@@ -4536,7 +4551,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
       mime.startsWith('image/') ||
       /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lower)
     ) {
-      const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+      const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
         file,
         fileName: file.name,
         timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
@@ -4809,7 +4824,7 @@ export async function trainAiPartnerPackWithAi(
     .join('\n')
     .slice(0, 260000);
 
-  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+  const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
     documentText: combinedPackText,
     fileName: `AI_Training_${profile.partnerName}.txt`,
     timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
@@ -5185,8 +5200,8 @@ export async function runAiTrainingFormTest(params: {
     )
     .join('\n');
 
-  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
-    documentText: sourceText.slice(0, 120000),
+  const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
+    documentText: sourceText,
     fileName: sourceFileName,
     timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
     onProgress,
@@ -5628,9 +5643,9 @@ ${
 4. partnerLegal: Thông tin pháp nhân Bên A/Chủ đầu tư đọc được trong hợp đồng (nếu có).
 5. summary: Tóm tắt 2–3 câu ngắn gọn bằng tiếng Việt về cấu trúc các đợt thanh toán & lưu ý hồ sơ.`;
 
-    const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
       file: isPdfOrImage ? file : undefined,
-      documentText: !isPdfOrImage ? localOfficeText.slice(0, 65000) : undefined,
+      documentText: !isPdfOrImage ? localOfficeText : undefined,
       fileName: file.name,
       fastMode: true,
       timeoutMs: isPdfOrImage ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
@@ -5876,9 +5891,9 @@ export async function analyzeSourceBoqForTrainingWithAi(
   }
 
   const isBinary = !localText;
-  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+  const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
     file: isBinary ? file : undefined,
-    documentText: !isBinary ? localText.slice(0, 65000) : undefined,
+    documentText: !isBinary ? localText : undefined,
     fileName: file.name,
     fastMode: true,
     timeoutMs: isBinary ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
@@ -6037,9 +6052,9 @@ export async function analyzeSourceScheduleForTrainingWithAi(
   }
 
   const isBinary = !localText;
-  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+  const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
     file: isBinary ? file : undefined,
-    documentText: !isBinary ? localText.slice(0, 60000) : undefined,
+    documentText: !isBinary ? localText : undefined,
     fileName: file.name,
     fastMode: true,
     timeoutMs: isBinary ? SCANNED_PDF_TIMEOUT_MS : GEMINI_PER_ATTEMPT_TIMEOUT_MS,
@@ -6235,7 +6250,7 @@ export async function analyzeSignedReferenceForTrainingWithAi(
   const lower = file.name.toLowerCase();
   const fileFormat: AiTrainingDocument['fileFormat'] = lower.endsWith('.pdf') ? 'pdf' : 'other';
 
-  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+  const smartRes = await callCentralGeminiAI<Record<string, unknown>>({
     file,
     fileName: file.name,
     fastMode: true,

@@ -570,7 +570,17 @@ export function applyHardDeleteCancelledItem(
 
 export interface PoAdjustmentPayload {
   reason: string;
+  poDate?: string;
+  poNumber?: string;
+  refText?: string;
   partnerName?: string;
+  partnerAddress?: string;
+  partnerAttention?: string;
+  partnerEmail?: string;
+  partnerMobile?: string;
+  partnerDob?: string;
+  partnerIdCard?: string;
+  partnerTaxCode?: string;
   workScope?: string;
   /** Dành cho PO Nhân công: danh sách hạng mục công việc (nhập theo Net) */
   laborWorkItems?: LaborWorkItemInput[];
@@ -581,6 +591,23 @@ export interface PoAdjustmentPayload {
   /** Dành cho PO Nhà thầu phụ / Nhà cung cấp */
   preTaxAmount?: number;
   vatPercent?: number;
+  contractNumber?: string;
+  installments?: Array<{
+    id: string;
+    label?: string;
+    percent: number;
+    amount: number;
+    dueCondition?: string;
+  }>;
+  bankAccountNumber?: string;
+  bankName?: string;
+  bankAccountHolder?: string;
+  startDate?: string;
+  endDate?: string;
+  warrantyMode?: PurchaseOrder['warrantyMode'];
+  warrantyRetentionPercent?: number;
+  warrantyMonths?: number;
+  termsNote?: string;
 }
 
 export interface PoAdjustmentResult {
@@ -681,14 +708,89 @@ export function applyPoAdjustmentWithRevision(
         : 0)
     : 0;
 
+  const nextPoDate =
+    typeof payload.poDate === 'string' && payload.poDate.trim()
+      ? payload.poDate.trim()
+      : existing.poDate;
+  const nextPoNumber =
+    typeof payload.poNumber === 'string' && payload.poNumber.trim()
+      ? payload.poNumber.trim()
+      : existing.poNumber;
+  const nextRefText =
+    typeof payload.refText === 'string' ? payload.refText.trim() : existing.refText;
   const nextPartnerName =
     typeof payload.partnerName === 'string' && payload.partnerName.trim()
       ? payload.partnerName.trim()
       : existing.partnerName;
+  const nextPartnerAddress =
+    typeof payload.partnerAddress === 'string'
+      ? payload.partnerAddress.trim()
+      : existing.partnerAddress;
+  const nextPartnerAttention =
+    typeof payload.partnerAttention === 'string'
+      ? payload.partnerAttention.trim()
+      : existing.partnerAttention;
+  const nextPartnerEmail =
+    typeof payload.partnerEmail === 'string'
+      ? payload.partnerEmail.trim()
+      : existing.partnerEmail;
+  const nextPartnerMobile =
+    typeof payload.partnerMobile === 'string'
+      ? payload.partnerMobile.trim()
+      : existing.partnerMobile;
+  const nextPartnerDob =
+    typeof payload.partnerDob === 'string'
+      ? payload.partnerDob.trim()
+      : existing.partnerDob;
+  const nextPartnerIdCard =
+    typeof payload.partnerIdCard === 'string'
+      ? payload.partnerIdCard.trim()
+      : existing.partnerIdCard;
+  const nextPartnerTaxCode =
+    typeof payload.partnerTaxCode === 'string'
+      ? payload.partnerTaxCode.trim()
+      : existing.partnerTaxCode;
   let nextWorkScope =
     typeof payload.workScope === 'string' && payload.workScope.trim()
       ? payload.workScope.trim()
       : existing.workScope;
+  const nextContractNumber =
+    typeof payload.contractNumber === 'string'
+      ? payload.contractNumber.trim()
+      : existing.contractNumber;
+  const nextBankAccountNumber =
+    typeof payload.bankAccountNumber === 'string'
+      ? payload.bankAccountNumber.trim()
+      : existing.bankAccountNumber;
+  const nextBankName =
+    typeof payload.bankName === 'string' ? payload.bankName.trim() : existing.bankName;
+  const nextBankAccountHolder =
+    typeof payload.bankAccountHolder === 'string'
+      ? payload.bankAccountHolder.trim()
+      : existing.bankAccountHolder;
+  const nextStartDate =
+    typeof payload.startDate === 'string' && payload.startDate.trim()
+      ? payload.startDate.trim()
+      : existing.startDate;
+  const nextEndDate =
+    typeof payload.endDate === 'string' && payload.endDate.trim()
+      ? payload.endDate.trim()
+      : existing.endDate;
+  const nextWarrantyMode = payload.warrantyMode ?? existing.warrantyMode;
+  const nextWarrantyRetentionPercent =
+    typeof payload.warrantyRetentionPercent === 'number' &&
+    Number.isFinite(payload.warrantyRetentionPercent)
+      ? Math.max(0, Math.min(30, payload.warrantyRetentionPercent))
+      : existing.warrantyRetentionPercent;
+  const nextWarrantyMonths =
+    typeof payload.warrantyMonths === 'number' &&
+    Number.isFinite(payload.warrantyMonths)
+      ? Math.max(0, Math.round(payload.warrantyMonths))
+      : existing.warrantyMonths;
+  const nextTermsNote =
+    typeof payload.termsNote === 'string'
+      ? payload.termsNote.trim()
+      : existing.termsNote;
 
   let nextPreTax = existing.preTaxAmount;
   let nextVatPercent = existing.vatPercent;
@@ -815,11 +917,27 @@ export function applyPoAdjustmentWithRevision(
       ? nextPreTax
       : Math.round(nextPreTax * (1 + nextVatPercent / 100));
 
-  const nextInstallments = rescaleInstallmentsToTotal(
-    existing.installments,
-    oldTotalAmount,
-    newTotalAmount
-  );
+  const nextInstallments =
+    payload.installments && payload.installments.length > 0
+      ? existing.installments.map((inst) => {
+          const edited = payload.installments!.find((e) => e.id === inst.id);
+          if (!edited) return inst;
+          return {
+            ...inst,
+            label: edited.label?.trim() || inst.label,
+            percent: Number.isFinite(edited.percent) ? edited.percent : inst.percent,
+            amount: Math.max(0, Math.round(Number(edited.amount) || 0)),
+            dueCondition:
+              typeof edited.dueCondition === 'string'
+                ? edited.dueCondition.trim()
+                : inst.dueCondition,
+          };
+        })
+      : rescaleInstallmentsToTotal(
+          existing.installments,
+          oldTotalAmount,
+          newTotalAmount
+        );
 
   // Điều chỉnh giá trị quyết toán cuối cùng nếu trước đó đã chốt theo giá trị cũ
   let nextFinalSettlementAmount = existing.finalSettlementAmount;
@@ -837,13 +955,49 @@ export function applyPoAdjustmentWithRevision(
   const changedFields: string[] = [];
   const summaryParts: string[] = [];
 
+  if (nextPoDate !== existing.poDate) {
+    changedFields.push('poDate');
+    summaryParts.push(`Ngày PO: ${existing.poDate} → ${nextPoDate}`);
+  }
+  if (nextPoNumber !== existing.poNumber) {
+    changedFields.push('poNumber');
+    summaryParts.push(`Số PO: ${existing.poNumber} → ${nextPoNumber}`);
+  }
+  if ((nextRefText ?? '') !== (existing.refText ?? '')) {
+    changedFields.push('refText');
+  }
   if (nextPartnerName !== existing.partnerName) {
     changedFields.push('partnerName');
     summaryParts.push(`Đối tác: ${existing.partnerName} → ${nextPartnerName}`);
   }
+  if ((nextPartnerAddress ?? '') !== (existing.partnerAddress ?? '')) {
+    changedFields.push('partnerAddress');
+  }
+  if ((nextPartnerAttention ?? '') !== (existing.partnerAttention ?? '')) {
+    changedFields.push('partnerAttention');
+  }
+  if ((nextPartnerEmail ?? '') !== (existing.partnerEmail ?? '')) {
+    changedFields.push('partnerEmail');
+  }
+  if ((nextPartnerMobile ?? '') !== (existing.partnerMobile ?? '')) {
+    changedFields.push('partnerMobile');
+  }
+  if ((nextPartnerDob ?? '') !== (existing.partnerDob ?? '')) {
+    changedFields.push('partnerDob');
+  }
+  if ((nextPartnerIdCard ?? '') !== (existing.partnerIdCard ?? '')) {
+    changedFields.push('partnerIdCard');
+  }
+  if ((nextPartnerTaxCode ?? '') !== (existing.partnerTaxCode ?? '')) {
+    changedFields.push('partnerTaxCode');
+  }
   if (nextWorkScope !== existing.workScope) {
     changedFields.push('workScope');
     summaryParts.push(`Phạm vi: ${existing.workScope} → ${nextWorkScope}`);
+  }
+  if ((nextContractNumber ?? '') !== (existing.contractNumber ?? '')) {
+    changedFields.push('contractNumber');
+    summaryParts.push(`Số HĐ: ${existing.contractNumber || '—'} → ${nextContractNumber || '—'}`);
   }
   if (nextPreTax !== existing.preTaxAmount) {
     changedFields.push('preTaxAmount');
@@ -876,6 +1030,48 @@ export function applyPoAdjustmentWithRevision(
     summaryParts.push(
       `Tổng PO: ${formatVND(oldTotalAmount)} → ${formatVND(newTotalAmount)}`
     );
+  }
+  const installmentsManuallyChanged =
+    Boolean(payload.installments) &&
+    nextInstallments.some((ni, idx) => {
+      const oi = existing.installments[idx];
+      if (!oi) return true;
+      return (
+        ni.percent !== oi.percent ||
+        ni.amount !== oi.amount ||
+        (ni.dueCondition ?? '') !== (oi.dueCondition ?? '')
+      );
+    });
+  if (installmentsManuallyChanged && !changedFields.includes('installments')) {
+    changedFields.push('installments');
+    summaryParts.push('Điều chỉnh phân bổ / điều kiện các đợt thanh toán');
+  }
+  if ((nextBankAccountNumber ?? '') !== (existing.bankAccountNumber ?? '')) {
+    changedFields.push('bankAccountNumber');
+  }
+  if ((nextBankName ?? '') !== (existing.bankName ?? '')) {
+    changedFields.push('bankName');
+  }
+  if ((nextBankAccountHolder ?? '') !== (existing.bankAccountHolder ?? '')) {
+    changedFields.push('bankAccountHolder');
+  }
+  if (nextStartDate !== existing.startDate) {
+    changedFields.push('startDate');
+  }
+  if (nextEndDate !== existing.endDate) {
+    changedFields.push('endDate');
+  }
+  if (
+    nextWarrantyMode !== existing.warrantyMode ||
+    nextWarrantyRetentionPercent !== existing.warrantyRetentionPercent
+  ) {
+    changedFields.push('warrantyMode');
+  }
+  if (nextWarrantyMonths !== existing.warrantyMonths) {
+    changedFields.push('warrantyMonths');
+  }
+  if ((nextTermsNote ?? '') !== (existing.termsNote ?? '')) {
+    changedFields.push('termsNote');
   }
 
   if (changedFields.length === 0) {
@@ -1001,6 +1197,46 @@ export function applyPoAdjustmentWithRevision(
     });
   }
 
+  if (nextPoDate !== existing.poDate) {
+    pushFieldLog('poDate', 'Ngày lập PO', existing.poDate, nextPoDate);
+  }
+  if (nextPoNumber !== existing.poNumber) {
+    pushFieldLog('poNumber', 'Số PO', existing.poNumber, nextPoNumber);
+  }
+  if ((nextPartnerAddress ?? '') !== (existing.partnerAddress ?? '')) {
+    pushFieldLog('partnerAddress', 'Địa chỉ đối tác', existing.partnerAddress || '', nextPartnerAddress || '');
+  }
+  if ((nextPartnerMobile ?? '') !== (existing.partnerMobile ?? '')) {
+    pushFieldLog('partnerMobile', 'Số điện thoại', existing.partnerMobile || '', nextPartnerMobile || '');
+  }
+  if ((nextPartnerIdCard ?? '') !== (existing.partnerIdCard ?? '')) {
+    pushFieldLog('partnerIdCard', 'CCCD / MST cá nhân', existing.partnerIdCard || '', nextPartnerIdCard || '');
+  }
+  if ((nextPartnerTaxCode ?? '') !== (existing.partnerTaxCode ?? '')) {
+    pushFieldLog('partnerTaxCode', 'Mã số thuế', existing.partnerTaxCode || '', nextPartnerTaxCode || '');
+  }
+  if ((nextContractNumber ?? '') !== (existing.contractNumber ?? '')) {
+    pushFieldLog('contractNumber', 'Số Hợp đồng', existing.contractNumber || '', nextContractNumber || '');
+  }
+  if ((nextBankAccountNumber ?? '') !== (existing.bankAccountNumber ?? '')) {
+    pushFieldLog('bankAccountNumber', 'Số tài khoản', existing.bankAccountNumber || '', nextBankAccountNumber || '');
+  }
+  if ((nextBankName ?? '') !== (existing.bankName ?? '')) {
+    pushFieldLog('bankName', 'Ngân hàng', existing.bankName || '', nextBankName || '');
+  }
+  if ((nextBankAccountHolder ?? '') !== (existing.bankAccountHolder ?? '')) {
+    pushFieldLog('bankAccountHolder', 'Tên tài khoản', existing.bankAccountHolder || '', nextBankAccountHolder || '');
+  }
+  if (nextStartDate !== existing.startDate) {
+    pushFieldLog('startDate', 'Ngày bắt đầu', existing.startDate, nextStartDate);
+  }
+  if (nextEndDate !== existing.endDate) {
+    pushFieldLog('endDate', 'Ngày kết thúc', existing.endDate, nextEndDate);
+  }
+  if (nextWarrantyMonths !== existing.warrantyMonths) {
+    pushFieldLog('warrantyMonths', 'Thời hạn bảo hành', `${existing.warrantyMonths} tháng`, `${nextWarrantyMonths} tháng`);
+  }
+
   const mergedHighlightFields = Array.from(
     new Set([...(existing.postCompletionEditedFields ?? []), ...changedFields])
   );
@@ -1008,8 +1244,19 @@ export function applyPoAdjustmentWithRevision(
   const updatedPo: PurchaseOrder = {
     ...existing,
     revision: nextRevision,
+    poDate: nextPoDate,
+    poNumber: nextPoNumber,
+    refText: nextRefText,
     partnerName: nextPartnerName,
+    partnerAddress: nextPartnerAddress,
+    partnerAttention: nextPartnerAttention,
+    partnerEmail: nextPartnerEmail,
+    partnerMobile: nextPartnerMobile,
+    partnerDob: nextPartnerDob,
+    partnerIdCard: nextPartnerIdCard,
+    partnerTaxCode: nextPartnerTaxCode,
     workScope: nextWorkScope,
+    contractNumber: nextContractNumber,
     preTaxAmount: nextPreTax,
     vatPercent: nextVatPercent,
     laborWorkItems: nextLaborWorkItems,
@@ -1018,6 +1265,15 @@ export function applyPoAdjustmentWithRevision(
     laborTotalGross: nextLaborTotalGross,
     installments: nextInstallments,
     finalSettlementAmount: nextFinalSettlementAmount,
+    bankAccountNumber: nextBankAccountNumber,
+    bankName: nextBankName,
+    bankAccountHolder: nextBankAccountHolder,
+    startDate: nextStartDate,
+    endDate: nextEndDate,
+    warrantyMode: nextWarrantyMode,
+    warrantyRetentionPercent: nextWarrantyRetentionPercent,
+    warrantyMonths: nextWarrantyMonths,
+    termsNote: nextTermsNote,
     hdgktgData: nextHdgktgData,
     // Giữ nguyên chữ ký Purchasing, PM & Giám đốc (APPROVED) khi điều chỉnh lưu vết để không khóa ngược Tab ĐNTT
     requesterSignature: existing.requesterSignature,

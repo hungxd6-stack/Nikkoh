@@ -1002,8 +1002,29 @@ export function buildUnifiedPoTableRows(
     });
   }
 
-  // Sort: active urgent/pending items first, cancelled rows always at bottom
-  return rows.sort((a, b) => {
+  // Sort root rows: active urgent/pending items first, cancelled rows always at bottom.
+  // Child VO POs (isAddendum + parentPoId) are always pinned directly beneath their parent PO in ascending order (-VO-01, -VO-02...).
+  const poIdSet = new Set(
+    rows.filter((r) => r.kind === 'PO' && r.po).map((r) => r.po!.id)
+  );
+  const childrenByParentId = new Map<string, UnifiedPoRow[]>();
+  const rootRows: UnifiedPoRow[] = [];
+
+  for (const row of rows) {
+    const parentId =
+      row.kind === 'PO' && row.po?.isAddendum && row.po?.parentPoId
+        ? row.po.parentPoId
+        : undefined;
+    if (parentId && poIdSet.has(parentId)) {
+      const list = childrenByParentId.get(parentId) ?? [];
+      list.push(row);
+      childrenByParentId.set(parentId, list);
+    } else {
+      rootRows.push(row);
+    }
+  }
+
+  rootRows.sort((a, b) => {
     if (Boolean(a.isCancelled) !== Boolean(b.isCancelled)) {
       return a.isCancelled ? 1 : -1;
     }
@@ -1024,6 +1045,30 @@ export function buildUnifiedPoTableRows(
     if (aPriority !== bPriority) return bPriority - aPriority;
     return b.sortTimestamp - a.sortTimestamp;
   });
+
+  const orderedRows: UnifiedPoRow[] = [];
+  for (const root of rootRows) {
+    orderedRows.push(root);
+    if (root.kind === 'PO' && root.po) {
+      const children = childrenByParentId.get(root.po.id);
+      if (children && children.length > 0) {
+        children.sort((a, b) => {
+          if (Boolean(a.isCancelled) !== Boolean(b.isCancelled)) {
+            return a.isCancelled ? 1 : -1;
+          }
+          const numA = (a.po?.poNumber || '').toLowerCase();
+          const numB = (b.po?.poNumber || '').toLowerCase();
+          if (numA !== numB) {
+            return numA.localeCompare(numB, undefined, { numeric: true });
+          }
+          return a.sortTimestamp - b.sortTimestamp;
+        });
+        orderedRows.push(...children);
+      }
+    }
+  }
+
+  return orderedRows;
 }
 
 export function filterUnifiedPoRows(

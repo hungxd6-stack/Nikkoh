@@ -57,7 +57,7 @@ export function suggestNextInlineAddendumNumbers(
   const year = nowIso.slice(0, 4);
   const baseContract = (rootPo.contractNumber || '').trim();
   return {
-    addendumPoNumber: `${basePoNo}-PS${seq}`,
+    addendumPoNumber: `${basePoNo}-VO-${seq}`,
     contractAddendumNumber: baseContract
       ? `PLHĐ số ${seq}/${year} (${baseContract})`
       : `PLHĐ số ${seq}/${year}`,

@@ -674,18 +674,55 @@ export interface PoFinancialSummary {
   finalSettlementRemainingInWords: string;
 }
 
-export function computePoFinancials(po: Pick<
-  PurchaseOrder,
-  | 'preTaxAmount'
-  | 'vatPercent'
-  | 'partnerType'
-  | 'installments'
-  | 'finalSettlementAmount'
-  | 'warrantyMode'
-  | 'warrantyRetentionPercent'
-  | 'skipContract'
-  | 'inlineAddendums'
->): PoFinancialSummary {
+/**
+ * Chống nhầm lẫn Gross/Net cho Hợp đồng giao khoán Nhân công (LABOR / HĐGKTG):
+ * Nếu giá trị quyết toán đã lưu bị ghi nhầm thành số tiền Net sau trừ 10% TNCN
+ * (VD: 5.553.000 thay vì Gross 6.170.000), tự động quy đổi chuẩn về Gross
+ * để tuyệt đối không khấu trừ thuế TNCN 10% thêm lần 2 trên PO / ĐNTT / BB Nghiệm thu / BB Thanh lý.
+ */
+export function normalizeLaborSettlementToGross(
+  po: Pick<PurchaseOrder, 'partnerType'> &
+    Partial<Pick<PurchaseOrder, 'laborTncnTax' | 'laborTotalNet' | 'hdgktgData'>>,
+  rawSettlementAmount: number,
+  contractGross: number
+): number {
+  const clean = Math.round(rawSettlementAmount);
+  if (po.partnerType !== 'LABOR' || contractGross <= 0 || clean <= 0) {
+    return clean;
+  }
+  const tncnRate = resolveLaborTncnRateForPo(po as PurchaseOrder);
+  if (tncnRate <= 0) return clean;
+  const expectedNetFromGross = Math.round(
+    (contractGross * (100 - tncnRate)) / 100
+  );
+  const storedNet =
+    typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0
+      ? Math.round(po.laborTotalNet)
+      : expectedNetFromGross;
+  if (
+    Math.abs(clean - expectedNetFromGross) <= 10 ||
+    (storedNet > 0 && storedNet < contractGross && Math.abs(clean - storedNet) <= 10)
+  ) {
+    return Math.round(contractGross);
+  }
+  return clean;
+}
+
+export function computePoFinancials(
+  po: Pick<
+    PurchaseOrder,
+    | 'preTaxAmount'
+    | 'vatPercent'
+    | 'partnerType'
+    | 'installments'
+    | 'finalSettlementAmount'
+    | 'warrantyMode'
+    | 'warrantyRetentionPercent'
+    | 'skipContract'
+    | 'inlineAddendums'
+  > &
+    Partial<Pick<PurchaseOrder, 'laborTncnTax' | 'laborTotalNet' | 'hdgktgData'>>
+): PoFinancialSummary {
   const preTaxAmount = Math.max(0, Math.round(Number(po.preTaxAmount) || 0));
   const vatPercent = Math.max(0, Math.min(50, Number(po.vatPercent) || 0));
   const vatAmount = Math.round((preTaxAmount * vatPercent) / 100);
@@ -729,7 +766,7 @@ export function computePoFinancials(po: Pick<
     Number.isFinite(po.finalSettlementAmount) &&
     po.finalSettlementAmount >= 0;
   const finalSettlementAmount = hasFinalSettlement
-    ? Math.round(po.finalSettlementAmount!)
+    ? normalizeLaborSettlementToGross(po, po.finalSettlementAmount!, totalAmount)
     : undefined;
 
   const baseForWarranty = hasFinalSettlement
@@ -794,24 +831,33 @@ export function computeHdgktgLiquidation(
 ): HdgktgLiquidationSummary {
   const fin = computePoFinancials(po);
   const contractGross = fin.totalAmount;
+  const poWithContractData = {
+    ...po,
+    hdgktgData: contractData ?? po.hdgktgData,
+  };
   const acceptanceProposedGross =
     typeof contractData?.acceptanceProposedGross === 'number' &&
     contractData.acceptanceProposedGross > 0
-      ? Math.round(contractData.acceptanceProposedGross)
+      ? normalizeLaborSettlementToGross(
+          poWithContractData,
+          contractData.acceptanceProposedGross,
+          contractGross
+        )
       : fin.finalSettlementAmount ?? contractGross;
   const acceptanceApprovedGross =
     typeof contractData?.acceptanceApprovedGross === 'number' &&
     contractData.acceptanceApprovedGross > 0
-      ? Math.round(contractData.acceptanceApprovedGross)
+      ? normalizeLaborSettlementToGross(
+          poWithContractData,
+          contractData.acceptanceApprovedGross,
+          contractGross
+        )
       : acceptanceProposedGross;
   const deductionAmount = Math.max(
     0,
     Math.round(contractData?.liquidationDeductionAmount ?? 0)
   );
-  const tncnRate = resolveLaborTncnRateForPo({
-    ...po,
-    hdgktgData: contractData ?? po.hdgktgData,
-  });
+  const tncnRate = resolveLaborTncnRateForPo(poWithContractData);
   const taxableBase = Math.max(0, acceptanceApprovedGross - deductionAmount);
   const tncnWithheld = Math.round((taxableBase * tncnRate) / 100);
   const netPayable = Math.max(0, taxableBase - tncnWithheld);
@@ -820,6 +866,8 @@ export function computeHdgktgLiquidation(
       ? fin.paidTotal === contractGross
         ? Math.round(po.laborTotalNet)
         : Math.round((fin.paidTotal * po.laborTotalNet) / contractGross)
+      : tncnRate > 0 && contractGross > 0
+      ? Math.max(0, fin.paidTotal - Math.round((fin.paidTotal * tncnRate) / 100))
       : fin.paidTotal;
   const remainingPayable = netPayable - alreadyPaid;
 
@@ -1845,6 +1893,7 @@ export function updateLinkedContract(
     hdgktgData?: HdgktgContractData;
     contractCustomText?: string;
     contractBaselineText?: string;
+    contractInlineHtml?: string;
   },
   nowIso = new Date().toISOString()
 ): PoMutationResult {
@@ -1921,6 +1970,15 @@ export function updateLinkedContract(
     );
   }
 
+  if (updates.contractInlineHtml !== undefined) {
+    track(
+      'contractInlineHtml',
+      'Chỉnh sửa trực tiếp trên form chuẩn A4',
+      existing.contractInlineHtml ? 'Đã sửa trực tiếp' : '(Mẫu chuẩn)',
+      updates.contractInlineHtml ? 'Đã cập nhật nội dung trực tiếp trên form A4' : '(Khôi phục mẫu chuẩn)'
+    );
+  }
+
   const hasAnyEdit = editedKeys.size > (existing.contractPostCompletionEditedFields?.length ?? 0) || changedFields.length > 0;
 
   const updated: PurchaseOrder = {
@@ -1943,6 +2001,22 @@ export function updateLinkedContract(
       updates.contractCustomText !== undefined ? actor.name : existing.contractCustomUpdatedBy,
     contractCustomUpdatedAt:
       updates.contractCustomText !== undefined ? nowIso : existing.contractCustomUpdatedAt,
+    contractInlineHtml:
+      updates.contractInlineHtml !== undefined
+        ? updates.contractInlineHtml || undefined
+        : existing.contractInlineHtml,
+    contractInlineEditedBy:
+      updates.contractInlineHtml !== undefined
+        ? updates.contractInlineHtml
+          ? actor.name
+          : undefined
+        : existing.contractInlineEditedBy,
+    contractInlineEditedAt:
+      updates.contractInlineHtml !== undefined
+        ? updates.contractInlineHtml
+          ? nowIso
+          : undefined
+        : existing.contractInlineEditedAt,
     contractPostCompletionEditedFields: Array.from(editedKeys),
     contractApprovedForPrint: hasAnyEdit ? false : existing.contractApprovedForPrint,
     contractReviewStatus:

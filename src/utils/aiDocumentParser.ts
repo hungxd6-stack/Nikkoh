@@ -15,10 +15,13 @@ import { decodeRtfHexByte, normalizeVietnameseNFC } from './vietnameseNfc.ts';
 const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache danh sách model sống trong 30 phút
 
+const DEAD_OR_RETIRED_MODEL_RE =
+  /^(?:gemini-1\.5-|gemini-2\.0-|gemini-2\.5-|gemini-3\.5-flash-lite$|gemini-4-argon$|gemini-pro$)/i;
+
 export const GEMINI_FALLBACK_SEED_MODELS = [
-  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.5-flash',
+  'gemini-4-hydrogen',
   'gemini-4-carbon',
 ] as const;
 
@@ -159,15 +162,16 @@ export async function getActiveGeminiModels(
             const rawName = (m.name || '').replace(/^models\//i, '').trim();
             if (!/^gemini/i.test(rawName)) return false;
             if (excludedKeywordRe.test(rawName)) return false;
+            if (DEAD_OR_RETIRED_MODEL_RE.test(rawName)) return false;
             return true;
           })
           .map((m) => (m.name || '').replace(/^models\//i, '').trim());
 
-        // Ưu tiên giữ mọi model flash đang hoạt động và thế hệ Gemini 3+ (flash-lite & flash luôn đứng đầu)
+        // Chỉ giữ các model sống thế hệ Gemini 3+ (flash-lite & flash luôn đứng đầu, carbon/pro đứng cuối)
         const modernItems = validItems.filter((name) => {
           const lowerName = name.toLowerCase();
           const vm = lowerName.match(/^gemini-(\d+)/);
-          return !vm || Number(vm[1]) >= 3 || (Number(vm[1]) >= 2 && lowerName.includes('flash'));
+          return !vm || Number(vm[1]) >= 3;
         });
 
         const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(
@@ -451,9 +455,96 @@ function detectMimeFromBase64Signature(
   return currentMime;
 }
 
+const MAX_AI_IMAGE_WIDTH_PX = 1200;
+const AI_IMAGE_JPEG_QUALITY = 0.8;
+
+/**
+ * Tự động nén nhẹ ảnh chụp / ảnh scan về chiều ngang tối đa 1200px (JPEG quality 0.8)
+ * để tiết kiệm dung lượng truyền tải & tăng tốc độ đọc AI lên 2–3 giây.
+ * Giữ nguyên PDF hoặc ảnh đã nhỏ gọn; an toàn tuyệt đối ngoài môi trường trình duyệt.
+ */
+async function compressImagePayloadToMaxWidth(
+  payload: InlineDocumentPayload,
+  maxWidth = MAX_AI_IMAGE_WIDTH_PX,
+  quality = AI_IMAGE_JPEG_QUALITY
+): Promise<InlineDocumentPayload> {
+  if (!payload.mimeType.toLowerCase().startsWith('image/')) {
+    return payload;
+  }
+  if (
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof window === 'undefined'
+  ) {
+    return payload;
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const origW = img.naturalWidth || img.width;
+          const origH = img.naturalHeight || img.height;
+          if (!origW || !origH) {
+            resolve(payload);
+            return;
+          }
+
+          const needsResize = origW > maxWidth;
+          const isHeavyNonJpeg =
+            payload.mimeType.toLowerCase() !== 'image/jpeg' && payload.data.length > 220_000;
+          const isHeavyJpeg = payload.data.length > 420_000;
+
+          if (!needsResize && !isHeavyNonJpeg && !isHeavyJpeg) {
+            resolve(payload);
+            return;
+          }
+
+          const targetW = needsResize ? maxWidth : origW;
+          const targetH = Math.max(1, Math.round((origH * targetW) / origW));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(payload);
+            return;
+          }
+          // Tô nền trắng cho PNG/WEBP trong suốt trước khi xuất JPEG
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          const commaIdx = dataUrl.indexOf(',');
+          if (commaIdx <= 0) {
+            resolve(payload);
+            return;
+          }
+          const compressedBase64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+          if (compressedBase64.length > 64 && compressedBase64.length < payload.data.length) {
+            resolve({ mimeType: 'image/jpeg', data: compressedBase64 });
+            return;
+          }
+          resolve(payload);
+        } catch {
+          resolve(payload);
+        }
+      };
+      img.onerror = () => resolve(payload);
+      img.src = `data:${payload.mimeType};base64,${payload.data}`;
+    } catch {
+      resolve(payload);
+    }
+  });
+}
+
 /**
  * Chuyển đổi mọi nguồn ảnh/PDF (File mới chọn, Blob, chuỗi Data URL Base64, chuỗi Base64 thuần,
  * hoặc URL Supabase Storage `https://...`) sang `{ mimeType, data }` sạch để gửi cho Gemini Vision (`inlineData`).
+ * Tự động nén nhẹ ảnh về tối đa 1200px (JPEG 0.8) để đọc nhanh 2–3 giây.
  */
 export async function imageSourceToBase64(
   src?: File | Blob | string | null,
@@ -470,7 +561,7 @@ export async function imageSourceToBase64(
       data,
       normalizeMimeType(src.type, fileName, fallbackMimeType)
     );
-    return { mimeType, data };
+    return compressImagePayloadToMaxWidth({ mimeType, data });
   }
 
   if (typeof src !== 'string') return null;
@@ -488,7 +579,7 @@ export async function imageSourceToBase64(
       cleanData,
       normalizeMimeType(dataUrlMatch[1], '', fallbackMimeType)
     );
-    return { mimeType, data: cleanData };
+    return compressImagePayloadToMaxWidth({ mimeType, data: cleanData });
   }
 
   // 2. URL từ Supabase Storage / HTTP(S) / blob: / đường dẫn tương đối
@@ -510,7 +601,7 @@ export async function imageSourceToBase64(
         data,
         normalizeMimeType(headerType, trimmed, fallbackMimeType)
       );
-      return { mimeType, data };
+      return compressImagePayloadToMaxWidth({ mimeType, data });
     } catch {
       return null;
     }
@@ -519,10 +610,10 @@ export async function imageSourceToBase64(
   // 3. Chuỗi Base64 thuần (không có prefix data:)
   const rawCandidate = trimmed.replace(/\s+/g, '');
   if (rawCandidate.length >= 32 && /^[A-Za-z0-9+/=]+$/.test(rawCandidate)) {
-    return {
+    return compressImagePayloadToMaxWidth({
       mimeType: detectMimeFromBase64Signature(rawCandidate, fallbackMimeType),
       data: rawCandidate,
-    };
+    });
   }
 
   return null;
@@ -562,11 +653,16 @@ export type GeminiRestPart =
   | { inlineData: { mimeType: string; data: string } }
   | { fileData: { mimeType: string; fileUri: string } };
 
+export interface InlineFileWithLabel extends InlineDocumentPayload {
+  label?: string;
+}
+
 export interface SmartAnalyzeParams {
   file?: File | Blob;
   fileName?: string;
   documentText?: string;
   filePayload?: InlineDocumentPayload;
+  inlineFiles?: InlineFileWithLabel[];
   prompt: string;
   responseSchema?: Record<string, unknown>;
   fastMode?: boolean;
@@ -1052,7 +1148,7 @@ export async function deleteGeminiUploadedFile(
   }
 }
 
-const RATE_LIMIT_RETRY_DELAYS_MS = [3000, 6000, 9000] as const;
+const RATE_LIMIT_RETRY_DELAYS_MS = [2000, 4000, 6000] as const;
 
 async function callGeminiVisionDirectRest(params: {
   apiKey: string;
@@ -1124,13 +1220,21 @@ async function callGeminiVisionDirectRest(params: {
       if (!res.ok) {
         const apiMsg = payload?.error?.message || `HTTP ${res.status}`;
         if (
+          res.status === 402 ||
+          /PAYMENT_REQUIRED|BILLING/i.test(apiMsg)
+        ) {
+          return {
+            outcome: 'fatal',
+            error: `Lỗi thanh toán/hạn mức API (HTTP 402 - ${modelName}): ${apiMsg}`,
+          };
+        }
+        if (
           res.status === 403 ||
           /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
         ) {
           return {
             outcome: 'fatal',
-            error:
-              'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trên Vercel Settings / Settings > Secrets.',
+            error: `Lỗi xác thực API Key (HTTP 403 - ${modelName}): ${apiMsg}`,
           };
         }
         if (
@@ -1157,14 +1261,14 @@ async function callGeminiVisionDirectRest(params: {
             transient: true,
             error:
               res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)
-                ? 'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây.'
-                : `Model ${modelName} tạm quá tải (503 UNAVAILABLE): ${apiMsg}`,
+                ? `Lỗi hạn mức Gemini API (HTTP 429 - ${modelName}): ${apiMsg}`
+                : `Model ${modelName} tạm quá tải (HTTP 503): ${apiMsg}`,
           };
         }
         return {
           outcome: 'retryable',
           transient: false,
-          error: `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`,
+          error: `Lỗi Gemini Vision (HTTP ${res.status} - ${modelName}): ${apiMsg}`,
         };
       }
 
@@ -1473,65 +1577,10 @@ async function tryBackendGeminiAnalyze(
   return { handled: true, ok: false, error: lastError };
 }
 
-async function tryBackendExtractEndpoint(
-  path: '/api/extract-cccd' | '/api/extract-quotation',
-  body: Record<string, unknown>
-): Promise<BackendCallOutcome> {
-  try {
-    const res = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    // Khi deploy tĩnh trên Vercel không có server.ts hoặc route trả HTML SPA fallback -> fallback sang Gemini Vision trực tiếp
-    if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
-      return { handled: false, ok: false };
-    }
-
-    const json = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      data?: Record<string, unknown>;
-      error?: string;
-      code?: string;
-    } | null;
-
-    if (!json) {
-      return { handled: false, ok: false };
-    }
-
-    if (res.status === 503 || json.code === 'MISSING_API_KEY') {
-      return {
-        handled: false,
-        ok: false,
-        missingKey: true,
-        error: json.error,
-      };
-    }
-
-    if (!res.ok || !json.ok || !json.data) {
-      return {
-        handled: true,
-        ok: false,
-        error: json.error || 'Không thể xử lý yêu cầu AI lúc này.',
-      };
-    }
-
-    return {
-      handled: true,
-      ok: true,
-      data: json.data,
-    };
-  } catch {
-    return { handled: false, ok: false };
-  }
-}
-
 /**
- * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (tự động chọn model sống qua getActiveGeminiModels).
- * Tự động chuyển File mới chọn, chuỗi Base64 và URL Supabase Storage sang `inlineData`.
- * Hoạt động ổn định 100% trên cả Google AI Studio (backend proxy) lẫn Vercel (serverless hoặc VITE_GEMINI_API_KEY).
+ * Đọc dữ liệu từ ảnh CCCD 2 mặt (mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) trong DUY NHẤT 1 lần gọi Single-Pass
+ * đi qua bộ xử lý trung tâm `analyzeAnyDocumentSmart` (tự động nén ảnh <= 1200px, chọn model Flash sống qua
+ * `getActiveGeminiModels`, tự động retry 2s -> 4s -> 6s và hiển thị mã lỗi chi tiết 402/404/429/503 nếu lỗi).
  */
 export async function parseCccdWithGeminiVision(params: {
   frontFile?: File | null;
@@ -1553,65 +1602,41 @@ export async function parseCccdWithGeminiVision(params: {
       };
     }
 
-    // Bước 1: Ưu tiên gọi backend API (/api/extract-cccd trên AI Studio hoặc Vercel Serverless)
-    const backend = await tryBackendExtractEndpoint('/api/extract-cccd', {
-      frontImage: frontImage ?? undefined,
-      backImage: backImage ?? undefined,
+    const inlineFiles: InlineFileWithLabel[] = [];
+    if (frontImage) {
+      inlineFiles.push({
+        label: 'Ảnh CCCD / Thẻ Căn cước MẶT TRƯỚC (Front side):',
+        mimeType: frontImage.mimeType,
+        data: frontImage.data,
+      });
+    }
+    if (backImage) {
+      inlineFiles.push({
+        label: 'Ảnh CCCD / Thẻ Căn cước MẶT SAU (Back side):',
+        mimeType: backImage.mimeType,
+        data: backImage.data,
+      });
+    }
+
+    const analyzeRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+      fileName: 'cccd-2-mat.jpg',
+      inlineFiles,
+      prompt: CCCD_VISION_PROMPT,
+      responseSchema: CCCD_REST_RESPONSE_SCHEMA,
+      fastMode: true,
+      timeoutMs: DIRECT_VISION_TIMEOUT_MS,
     });
 
-    let rawData: Record<string, unknown> | undefined;
-
-    if (backend.handled) {
-      if (!backend.ok || !backend.data) {
-        return {
-          ok: false,
-          error:
-            backend.error ||
-            'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
-        };
-      }
-      rawData = backend.data;
-    } else {
-      // Bước 2: Fallback trực tiếp sang Gemini Vision với VITE_GEMINI_API_KEY (khi chạy static Vercel)
-      const apiKey = resolveGeminiApiKey();
-      if (!apiKey) {
-        return {
-          ok: false,
-          error: MISSING_GEMINI_KEY_MESSAGE,
-        };
-      }
-
-      const parts: GeminiRestPart[] = [];
-      if (frontImage) {
-        parts.push({
-          text: 'Ảnh CCCD / Thẻ Căn cước MẶT TRƯỚC (Front side):',
-        });
-        parts.push({ inlineData: frontImage });
-      }
-      if (backImage) {
-        parts.push({
-          text: 'Ảnh CCCD / Thẻ Căn cước MẶT SAU (Back side):',
-        });
-        parts.push({ inlineData: backImage });
-      }
-      parts.push({ text: CCCD_VISION_PROMPT });
-
-      const direct = await callGeminiVisionDirectRest({
-        apiKey,
-        parts,
-        responseSchema: CCCD_REST_RESPONSE_SCHEMA,
-      });
-
-      if (!direct.ok || !direct.data) {
-        return {
-          ok: false,
-          error:
-            direct.error ||
-            'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
-        };
-      }
-      rawData = direct.data;
+    if (!analyzeRes.ok || !analyzeRes.data) {
+      return {
+        ok: false,
+        error:
+          analyzeRes.error ||
+          'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
+      };
     }
+
+    const rawData = analyzeRes.data;
 
     const sanitized = sanitizeExtractedCccdData(
       rawData as Partial<Record<keyof ExtractedCccdData, unknown>>
@@ -1972,7 +1997,8 @@ export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promis
     if (text) parts.push(text);
   }
 
-  return normalizeVietnameseNFC(parts.join('\n\n').trim()).slice(0, 250000);
+  // Không cắt bớt nội dung hợp đồng Word để AI đọc trọn vẹn 100% từ tiêu đề tới hết Điều 10 & Khối chữ ký
+  return normalizeVietnameseNFC(parts.join('\n\n').trim());
 }
 
 export interface RawDetectedHighlight {
@@ -3045,6 +3071,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     fileName: explicitFileName,
     documentText: explicitText,
     filePayload: explicitPayload,
+    inlineFiles: explicitInlineFiles,
     prompt,
     responseSchema,
     fastMode,
@@ -3063,9 +3090,12 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
 
   let extractedText = typeof explicitText === 'string' ? explicitText.trim() : '';
   let filePayload: InlineDocumentPayload | undefined = explicitPayload;
+  const inlineFiles: InlineFileWithLabel[] = Array.isArray(explicitInlineFiles)
+    ? explicitInlineFiles.filter((f) => Boolean(f?.data))
+    : [];
   let binaryFileForResumable: File | Blob | undefined;
   let rawFileForOverflowFallback: File | Blob | undefined;
-  let isBinaryVisualInput = Boolean(explicitPayload);
+  let isBinaryVisualInput = Boolean(explicitPayload) || inlineFiles.length > 0;
 
   if (file) {
     if (file.size > MAX_AI_DOCUMENT_BYTES) {
@@ -3127,10 +3157,13 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       const inferredMime =
         (file.type || '').trim() ||
         inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf');
-      filePayload = {
+      const rawPayload: InlineDocumentPayload = {
         mimeType: inferredMime,
         data: arrayBufferToBase64Fast(buf),
       };
+      filePayload = inferredMime.startsWith('image/')
+        ? await compressImagePayloadToMaxWidth(rawPayload)
+        : rawPayload;
       rawFileForOverflowFallback = file;
       isBinaryVisualInput = true;
     } else {
@@ -3139,7 +3172,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     }
   }
 
-  if (!binaryFileForResumable && !filePayload && extractedText.length < 3) {
+  if (!binaryFileForResumable && !filePayload && inlineFiles.length === 0 && extractedText.length < 3) {
     return {
       ok: false,
       error: 'Vui lòng cung cấp tệp (PDF, Ảnh, Word, Excel) hoặc nội dung văn bản hợp lệ.',
@@ -3288,11 +3321,12 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     }
   }
 
-  // Trường hợp B: PDF / Ảnh < 12MB (inlineData Base64 trực tiếp, hoàn tất 4-7s) hoặc Word/Excel textContent (2-4s)
+  // Trường hợp B: PDF / Ảnh < 12MB (inlineData Base64 trực tiếp, hoàn tất 2-7s) hoặc Word/Excel textContent (2-4s)
+  const hasInlineBinary = Boolean(filePayload) || inlineFiles.length > 0;
   onProgress?.({
     stage: 'analyzing',
-    message: filePayload
-      ? 'AI đang đọc trực tiếp inlineData (4–7 giây)...'
+    message: hasInlineBinary
+      ? 'AI đang đọc trực tiếp inlineData (2–7 giây)...'
       : 'AI đang đọc & đối chiếu 100% nội dung (2/2)...',
     percent: 68,
   });
@@ -3300,14 +3334,21 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   // Nếu trình duyệt đã có VITE_GEMINI_API_KEY và tệp là inlineData PDF/Ảnh (< 12MB):
   // Gửi thẳng inlineData tới Gemini REST (bỏ qua giới hạn 4.5MB Vercel Serverless & bỏ qua File API)
   const clientApiKey = resolveGeminiApiKey();
-  if (filePayload && clientApiKey) {
-    const directParts: GeminiRestPart[] = [
-      { text: `Tệp chứng từ đính kèm (${resolvedName}):` },
-      { inlineData: filePayload },
-    ];
+  if (hasInlineBinary && clientApiKey) {
+    const directParts: GeminiRestPart[] = [];
+    if (inlineFiles.length > 0) {
+      for (const item of inlineFiles) {
+        if (item.label) directParts.push({ text: item.label });
+        directParts.push({ inlineData: { mimeType: item.mimeType, data: item.data } });
+      }
+    }
+    if (filePayload) {
+      directParts.push({ text: `Tệp chứng từ đính kèm (${resolvedName}):` });
+      directParts.push({ inlineData: filePayload });
+    }
     if (extractedText) {
       directParts.push({
-        text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText.slice(0, 250000)}`,
+        text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText}`,
       });
     }
     directParts.push({ text: finalPrompt });
@@ -3339,11 +3380,12 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     };
   }
 
-  // Gọi server proxy /api/gemini-analyze với inlineData trực tiếp (không upload File API)
+  // Gọi server proxy /api/gemini-analyze với inlineData / inlineFiles trực tiếp (không upload File API)
   const backendRes = await tryBackendGeminiAnalyze(
     {
       textContent: extractedText || undefined,
       filePayload: filePayload ?? undefined,
+      inlineFiles: inlineFiles.length > 0 ? inlineFiles : undefined,
       fileName: resolvedName,
       prompt: finalPrompt,
       responseSchema,
@@ -3416,13 +3458,19 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   }
 
   const parts: GeminiRestPart[] = [];
+  if (inlineFiles.length > 0) {
+    for (const item of inlineFiles) {
+      if (item.label) parts.push({ text: item.label });
+      parts.push({ inlineData: { mimeType: item.mimeType, data: item.data } });
+    }
+  }
   if (filePayload) {
     parts.push({ text: `Tệp chứng từ đính kèm (${resolvedName}):` });
     parts.push({ inlineData: filePayload });
   }
   if (extractedText) {
     parts.push({
-      text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText.slice(0, 250000)}`,
+      text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText}`,
     });
   }
   parts.push({ text: finalPrompt });

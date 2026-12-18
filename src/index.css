@@ -191,6 +191,13 @@
     break-before: page !important;
     page-break-before: always !important;
   }
+
+  .nikkoh-signature-page-end {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {
