@@ -383,9 +383,24 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         return;
       }
 
+      const templatePrefix =
+        data.detectedTemplate && data.detectedTemplate !== 'GENERIC' && data.detectedTemplateLabel
+          ? `[${data.detectedTemplateLabel}] `
+          : '';
+      const sheetNote =
+        data.selectedSheetNames && data.selectedSheetNames.length > 0
+          ? ` (Sheet: ${data.selectedSheetNames.join(', ')})`
+          : '';
+      const penaltyOrLiq = Math.max(
+        data.penaltyDeductionAmount || 0,
+        data.liquidationDeductionAmount || 0
+      );
+
       setFeedback({
         type: 'ok',
-        text: `AI đã đọc "${file.name}": HĐ gốc NT ${formatVND(contractBaseSettled)}${
+        text: `${templatePrefix}Đã đọc "${file.name}"${sheetNote}: NT HĐ gốc ${formatVND(
+          contractBaseSettled
+        )}${
           nextAddenda.length > 0
             ? ` · Phát sinh (${nextAddenda.length} mục) ${
                 variationsNet >= 0 ? '+' : ''
@@ -393,7 +408,15 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             : ''
         }${
           discountAmount > 0 ? ` · Giảm giá -${formatVND(discountAmount)}` : ''
-        } → Tổng Quyết toán chốt: ${formatVND(grandTotal)} (đã đồng bộ Đợt Quyết toán).`,
+        } → Tổng Quyết toán chốt: ${formatVND(grandTotal)}${
+          data.alreadyPaidByClient > 0 ? ` · Đã TT: ${formatVND(data.alreadyPaidByClient)}` : ''
+        }${
+          data.retainedWarrantyAmount > 0
+            ? ` · Giữ BH: ${formatVND(data.retainedWarrantyAmount)}`
+            : ''
+        }${penaltyOrLiq > 0 ? ` · Khấu trừ: ${formatVND(penaltyOrLiq)}` : ''}${
+          data.remainingPayable > 0 ? ` · Đề nghị TT kỳ này: ${formatVND(data.remainingPayable)}` : ''
+        } (đã đồng bộ Đợt Quyết toán).`,
       });
     } finally {
       setUploadingSettlementFile(false);

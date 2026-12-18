@@ -591,6 +591,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     settlementBreakdown.isFinalStage &&
     Boolean(linkedPo) &&
     (!isLaborContract ||
+      (linkedPo?.installments?.length ?? 0) >= 2 ||
       settlementBreakdown.hasVolumeAdjustment ||
       settlementBreakdown.hasAddendums ||
       settlementBreakdown.priorPaidTotal > 0);
@@ -726,11 +727,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   ]);
 
   const remainingUnpaidAfterThis = useMemo(() => {
-    if (showFinalSettlementTable && !editMode) {
+    if (settlementBreakdown.isFinalStage && !editMode) {
       return 0;
     }
     if (isLaborContract && laborTncnRate > 0) {
-      // Đồng nhất hệ quy chiếu: Net còn lại = Tổng Net Quyết toán - Lũy kế Net đã trả các đợt trước - Thực chi Net đợt này - Bảo hành Net
+      // Đồng nhất hệ quy chiếu: Net còn lại = Tổng Net Quyết toán - Lũy kế Net các đợt trước - Thực chi Net đợt này - Bảo hành Net
       return Math.max(
         0,
         settlementTotalNet -
@@ -748,7 +749,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     );
     return remainingGross;
   }, [
-    showFinalSettlementTable,
+    settlementBreakdown.isFinalStage,
     editMode,
     isLaborContract,
     laborTncnRate,
@@ -2417,6 +2418,15 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
                       {settlementBreakdown.priorPaidItems.length > 0 ? (
                         <div className="space-y-0.5">
+                          {isLaborContract && laborTncnRate > 0 && (
+                            <div className="font-medium text-slate-800">
+                              Đã tạm ứng/thanh toán các đợt trước (Net:{' '}
+                              <strong className="font-mono-tabular">
+                                {formatNumberPlain(settlementBreakdown.priorPaidNetTotal)}
+                              </strong>{' '}
+                              VND)
+                            </div>
+                          )}
                           {settlementBreakdown.priorPaidItems.map((item) => (
                             <div key={item.id}>
                               • {item.label}:{' '}
@@ -2428,7 +2438,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                               typeof item.netAmount === 'number' &&
                               item.netAmount > 0 &&
                               item.netAmount !== item.amount
-                                ? ` (Thực chi Net: ${formatNumberPlain(item.netAmount)} VND)`
+                                ? ` (Net: ${formatNumberPlain(item.netAmount)} VND)`
                                 : ''}
                               {item.paidDate
                                 ? ` (ngày ${formatDateVN(item.paidDate)})`
@@ -2437,7 +2447,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           ))}
                         </div>
                       ) : (
-                        'Chưa thanh toán đợt trước'
+                        'Chưa có đợt thanh toán trước'
                       )}
                     </td>
                   </tr>
@@ -2483,7 +2493,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         </td>
                         <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                         <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                          Giá trị trước thuế ({installmentPercent}%)
+                          {showFinalSettlementTable || installmentPercent > 100
+                            ? 'Giá trị Gross quyết toán phần còn lại'
+                            : `Giá trị trước thuế (${installmentPercent}%)`}
                         </td>
                       </tr>
                       <tr>
@@ -2544,6 +2556,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                             note ||
                             (isLaborContract
                               ? 'Số tiền thực chi cho tổ thợ (Net)'
+                              : showFinalSettlementTable || installmentPercent > 100
+                              ? 'Thanh toán quyết toán phần còn lại'
                               : `Tỷ lệ ${installmentPercent}%`)}
                         </span>
                         {renderFieldPin(['note', 'installmentPercent'], 'Ghi chú / Tỷ lệ đợt')}
@@ -2566,12 +2580,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] font-normal italic">
                       {isPaid && remainingUnpaidAfterThis === 0
                         ? settlementBreakdown.warrantyRetentionAmount > 0
-                          ? 'Đã thanh toán đủ 100% phần đến hạn (chưa tính tiền giữ BH)'
-                          : 'Đã thanh toán đủ 100%'
+                          ? 'Đã tất toán 100% phần đến hạn (chưa tính tiền giữ BH)'
+                          : 'Đã tất toán 100% giá trị Hợp đồng'
                         : remainingUnpaidAfterThis === 0
                         ? settlementBreakdown.warrantyRetentionAmount > 0
-                          ? 'Đã thanh toán hết phần đến hạn (chưa tính tiền giữ BH)'
-                          : 'Sau khi thanh toán đợt này hoàn tất 100%'
+                          ? 'Tất toán 100% phần đến hạn sau đợt này (chưa tính tiền giữ BH)'
+                          : 'Tất toán 100% giá trị Hợp đồng sau đợt này'
                         : isLaborContract
                         ? 'Số dư Net còn lại thanh toán các đợt tiếp theo'
                         : 'Số dư còn lại thanh toán các đợt tiếp theo'}

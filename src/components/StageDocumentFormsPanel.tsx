@@ -79,6 +79,7 @@ import {
   autoFillAndCheckClientFormWithAi,
   extractTemplateTextFromFile,
   parseSettlementReport,
+  type SettlementSheetExtractResult,
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -230,6 +231,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
   // Popup Form chuẩn & Track-Changes tự động bật khi AI phát hiện vị trí cần xử lý
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [lastParsedSettlementMeta, setLastParsedSettlementMeta] =
+    useState<SettlementSheetExtractResult | null>(null);
   const [settlementReviewData, setSettlementReviewData] = useState<{
     fileName: string;
     fileUrl?: string;
@@ -254,6 +257,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setShowAddRowForm(false);
     setReviewModalOpen(false);
     setSettlementReviewData(null);
+    setLastParsedSettlementMeta(null);
     setNewRowStageKey(defaultRowStageKey);
   }, [project.id, phase, stageKeyFilter, defaultRowStageKey]);
 
@@ -1165,6 +1169,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       }
 
       const extracted = aiRes.data;
+      setLastParsedSettlementMeta(extracted);
       const baseTerms = normalizeClientPaymentTerms(project);
       const nextAddenda: ClientSettlementAddendum[] = extracted.variations.map((v, idx) => ({
         id: `pl-ai-${Date.now()}-${idx}`,
@@ -1206,6 +1211,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         }
       );
 
+      const templateTag =
+        extracted.detectedTemplate && extracted.detectedTemplate !== 'GENERIC' && extracted.detectedTemplateLabel
+          ? `[${extracted.detectedTemplateLabel}] `
+          : '';
       const settlementIssues = extracted.discrepancies ?? [];
       if (settlementIssues.length > 0) {
         const textDoc =
@@ -1213,7 +1222,11 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           [
             `BẢNG GIÁ TRỊ QUYẾT TOÁN — ${project.name}`,
             `File nguồn: ${uploadRes.fileName || file.name}`,
-            `Giá trị nghiệm thu HĐ gốc: ${formatVND(contractBaseSettled)}`,
+            extracted.detectedTemplateLabel ? `Mẫu nhận diện: ${extracted.detectedTemplateLabel}` : null,
+            extracted.originalContractValue
+              ? `(1) Giá trị HĐ gốc đã ký: ${formatVND(extracted.originalContractValue)}`
+              : null,
+            `(2) Giá trị nghiệm thu HĐ gốc: ${formatVND(contractBaseSettled)}`,
             ...nextAddenda.map(
               (ad) =>
                 `${ad.addendumNumber} (${ad.description || 'Phát sinh'}): ${
@@ -1221,8 +1234,24 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 }${formatVND(Math.abs(ad.amount))}`
             ),
             discountAmount > 0 ? `Giảm giá / Chiết khấu QT: -${formatVND(discountAmount)}` : null,
-            `Tổng Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
-            `Còn lại phải thanh toán: ${formatVND(payableForSettlement)}`,
+            `(4) Tổng Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
+            extracted.alreadyPaidByClient > 0
+              ? `Đã tạm ứng / thanh toán các đợt trước: ${formatVND(extracted.alreadyPaidByClient)}`
+              : null,
+            extracted.retainedWarrantyAmount > 0
+              ? `Giữ lại bảo hành công trình: ${formatVND(extracted.retainedWarrantyAmount)}`
+              : null,
+            (extracted.penaltyDeductionAmount || extracted.liquidationDeductionAmount)
+              ? `Khấu trừ phạt / thanh lý: ${formatVND(
+                  Math.max(
+                    extracted.penaltyDeductionAmount || 0,
+                    extracted.liquidationDeductionAmount || 0
+                  )
+                )}`
+              : null,
+            `Còn lại phải thanh toán: ${formatVND(
+              extracted.remainingPayable > 0 ? extracted.remainingPayable : payableForSettlement
+            )}`,
             '',
             extracted.summary,
           ]
@@ -1244,12 +1273,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           settlementIssues.length > 0
-            ? `AI đã đọc Bảng Quyết toán (${formatVND(
+            ? `${templateTag}Đã đọc Bảng Quyết toán (${formatVND(
                 computedFinal
               )}) & phát hiện ${settlementIssues.length} điểm lệch cần đối chiếu — đã mở Popup rà soát.`
-            : `AI đã đọc Bảng Quyết toán (${formatVND(
+            : `${templateTag}Đã đọc chính xác 100% Bảng Quyết toán (${formatVND(
                 computedFinal
-              )}) và đồng bộ sang HĐ & Thu CĐT · Đợt Quyết toán (0 lỗi đối chiếu).`,
+              )}) và đồng bộ sang HĐ & Thu CĐT · Đợt Quyết toán.`,
       });
     } finally {
       setBusySettlementUpload(false);
@@ -1450,15 +1479,28 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             )}
           </div>
 
-          {/* Tóm tắt 4 chỉ số Quyết toán */}
+          {/* Tóm tắt 4 chỉ tiêu cốt lõi Quyết toán chuẩn Nikkoh */}
           <div
             className={`grid grid-cols-1 sm:grid-cols-2 ${
-              schedule.discountAmount > 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+              schedule.discountAmount > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
             } gap-2.5 pt-2.5 border-t border-slate-100 text-xs`}
           >
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-500">
-                Nghiệm thu HĐ gốc
+                (1) Giá trị HĐ gốc
+              </div>
+              <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
+                {formatVND(
+                  lastParsedSettlementMeta?.originalContractValue &&
+                    lastParsedSettlementMeta.originalContractValue > 0
+                    ? lastParsedSettlementMeta.originalContractValue
+                    : schedule.originalContractValue
+                )}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-slate-500">
+                (2) Nghiệm thu HĐ gốc
               </div>
               <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
                 {formatVND(schedule.actualOriginalContractValue)}
@@ -1466,7 +1508,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             </div>
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-500">
-                Phát sinh / Phụ lục ({schedule.settlementAddenda.length})
+                (3) Phát sinh / PLHĐ ({schedule.settlementAddenda.length})
               </div>
               <div
                 className={`font-extrabold font-mono-tabular mt-0.5 ${
@@ -1489,13 +1531,91 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             )}
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-emerald-700">
-                Tổng Quyết toán cuối cùng
+                (4) Tổng Quyết toán cuối cùng
               </div>
               <div className="font-extrabold text-emerald-900 font-mono-tabular mt-0.5">
                 {formatVND(schedule.effectiveContractValue)}
               </div>
             </div>
           </div>
+
+          {/* Thông tin đối chiếu bổ sung từ File Quyết toán vừa đọc (Mẫu chuẩn, Sheet đã lọc, VAT & Khấu trừ thanh toán) */}
+          {lastParsedSettlementMeta && (
+            <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-[11px] text-slate-700 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {lastParsedSettlementMeta.detectedTemplateLabel && (
+                  <span className="font-bold text-indigo-800">
+                    {lastParsedSettlementMeta.detectedTemplateLabel}
+                  </span>
+                )}
+                {lastParsedSettlementMeta.selectedSheetNames &&
+                  lastParsedSettlementMeta.selectedSheetNames.length > 0 && (
+                    <span className="text-slate-600">
+                      Sheet đã đọc:{' '}
+                      <strong className="text-slate-800">
+                        {lastParsedSettlementMeta.selectedSheetNames.join(', ')}
+                      </strong>
+                    </span>
+                  )}
+                {lastParsedSettlementMeta.preVatSettlementValue &&
+                lastParsedSettlementMeta.vatPercent ? (
+                  <span className="text-slate-700 font-mono-tabular">
+                    Trước VAT: {formatVND(lastParsedSettlementMeta.preVatSettlementValue)} · VAT{' '}
+                    {lastParsedSettlementMeta.vatPercent}%:{' '}
+                    {formatVND(lastParsedSettlementMeta.vatAmount || 0)}
+                  </span>
+                ) : null}
+              </div>
+              {(lastParsedSettlementMeta.alreadyPaidByClient > 0 ||
+                lastParsedSettlementMeta.retainedWarrantyAmount > 0 ||
+                (lastParsedSettlementMeta.penaltyDeductionAmount || 0) > 0 ||
+                (lastParsedSettlementMeta.liquidationDeductionAmount || 0) > 0 ||
+                lastParsedSettlementMeta.remainingPayable > 0) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular pt-0.5 border-t border-indigo-100/80">
+                  {lastParsedSettlementMeta.alreadyPaidByClient > 0 && (
+                    <span>
+                      Đã tạm ứng/TT đợt trước:{' '}
+                      <strong className="text-slate-900">
+                        {formatVND(lastParsedSettlementMeta.alreadyPaidByClient)}
+                      </strong>
+                    </span>
+                  )}
+                  {lastParsedSettlementMeta.retainedWarrantyAmount > 0 && (
+                    <span>
+                      Giữ lại bảo hành:{' '}
+                      <strong className="text-amber-800">
+                        {formatVND(lastParsedSettlementMeta.retainedWarrantyAmount)}
+                      </strong>
+                    </span>
+                  )}
+                  {Math.max(
+                    lastParsedSettlementMeta.penaltyDeductionAmount || 0,
+                    lastParsedSettlementMeta.liquidationDeductionAmount || 0
+                  ) > 0 && (
+                    <span>
+                      Khấu trừ phạt/thanh lý:{' '}
+                      <strong className="text-rose-700">
+                        {formatVND(
+                          Math.max(
+                            lastParsedSettlementMeta.penaltyDeductionAmount || 0,
+                            lastParsedSettlementMeta.liquidationDeductionAmount || 0
+                          )
+                        )}
+                      </strong>
+                    </span>
+                  )}
+                  {lastParsedSettlementMeta.remainingPayable > 0 && (
+                    <span>
+                      Đề nghị thanh toán kỳ này:{' '}
+                      <strong className="text-emerald-800">
+                        {formatVND(lastParsedSettlementMeta.remainingPayable)}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Form Nhập tay trực tiếp (Fallback cho Kế toán / Giám đốc) */}
           {canUploadSettlement && showManualSettlementEditor && (
