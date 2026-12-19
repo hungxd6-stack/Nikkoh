@@ -10,12 +10,9 @@ import { formatDateVN } from '../../utils/formatters';
 import {
   computeHdgktgLiquidation,
   computePoFinancials,
-  computePoLivePaymentProgress,
   suggestContractNumber,
 } from '../../utils/purchaseOrders';
-import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 import { NikkohLogo } from '../NikkohLogo';
-import { WordA4Sheet } from './WordA4PageSheet';
 
 interface HdgktgContractTemplateProps {
   project: Project;
@@ -43,17 +40,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   onChangeData,
 }) => {
   const fin = computePoFinancials(po);
-  const liveProgress = computePoLivePaymentProgress(
-    po,
-    project.paymentRequests,
-    project.purchaseOrders
-  );
-  const liq = computeHdgktgLiquidation(
-    po,
-    data,
-    project.paymentRequests,
-    project.purchaseOrders
-  );
+  const liq = computeHdgktgLiquidation(po, data);
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
@@ -126,14 +113,8 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   return (
     <div
       data-testid="hdgktg-contract-document"
-      className="nikkoh-contract-doc text-slate-950"
+      className="nikkoh-contract-doc text-slate-950 space-y-5"
     >
-      {/* TRANG 1: QUỐC HIỆU, TÊN HỢP ĐỒNG & THÔNG TIN CÁC BÊN */}
-      <WordA4Sheet
-        pageNumber={1}
-        subtitle="Hợp đồng Giao khoán — Thông tin Các bên"
-        className="space-y-4"
-      >
       {/* HEADER LOGO & QUỐC HIỆU */}
       <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-200">
         <NikkohLogo variant="dark" size="sm" />
@@ -366,14 +347,9 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </div>
         </div>
       </div>
-      </WordA4Sheet>
 
-      {/* TRANG 2: ĐIỀU 1 – ĐIỀU 4 */}
-      <WordA4Sheet
-        pageNumber={2}
-        subtitle="Các điều khoản (Điều 1 – Điều 4)"
-        className="space-y-2.5 text-justify"
-      >
+      {/* ĐIỀU 1 – ĐIỀU 13 */}
+      <div className="space-y-2.5 text-justify">
         <p>Sau khi trao đổi trên cơ sở tự nguyện, bình đẳng và trung thực, các bên thống nhất ký Hợp đồng với các điều khoản sau:</p>
 
         <p className="font-bold">ĐIỀU 1. PHẠM VI CÔNG VIỆC VÀ KẾT QUẢ BÀN GIAO</p>
@@ -445,63 +421,30 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <table className="w-full border-collapse border border-slate-900 text-[11px]">
           <thead>
             <tr className="bg-slate-100">
-              <th className="border border-slate-900 px-2 py-1.5 w-[14%]">Đợt</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[30%]">Điều kiện thanh toán</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[14%] text-right">Số tiền Gross</th>
-              {liq.tncnRate > 0 && (
-                <>
-                  <th className="border border-slate-900 px-2 py-1.5 w-[14%] text-right">
-                    Khấu trừ TNCN ({liq.tncnRate}%)
-                  </th>
-                  <th className="border border-slate-900 px-2 py-1.5 w-[15%] text-right">
-                    Bên A thực chuyển (Net)
-                  </th>
-                </>
-              )}
-              <th className="border border-slate-900 px-2 py-1.5 w-[13%]">Hạn thanh toán</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[20%]">Đợt</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[42%]">Điều kiện thanh toán</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[22%]">Số tiền gross</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[16%]">Hạn thanh toán</th>
             </tr>
           </thead>
           <tbody>
-            {liveProgress.installments.map((inst) => {
-              const instGross = inst.displayAmount;
-              const instTncn = inst.displayTncnAmount;
-              const instNet = inst.displayNetAmount;
-              return (
-                <tr key={inst.id}>
-                  <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
-                  <td className="border border-slate-900 px-2 py-1.5">{inst.dueCondition}</td>
-                  <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold ${slotClass()}`}>
-                    {instGross.toLocaleString('vi-VN')} VNĐ
-                  </td>
-                  {liq.tncnRate > 0 && (
-                    <>
-                      <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
-                        -{instTncn.toLocaleString('vi-VN')} VNĐ
-                      </td>
-                      <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-bold ${slotClass()}`}>
-                        {instNet.toLocaleString('vi-VN')} VNĐ
-                      </td>
-                    </>
-                  )}
-                  <td className="border border-slate-900 px-2 py-1.5 text-center">
-                    Trong {String(inst.paymentDays ?? 7).padStart(2, '0')} ngày làm việc
-                  </td>
-                </tr>
-              );
-            })}
+            {fin.installments.map((inst) => (
+              <tr key={inst.id}>
+                <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
+                <td className="border border-slate-900 px-2 py-1.5">{inst.dueCondition}</td>
+                <td className={`border border-slate-900 px-2 py-1.5 font-mono-tabular font-semibold ${slotClass()}`}>
+                  {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                </td>
+                <td className="border border-slate-900 px-2 py-1.5 text-center">
+                  Trong {String(inst.paymentDays ?? 7).padStart(2, '0')} ngày làm việc
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
         <p>4.5. Các đợt thanh toán phải gắn với đầu ra, khối lượng hoặc mốc nghiệm thu và có chứng từ.</p>
         <p>4.6. Hình thức thanh toán: chuyển khoản vào tài khoản đứng tên Bên B nêu tại phần thông tin các bên.</p>
 
-      </WordA4Sheet>
-
-      {/* TRANG 3: ĐIỀU 5 – ĐIỀU 8 */}
-      <WordA4Sheet
-        pageNumber={3}
-        subtitle="Các điều khoản (Điều 5 – Điều 8)"
-        className="space-y-2.5 text-justify"
-      >
         <p className="font-bold">ĐIỀU 5. BÀN GIAO, KIỂM TRA VÀ NGHIỆM THU</p>
         <p>5.1. Khi hoàn thành từng mốc hoặc toàn bộ công việc, Bên B gửi kết quả kèm danh mục bàn giao và đề nghị nghiệm thu. Ngày gửi phải có bằng chứng có thể truy xuất.</p>
         <p>5.2. Trong 07 ngày làm việc kể từ khi nhận đủ hồ sơ, Bên A phải: (i) ký nghiệm thu; hoặc (ii) nghiệm thu có điều kiện và nêu lỗi cần sửa; hoặc (iii) từ chối nghiệm thu bằng văn bản, chỉ rõ tiêu chí chưa đạt và căn cứ kiểm tra. Đối với sản phẩm chuyên môn phức tạp được xác định tại Phụ lục 01, thời hạn kiểm tra là 10 ngày làm việc.</p>
@@ -557,15 +500,6 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
         <p>8.6. Bên B cam kết kết quả không xâm phạm quyền của bên thứ ba. Nếu sử dụng tài liệu/phần mềm/dữ liệu của bên thứ ba, Bên B phải thông báo điều kiện cấp phép trước khi bàn giao.</p>
 
-      </WordA4Sheet>
-
-      {/* TRANG 4: ĐIỀU 9 – ĐIỀU 13 & TRANG KÝ KẾT */}
-      <WordA4Sheet
-        pageNumber={4}
-        subtitle="Điều 9 – Điều 13 & Trang ký kết"
-        hardPageBreakAfter={true}
-        className="space-y-2.5 text-justify"
-      >
         <p className="font-bold">ĐIỀU 9. VI PHẠM, PHẠT VI PHẠM VÀ BỒI THƯỜNG</p>
         <p>9.1. Trước khi áp dụng chế tài, bên bị vi phạm gửi thông báo nêu hành vi, chứng cứ, thời hạn khắc phục và chế tài dự kiến; trừ vi phạm không thể khắc phục hoặc cần ngăn chặn ngay. Bên bị vi phạm phải áp dụng biện pháp hợp lý để hạn chế thiệt hại.</p>
         <p>9.2. Chậm tiến độ do lỗi của Bên B: phạt 0,05%/ngày trên giá trị phần công việc bị chậm, tối đa 8% giá trị phần nghĩa vụ bị vi phạm. Không phạt thời gian chậm do Bên A, sự kiện bất khả kháng hoặc thay đổi phạm vi đã được chấp thuận.</p>
@@ -605,7 +539,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </p>
 
         {/* TRANG KÝ KẾT */}
-        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break text-center pt-4 space-y-2">
+        <div className="nikkoh-signature-keep print-avoid-break text-center pt-4 space-y-2">
           <p className="font-bold uppercase text-sm">TRANG KÝ KẾT</p>
           <p className="font-semibold">
             Các bên đã đọc, hiểu rõ quyền, nghĩa vụ, hậu quả pháp lý và ký xác nhận dưới đây.
@@ -625,16 +559,12 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             </div>
           </div>
         </div>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 5: PHỤ LỤC 01 (TÁCH RIÊNG TỜ A4 ĐỘC LẬP SAU TRANG KÝ KẾT) */}
-      <WordA4Sheet
-        pageNumber={5}
-        subtitle="Phụ lục 01 — Mô tả công việc & Nghiệm thu"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        dataTestId="hdgktg-page-8-appendix"
-        className="space-y-3"
+      {/* TRANG RIÊNG 1 — PHỤ LỤC 01 (MÔ TẢ CÔNG VIỆC VÀ TIÊU CHÍ NGHIỆM THU) */}
+      <div
+        data-testid="hdgktg-page-8-appendix"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center">
           <p className="font-bold uppercase">PHỤ LỤC 01</p>
@@ -788,7 +718,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         {/* Khung ký xác nhận 2 bên cuối Phụ lục 01 */}
         <div
           data-testid="hdgktg-appendix-signatures"
-          className="grid grid-cols-2 gap-6 pt-8 text-center nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break"
+          className="grid grid-cols-2 gap-6 pt-8 text-center nikkoh-signature-keep print-avoid-break"
         >
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
@@ -803,16 +733,12 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 6: BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
-      <WordA4Sheet
-        pageNumber={6}
-        subtitle="Biên bản Nghiệm thu công việc"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        dataTestId="hdgktg-page-9-acceptance"
-        className="space-y-3"
+      {/* TRANG RIÊNG 2 — BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
+      <div
+        data-testid="hdgktg-page-9-acceptance"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN NGHIỆM THU CÔNG VIỆC</h2>
@@ -886,23 +812,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <table className="w-full border-collapse border border-slate-900 text-[11px]">
           <tbody>
             <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 w-[38%]">Giá trị Hợp đồng gốc đã ký (gross)</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
-                {liq.contractGross.toLocaleString('vi-VN')} VNĐ
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
-                {liq.variationGross > 0
-                  ? `+${liq.variationGross.toLocaleString('vi-VN')} VNĐ`
-                  : liq.variationGross < 0
-                  ? `-${Math.abs(liq.variationGross).toLocaleString('vi-VN')} VNĐ`
-                  : '0 VNĐ'}
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5">Tổng giá trị quyết toán / đề nghị nghiệm thu (gross)</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 w-[38%]">Giá trị đề nghị nghiệm thu (gross)</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular font-semibold">
                 {liq.acceptanceProposedGross.toLocaleString('vi-VN')} VNĐ
               </td>
@@ -945,7 +855,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </tbody>
         </table>
 
-        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
@@ -959,16 +869,12 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 7: BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
-      <WordA4Sheet
-        pageNumber={7}
-        subtitle="Biên bản Thanh lý Hợp đồng"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        dataTestId="hdgktg-page-10-liquidation"
-        className="space-y-3"
+      {/* TRANG RIÊNG 3 — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
+      <div
+        data-testid="hdgktg-page-10-liquidation"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN THANH LÝ HỢP ĐỒNG</h2>
@@ -990,36 +896,22 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <tbody>
             <tr>
               <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc (gross)</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gross</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
                 {liq.contractGross.toLocaleString('vi-VN')} VNĐ
               </td>
-              <td className="border border-slate-900 px-2 py-1.5">Theo HĐ/PO gốc</td>
+              <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr>
               <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liq.variationGross > 0
-                  ? `+${liq.variationGross.toLocaleString('vi-VN')} VNĐ`
-                  : liq.variationGross < 0
-                  ? `-${Math.abs(liq.variationGross).toLocaleString('vi-VN')} VNĐ`
-                  : '0 VNĐ'}
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">
-                {liq.variationGross === 0 ? 'Không phát sinh' : 'Điều chỉnh/VO'}
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
-              <td className="border border-slate-900 px-2 py-1.5 font-semibold">Tổng giá trị Quyết toán cuối cùng (gross)</td>
+              <td className="border border-slate-900 px-2 py-1.5">Giá trị nghiệm thu gross</td>
               <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold ${slotClass('acceptanceApprovedGross')}`}>
                 {liq.acceptanceApprovedGross.toLocaleString('vi-VN')} VNĐ
               </td>
-              <td className="border border-slate-900 px-2 py-1.5">= (1) + (2)</td>
+              <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
               <td className="border border-slate-900 px-2 py-1.5">Giảm trừ/phạt/bồi thường</td>
               <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular ${slotClass('liquidationDeductionAmount')}`}>
                 {editMode ? (
@@ -1048,7 +940,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5">{data.liquidationDeductionNote || ''}</td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
               <td className="border border-slate-900 px-2 py-1.5">Thuế TNCN đã khấu trừ</td>
               <td className={`border border-slate-900 px-2 py-1.5 text-right font-mono-tabular ${slotClass('liquidationTncnRate')}`}>
                 {liq.tncnWithheld.toLocaleString('vi-VN')} VNĐ
@@ -1078,7 +970,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               </td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">6</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
               <td className="border border-slate-900 px-2 py-1.5">Số tiền thực trả (net)</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-bold">
                 {liq.netPayable.toLocaleString('vi-VN')} VNĐ
@@ -1086,16 +978,16 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">7</td>
-              <td className="border border-slate-900 px-2 py-1.5">Số tiền đã thanh toán</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
+              <td className="border border-slate-900 px-2 py-1.5 text-center">6</td>
+              <td className="border border-slate-900 px-2 py-1.5">Số đã thanh toán</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
                 {liq.alreadyPaid.toLocaleString('vi-VN')} VNĐ
               </td>
               <td className="border border-slate-900 px-2 py-1.5" />
             </tr>
             <tr className="bg-slate-50 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-center">8</td>
-              <td className="border border-slate-900 px-2 py-1.5">Số tiền còn lại phải thanh toán/hoàn trả</td>
+              <td className="border border-slate-900 px-2 py-1.5 text-center">7</td>
+              <td className="border border-slate-900 px-2 py-1.5">Số còn phải thanh toán/hoàn trả</td>
               <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
                 {liq.remainingPayable.toLocaleString('vi-VN')} VNĐ
               </td>
@@ -1115,13 +1007,13 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <strong className="font-mono-tabular">
             {liq.remainingPayable.toLocaleString('vi-VN')} VND
           </strong>{' '}
-          (<em>Bằng chữ: {numberToVietnameseWords(liq.remainingPayable)}</em>) chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
+          chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
         </p>
         <p className="nikkoh-keep-with-next">
           2.3. Sau khi hoàn tất khoản 2.2, các bên xác nhận đã quyết toán nghĩa vụ thông thường. Nghĩa vụ thuế, bảo mật, dữ liệu, sở hữu trí tuệ, lỗi ẩn và trách nhiệm do vi phạm xảy ra trước thanh lý vẫn tiếp tục theo Hợp đồng và pháp luật.
         </p>
 
-        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
+        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên, chức vụ, đóng dấu)</p>
@@ -1135,15 +1027,12 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 8: BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
-      <WordA4Sheet
-        pageNumber={8}
-        subtitle="Bản sao CCCD 2 mặt"
-        hardPageBreakBefore={true}
-        dataTestId="hdgktg-page-11-cccd"
-        className="print-avoid-break space-y-4"
+      {/* TRANG RIÊNG 4 (TRANG 11): BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
+      <div
+        data-testid="hdgktg-page-11-cccd"
+        className="nikkoh-print-page-break-before break-before-page print-avoid-break space-y-4 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center space-y-1">
           <h2 className="text-base font-extrabold uppercase">
@@ -1189,7 +1078,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             )}
           </div>
         </div>
-      </WordA4Sheet>
+      </div>
     </div>
   );
 };

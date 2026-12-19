@@ -7,14 +7,8 @@ import {
   PurchaseOrder,
 } from '../../types/nikkoh';
 import { formatDateVN } from '../../utils/formatters';
-import {
-  computePoFinancials,
-  computePoLivePaymentProgress,
-  getWarrantyModeLabel,
-} from '../../utils/purchaseOrders';
-import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
+import { computePoFinancials, getWarrantyModeLabel } from '../../utils/purchaseOrders';
 import { NikkohLogo } from '../NikkohLogo';
-import { WordA4Sheet } from './WordA4PageSheet';
 
 interface HdtcContractTemplateProps {
   project: Project;
@@ -42,11 +36,6 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   onChangeData,
 }) => {
   const fin = computePoFinancials(po);
-  const liveProgress = computePoLivePaymentProgress(
-    po,
-    project.paymentRequests,
-    project.purchaseOrders
-  );
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
@@ -63,8 +52,8 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
     return '';
   };
 
-  const firstInstallment = liveProgress.installments[0];
-  const lastInstallments = liveProgress.installments.slice(1);
+  const firstInstallment = fin.installments[0];
+  const lastInstallments = fin.installments.slice(1);
   const effectiveLocation = data.projectLocationOverride?.trim() || project.location;
 
   const updateBoqItem = (id: string, patch: Partial<ContractBoqItem>) => {
@@ -110,15 +99,10 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   return (
     <div
       data-testid="hdtc-contract-document"
-      className="nikkoh-contract-doc text-slate-950"
+      className="nikkoh-contract-doc text-slate-950 space-y-6"
     >
-      {/* TRANG 1: TRANG BÌA */}
-      <WordA4Sheet
-        pageNumber={1}
-        subtitle="Trang bìa Hợp đồng"
-        hardPageBreakAfter={true}
-        className="flex flex-col justify-center items-center text-center"
-      >
+      {/* TRANG BÌA (PAGE 1) */}
+      <div className="min-h-[680px] flex flex-col justify-center items-center text-center py-16 border-b border-dashed border-slate-300 print:border-none break-after-page">
         <div className="mb-10">
           <NikkohLogo variant="dark" size="lg" />
         </div>
@@ -153,15 +137,10 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             {project.name}
           </p>
         </div>
-      </WordA4Sheet>
+      </div>
 
       {/* TRANG 2: CÁC BÊN & XÉT VÌ */}
-      <WordA4Sheet
-        pageNumber={2}
-        subtitle="Thông tin Các bên"
-        hardPageBreakBefore={true}
-        className="space-y-4"
-      >
+      <div className="space-y-4">
         <p>
           Hợp đồng này được lập tại Việt Nam vào ngày{' '}
           {editMode ? (
@@ -358,15 +337,11 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p>
           <strong>VÌ VẬY,</strong> Các bên cùng đồng ý ký kết Hợp đồng với những thỏa thuận và điều khoản như sau:
         </p>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 3: CÁC ĐIỀU KHOẢN HỢP ĐỒNG (ĐIỀU 1 - ĐIỀU 3) */}
-      <WordA4Sheet
-        pageNumber={3}
-        subtitle="Các điều khoản (Điều 1 – Điều 3)"
-        className="space-y-3 text-justify"
-      >
-        <h2 className="text-center font-bold text-sm uppercase pt-1">
+      {/* CÁC ĐIỀU KHOẢN HỢP ĐỒNG (ĐIỀU 1 - ĐIỀU 20) */}
+      <div className="space-y-3 text-justify">
+        <h2 className="text-center font-bold text-sm uppercase pt-2">
           CÁC ĐIỀU KHOẢN HỢP ĐỒNG
         </h2>
 
@@ -429,14 +404,6 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p><strong>3.3 Tuân thủ hướng dẫn của Bên A:</strong> Bên B sẽ tuân theo mọi hướng dẫn của Bên A về Công việc bao gồm cả việc đình chỉ toàn bộ hoặc một phần Công việc.</p>
         <p><strong>3.4 Thuế và các nghĩa vụ:</strong> Bên B có trách nhiệm chi trả thuế thu nhập công ty, thuế thu nhập cá nhân và bất kỳ khoản thuế nào khác do Nhà nước Cộng Hòa Xã Hội Chủ Nghĩa Việt Nam áp đặt và ấn định cho Bên B theo quy định của luật thuế Việt Nam.</p>
 
-      </WordA4Sheet>
-
-      {/* TRANG 4: ĐIỀU 4 - ĐIỀU 9 */}
-      <WordA4Sheet
-        pageNumber={4}
-        subtitle="Các điều khoản (Điều 4 – Điều 9)"
-        className="space-y-3 text-justify"
-      >
         <p className="font-bold">ĐIỀU 4. THỜI GIAN HOÀN TẤT</p>
         <p><strong>4.1 Thực hiện Công việc:</strong> Bên B sẽ bắt đầu Công việc vào Ngày bắt đầu và tiến hành Công việc một cách liên tục không chậm trễ và sẽ kết thúc Công việc vào Ngày hoàn tất.</p>
         <p><strong>4.2 Tiến độ Công việc:</strong> (a) Tiến độ công việc theo thời gian ghi trên Bảng tham chiếu (đính kèm hợp đồng này), Bên B sẽ nộp cho Bên A bản chi tiết về Tiến độ Công việc. Bản Tiến độ Công việc này phải khả thi và tuân theo yêu cầu của Bên A. (b) Nếu có bất kỳ sự thay đổi nào đối với bất kỳ phần nào trong Tiến độ Công việc, Bên B phải trình cho Bên A biết để được duyệt, trước khi thực hiện sự thay đổi. Trong suốt quá trình thực hiện Hợp đồng, Bên B phải kịp thời trình nộp cho Bên A các báo cáo sau đây: (i) Báo cáo hàng ngày (nếu Bên A yêu cầu); (ii) Báo cáo tuần và Bản Tiến độ Công việc thực tế; (iii) Báo cáo tháng và Bản Tiến độ Công việc thực tế.</p>
@@ -475,14 +442,6 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p>9.3 Nếu có bất kỳ khiếm khuyết hay thiếu sót nào phát sinh cho bất kỳ hạng mục nào của Công việc trong suốt Thời hạn Bảo hành, Bên B phải, trong thời hạn được chỉ định bởi Bên A, sửa chữa những khiếm khuyết hay thiếu sót trên bằng chính chi phí của mình mà không có bất cứ sự trì hoãn nào.</p>
         <p>9.4 Nếu Bên B thất bại trong việc sửa chữa bất kỳ khiếm khuyết hay thiếu sót theo quy định tại Hợp đồng này, Bên A có quyền giao lại các Công việc bảo hành này cho bên thứ ba và khấu trừ toàn bộ chi phí/giá trị tiền chi trả cho Công việc này từ Tiền giữ lại (nếu có) hoặc rút tiền từ Chứng Thư Bảo Đảm Bảo Hành và/hoặc từ bất kỳ phần tiền nào của Bên B và/hoặc khấu trừ thanh toán từ các Hợp đồng khác và/hoặc đưa ra một văn kiện yêu cầu Bên B thanh toán.</p>
 
-      </WordA4Sheet>
-
-      {/* TRANG 5: ĐIỀU 10 - ĐIỀU 16 */}
-      <WordA4Sheet
-        pageNumber={5}
-        subtitle="Các điều khoản (Điều 10 – Điều 16)"
-        className="space-y-3 text-justify"
-      >
         <p className="font-bold">ĐIỀU 10. VI PHẠM HỢP ĐỒNG</p>
         <p>10.1 Đối với Bên A: (a) Nếu Bên A không thanh toán theo quy định của Hợp đồng, hoặc, mặc dù đã nhận được thông báo bằng văn bản về việc vi phạm nghĩa vụ thanh toán từ Bên B, thì Bên B có thể đưa ra thông báo tham chiếu đến tiểu khoản này và nêu rõ việc vi phạm. Nếu việc vi phạm không được khắc phục trong vòng mười bốn (14) ngày sau khi Bên A nhận được thông báo này, thì Bên B có thể tạm ngưng thực hiện tất cả hay một phần Công việc cho đến khi Bên A thực hiện thanh toán. (b) Nếu Bên A thất bại trong việc thực hiện bất kỳ điều khoản và điều kiện nào của Hợp đồng và không khắc phục vi phạm trong vòng hai mươi tám (28) ngày sau khi Bên A nhận được thông báo của Bên B, thì Bên B có thể gửi tiếp thông báo bằng văn bản thứ hai để chấm dứt Hợp đồng trong vòng hai mươi mốt (21) ngày sau đó.</p>
         <p>10.2 Đối với Bên B: (a) Nếu Bên B không thực hiện Công việc theo đúng Hợp đồng này hoặc cẩu thả trong việc thực hiện các nghĩa vụ quy định theo đó gây ảnh hưởng nghiêm trọng đến việc thực hiện Công việc, Bên A có thể gửi thông báo bằng văn bản cho Bên B yêu cầu Bên B khắc phục vi phạm hoặc sự cẩu thả đó. (b) Nếu Bên B không khắc phục vi phạm hoặc sự cẩu thả nói trên trong vòng bảy (07) ngày làm việc kể từ ngày nhận được thông báo nói trên, Bên A có quyền chấm dứt Hợp đồng. Việc chấm dứt đó sẽ không làm phương hại đến các quyền khác của Bên A trong Hợp đồng này.</p>
@@ -515,15 +474,6 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p className="font-bold">ĐIỀU 16: THIỆT HẠI VỀ TÀI SẢN VÀ THƯƠNG TỔN VỀ CON NGƯỜI</p>
         <p>Bên B sẽ chịu trách nhiệm bồi thường cho Bên A về việc gây ra bất kỳ hay tất cả các mất mát, các phí tổn (kể cả chi phí luật sư), các thiệt hại, các nghĩa vụ pháp lý, các đơn kiện, các nguyên nhân ảnh hưởng hoặc khiếu nại phát sinh, liên quan đến việc chết chóc hoặc gây thương tổn hoặc gây thiệt hại về người và tài sản, hoặc gây thiệt hại cho Công việc, có liên quan đến việc thi công Công việc. Trừ phi việc đó xảy ra là do lỗi của Bên A.</p>
 
-      </WordA4Sheet>
-
-      {/* TRANG 6: ĐIỀU 17 - ĐIỀU 20 & KHỐI CHỮ KÝ */}
-      <WordA4Sheet
-        pageNumber={6}
-        subtitle="Điều 17 – Điều 20 & Ký kết Hợp đồng"
-        hardPageBreakAfter={true}
-        className="space-y-3 text-justify"
-      >
         <p className="font-bold">ĐIỀU 17: BẢO HIỂM</p>
         <p>17.1 Trước khi bắt đầu thực hiện Công việc vào Ngày bắt đầu, Bên B sẽ, bằng chính chi phí của mình, cung cấp bằng chứng bảo hiểm kể từ Ngày bắt đầu cho đến khi chấm dứt Thời hạn Bảo hành cho các trường hợp rủi ro sau đây: (a) Mất mát hoặc thiệt hại về Công việc, Vật tư, Dụng cụ, Thiết bị; (b) Chết hoặc chấn thương cho nhân sự của Bên B; (c) Trách nhiệm công cộng: đối với tổn thất, thiệt hại, chết hoặc thương tật của bên thứ ba hay tài sản của bên thứ ba phát sinh từ việc thực hiện Hợp đồng của Bên B, bao gồm cả trách nhiệm của Bên B đối với tổn thất cho tài sản của Bên A ngoài Công việc.</p>
         <p>17.2 Nếu Bên B thất bại trong việc hiệu lực hóa hoặc duy trì các bảo hiểm quy định tại Khoản 17.1, hoặc thất bại trong việc cung cấp các bằng chứng, hợp đồng hoặc giấy biên nhận bảo hiểm thỏa đáng, Bên A bảo lưu quyền (nhưng không phải là nghĩa vụ), không làm phương hại đến các quyền và biện pháp khắc phục khác, hiệu lực hóa bảo hiểm cho mỗi bảo hiểm nêu tại Khoản 17.1 còn thiếu và thanh toán phí bảo hiểm và sau đó thu lại trọn vẹn số tiền đã trả bằng cách khấu trừ từ bất kỳ phần tiền nào của Bên B trong phạm vi Hợp đồng này.</p>
@@ -556,7 +506,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         </p>
 
         {/* Signature Block */}
-        <table className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
+        <table className="nikkoh-signature-keep print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
           <tbody>
             <tr>
               <td className="border border-slate-900 p-3 w-1/2 font-bold align-top">
@@ -588,16 +538,10 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 7: BẢNG THAM CHIẾU (TÁCH RIÊNG TỜ A4 ĐỘC LẬP SAU KHỐI CHỮ KÝ) */}
-      <WordA4Sheet
-        pageNumber={7}
-        subtitle="Bảng Tham Chiếu"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        className="space-y-3"
-      >
+      {/* BẢNG THAM CHIẾU */}
+      <div className="break-before-page space-y-3 pt-4">
         <div className="text-center">
           <h2 className="text-base font-bold uppercase">BẢNG THAM CHIẾU</h2>
           <p className="text-[11.5px]">
@@ -672,7 +616,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
               <td className="border border-slate-900 px-2 py-1.5">
                 <span className={slotClass()}>
                   {firstInstallment
-                    ? `${firstInstallment.label} ${firstInstallment.termBracketText} — ${firstInstallment.dueCondition || 'sau khi bên A ký hợp đồng với bên B'}`
+                    ? `${firstInstallment.percent}% giá trị Hợp đồng (${firstInstallment.computedAmount.toLocaleString('vi-VN')} VNĐ) sau khi bên A ký hợp đồng với bên B`
                     : 'Theo thỏa thuận PO'}
                 </span>
                 <br />
@@ -688,7 +632,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
                   <div className="space-y-0.5 mb-1">
                     {lastInstallments.map((inst) => (
                       <p key={inst.id} className={slotClass()}>
-                        - {inst.label} {inst.termBracketText} — {inst.dueCondition || 'Theo nghiệm thu hoàn thành'}
+                        - {inst.label}: {inst.percent}% ({inst.computedAmount.toLocaleString('vi-VN')} VNĐ) — {inst.dueCondition || 'Theo nghiệm thu hoàn thành'}
                       </p>
                     ))}
                   </div>
@@ -761,18 +705,10 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
-      </WordA4Sheet>
+      </div>
 
-      {/* TRANG 8: TIÊU CHUẨN THI CÔNG & PHỤ LỤC BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ) */}
-      <WordA4Sheet
-        pageNumber={8}
-        subtitle="Tiêu chuẩn thi công & Phụ lục BOQ"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        className="space-y-4"
-      >
       {/* TIÊU CHUẨN THI CÔNG NIKKOH - PHẦN HOÀN THIỆN */}
-      <div className="print-avoid-break space-y-2">
+      <div className="print-avoid-break space-y-2 pt-3">
         <p className="font-bold italic uppercase text-[12px]">
           TIÊU CHUẨN THI CÔNG NIKKOH - PHẦN HOÀN THIỆN
         </p>
@@ -846,8 +782,8 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         </table>
       </div>
 
-      {/* PHỤ LỤC: BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ) */}
-      <div className="print-avoid-break space-y-2 pt-2">
+      {/* BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (PHỤ LỤC BOQ) */}
+      <div className="print-avoid-break space-y-2 pt-3">
         <div className="flex items-center justify-between">
           <p className="font-bold uppercase text-[12px]">
             PHỤ LỤC: BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ)
@@ -965,241 +901,6 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
           </tbody>
         </table>
       </div>
-      </WordA4Sheet>
-
-      {/* TRANG 9: BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC */}
-      <WordA4Sheet
-        pageNumber={9}
-        subtitle="Biên bản Nghiệm thu"
-        hardPageBreakBefore={true}
-        hardPageBreakAfter={true}
-        dataTestId="hdtc-acceptance-minutes"
-        className="space-y-3"
-      >
-        <div className="text-center space-y-0.5">
-          <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
-          <p className="font-bold text-[11.5px] underline underline-offset-4">
-            Độc lập - Tự do - Hạnh phúc
-          </p>
-          <h2 className="text-base font-extrabold uppercase pt-2">
-            BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC
-          </h2>
-          <p className="italic text-[11.5px]">
-            Căn cứ Hợp đồng số: {contractNumber || po.contractNumber || po.poNumber} · PO: {po.poNumber}
-          </p>
-        </div>
-
-        <table className="w-full border-collapse border border-slate-900 text-[11px]">
-          <tbody>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 w-[32%] font-semibold">Bên A (Chủ đầu tư / Nhà thầu chính)</td>
-              <td className="border border-slate-900 px-2.5 py-1.5">
-                <strong>CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH</strong> — Đại diện: <strong>Ông NGUYỄN DUY HƯNG</strong> (Giám đốc)
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Bên B (Nhà thầu phụ / NCC)</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">{po.partnerName}</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Công trình / Hạng mục</td>
-              <td className="border border-slate-900 px-2.5 py-1.5">
-                <strong>{project.name}</strong> — {po.workScope}
-              </td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-semibold">Thời gian hoàn thành &amp; nghiệm thu</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">
-                {formatDateVN(po.startDate)} đến {formatDateVN(po.endDate)}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        <p className="font-bold">1. Kết quả nghiệm thu khối lượng &amp; giá trị hoàn thành</p>
-        <table className="w-full border-collapse border border-slate-900 text-[11px]">
-          <thead>
-            <tr className="bg-slate-100">
-              <th className="border border-slate-900 px-2 py-1.5 w-[8%]">STT</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[50%] text-left">Nội dung đối chiếu</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[24%] text-right">Giá trị (VNĐ)</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[18%]">Ghi chú</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc đã ký (bao gồm VAT {fin.vatPercent}%)</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liveProgress.baseContractAmount.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">Theo HĐ/PO gốc</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh nghiệm thu (+/-)</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liveProgress.variationAmount > 0
-                  ? `+${liveProgress.variationAmount.toLocaleString('vi-VN')} VNĐ`
-                  : liveProgress.variationAmount < 0
-                  ? `-${Math.abs(liveProgress.variationAmount).toLocaleString('vi-VN')} VNĐ`
-                  : '0 VNĐ'}
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">
-                {liveProgress.variationAmount === 0 ? 'Không phát sinh' : 'Điều chỉnh/VO'}
-              </td>
-            </tr>
-            <tr className="bg-slate-50 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
-              <td className="border border-slate-900 px-2 py-1.5 uppercase">Tổng giá trị nghiệm thu / quyết toán cuối cùng</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
-                {liveProgress.finalSettlementGross.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">ĐẠT YÊU CẦU</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <p className="italic text-[11.5px]">
-          (Bằng chữ: <strong>{numberToVietnameseWords(liveProgress.finalSettlementGross)}</strong>)
-        </p>
-        <p className="nikkoh-keep-with-next">
-          <strong>2. Kết luận:</strong> Hai bên thống nhất nghiệm thu toàn bộ khối lượng công việc hoàn thành đạt yêu cầu kỹ thuật, chất lượng, tiến độ làm cơ sở thanh toán và thanh lý Hợp đồng.
-        </p>
-
-        <div className="nikkoh-signature-keep nikkoh-signature-page-end break-inside-avoid break-after-page print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
-          <div>
-            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
-            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
-            <div className="h-16" />
-            <p className="font-bold">NGUYỄN DUY HƯNG</p>
-          </div>
-          <div>
-            <p className="font-bold uppercase">ĐẠI DIỆN BÊN B</p>
-            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
-            <div className="h-16" />
-            <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
-          </div>
-        </div>
-      </WordA4Sheet>
-
-      {/* TRANG 10: BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
-      <WordA4Sheet
-        pageNumber={10}
-        subtitle="Biên bản Thanh lý Hợp đồng"
-        hardPageBreakBefore={true}
-        dataTestId="hdtc-liquidation-minutes"
-        className="space-y-3"
-      >
-        <div className="text-center space-y-0.5">
-          <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
-          <p className="font-bold text-[11.5px] underline underline-offset-4">
-            Độc lập - Tự do - Hạnh phúc
-          </p>
-          <h2 className="text-base font-extrabold uppercase pt-2">
-            BIÊN BẢN THANH LÝ HỢP ĐỒNG
-          </h2>
-          <p className="italic text-[11.5px]">
-            Hợp đồng số: {contractNumber || po.contractNumber || po.poNumber} · Dự án: {project.name}
-          </p>
-        </div>
-
-        <p className="font-bold">1. Đối chiếu giá trị quyết toán &amp; công nợ thanh toán</p>
-        <table className="w-full border-collapse border border-slate-900 text-[11px]">
-          <thead>
-            <tr className="bg-slate-100">
-              <th className="border border-slate-900 px-2 py-1.5 w-[7%]">STT</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[48%] text-left">Nội dung đối chiếu</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[27%] text-right">Số tiền (VNĐ)</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[18%]">Ghi chú</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">1</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Hợp đồng gốc đã ký</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liveProgress.baseContractAmount.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">Đã gồm VAT {fin.vatPercent}%</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">2</td>
-              <td className="border border-slate-900 px-2 py-1.5">Giá trị Phụ lục / Phát sinh (+/-)</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liveProgress.variationAmount > 0
-                  ? `+${liveProgress.variationAmount.toLocaleString('vi-VN')} VNĐ`
-                  : liveProgress.variationAmount < 0
-                  ? `-${Math.abs(liveProgress.variationAmount).toLocaleString('vi-VN')} VNĐ`
-                  : '0 VNĐ'}
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">
-                {liveProgress.variationAmount === 0 ? 'Không phát sinh' : 'Theo nghiệm thu/VO'}
-              </td>
-            </tr>
-            <tr className="bg-slate-50 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-center">3</td>
-              <td className="border border-slate-900 px-2 py-1.5 uppercase">Tổng giá trị Quyết toán cuối cùng</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
-                {liveProgress.finalSettlementGross.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">= (1) + (2)</td>
-            </tr>
-            <tr>
-              <td className="border border-slate-900 px-2 py-1.5 text-center">4</td>
-              <td className="border border-slate-900 px-2 py-1.5">Số tiền Bên A đã thanh toán các đợt</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular font-semibold">
-                {liveProgress.actualPaidTotal.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">Đã chuyển khoản</td>
-            </tr>
-            <tr className="bg-slate-100 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-center">5</td>
-              <td className="border border-slate-900 px-2 py-1.5 uppercase">Số tiền còn lại Bên A phải thanh toán</td>
-              <td className="border border-slate-900 px-2 py-1.5 text-right font-mono-tabular">
-                {liveProgress.remainingPayable.toLocaleString('vi-VN')} VNĐ
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5">= (3) - (4)</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <p className="italic text-[11.5px]">
-          Số tiền còn lại bằng chữ:{' '}
-          <strong>
-            {liveProgress.remainingPayable === 0
-              ? 'Đã thanh toán đủ 100% giá trị quyết toán'
-              : liveProgress.remainingPayableInWords}
-          </strong>
-        </p>
-
-        <p className="font-bold">2. Thỏa thuận thanh lý</p>
-        <p>
-          2.1. Bên A thanh toán nốt số tiền còn lại là{' '}
-          <strong className="font-mono-tabular">
-            {liveProgress.remainingPayable.toLocaleString('vi-VN')} VNĐ
-          </strong>{' '}
-          vào tài khoản của Bên B (STK: <strong className="font-mono-tabular">{po.bankAccountNumber || '—'}</strong> tại {po.bankName || '—'}) sau khi nhận đủ hồ sơ thanh toán và hóa đơn hợp lệ.
-        </p>
-        <p className="nikkoh-keep-with-next">
-          2.2. Sau khi Bên A hoàn tất thanh toán theo Mục 2.1, Hợp đồng số {contractNumber || po.contractNumber || po.poNumber} mặc nhiên được thanh lý; nghĩa vụ bảo hành {po.warrantyMonths} tháng của Bên B tiếp tục có hiệu lực theo điều khoản Hợp đồng.
-        </p>
-
-        <div className="nikkoh-signature-keep break-inside-avoid print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
-          <div>
-            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
-            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
-            <div className="h-16" />
-            <p className="font-bold">NGUYỄN DUY HƯNG</p>
-          </div>
-          <div>
-            <p className="font-bold uppercase">ĐẠI DIỆN BÊN B</p>
-            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
-            <div className="h-16" />
-            <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
-          </div>
-        </div>
-      </WordA4Sheet>
     </div>
   );
 };
