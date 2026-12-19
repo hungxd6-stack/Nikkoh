@@ -16,13 +16,8 @@ import {
 } from './permissions';
 import {
   computePoFinancials,
-  computePoLivePaymentProgress,
-  detectLaborInstallmentsNetBased,
   formatPoDisplayNumber,
   needsFormalContract,
-  normalizeLaborSettlementToGross,
-  recalculateFinalInstallmentForSettlement,
-  resolveLaborInstallmentGrossAndNet,
   resolveLaborTncnRateForPo,
   suggestContractNumber,
   syncPurchaseOrderToKt02,
@@ -69,8 +64,6 @@ export interface UpsertPaymentRequestPayload {
   finalSettlementAmount?: number | null;
   /** Ghi chú căn cứ biên bản nghiệm thu khối lượng thực tế (Trường hợp A) */
   finalSettlementNote?: string;
-  /** Nội dung HTML A4 đã sửa trực tiếp ngay trên mặt form ĐNTT chuẩn */
-  dnttInlineHtml?: string;
 }
 
 export interface ConfirmPaymentRequestPaidPayload {
@@ -343,7 +336,6 @@ export function syncPaymentRequestsWithPurchaseOrders(
     }
 
     const fin = computePoFinancials(po);
-    const liveProg = computePoLivePaymentProgress(po, existingReqs, pos);
     const basis = getPoBasisInfo(po);
     let poChanged = false;
 
@@ -352,37 +344,18 @@ export function syncPaymentRequestsWithPurchaseOrders(
       validPairKeys.add(pairKey);
 
       const instFin = fin.installments[idx];
-      const instLive = liveProg.installments[idx];
-      const computedGrossOrStandardAmt = instLive
-        ? instLive.displayAmount
-        : instFin
+      const computedGrossOrStandardAmt = instFin
         ? instFin.computedAmount
         : Math.max(0, Math.round(Number(inst.amount) || 0));
-      const fallbackLaborBreakdown = computeLaborInstallmentPaymentBreakdown(
+      const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
         po,
         computedGrossOrStandardAmt,
         fin.totalAmount
       );
-      const laborBreakdown =
-        po.partnerType === 'LABOR'
-          ? {
-              isLaborTncnContract: true,
-              laborGrossAmount: instLive ? instLive.displayAmount : computedGrossOrStandardAmt,
-              laborTncnTaxAmount: instLive
-                ? instLive.displayTncnAmount
-                : fallbackLaborBreakdown?.laborTncnTaxAmount ?? 0,
-              laborNetAmount: instLive
-                ? instLive.displayNetAmount
-                : fallbackLaborBreakdown?.laborNetAmount ?? computedGrossOrStandardAmt,
-              laborWorkItems: po.laborWorkItems,
-            }
-          : null;
       const computedAmt = laborBreakdown
         ? laborBreakdown.laborNetAmount
         : computedGrossOrStandardAmt;
-      const instPercent = instFin
-        ? Math.min(100, Math.max(0, instFin.percent))
-        : Math.min(100, Math.max(0, Number(inst.percent) || 0));
+      const instPercent = instFin ? instFin.percent : Number(inst.percent) || 0;
 
       const existing =
         reqByKey.get(pairKey) ||
@@ -414,40 +387,12 @@ export function syncPaymentRequestsWithPurchaseOrders(
       const poSentAt =
         existing.purchasingSentAt || po.purchasingSentAt || po.createdAt || nowIso;
 
-      // Khóa cứng vĩnh viễn chữ ký, ngày duyệt, dấu đỏ APPROVED / ĐÃ THANH TOÁN và số tiền thực chi đã duyệt.
-      // Riêng với ĐNTT Nhân công (LABOR) đã PAID/APPROVED nhưng thiếu hoặc sai trường đối chiếu Gross/TNCN
-      // (VD: laborGrossAmount bị ghi nhầm bằng Net), chỉ sửa trường đối chiếu Gross/TNCN mà GIỮ NGUYÊN 100% số tiền thực chi Net & chữ ký.
+      // Khóa cứng vĩnh viễn các đợt ĐÃ THANH TOÁN hoặc đã Giám đốc phê duyệt (APPROVED):
+      // Tuyệt đối không ghi đè chữ ký, ngày duyệt, dấu đỏ APPROVED / ĐÃ THANH TOÁN hay số tiền đã duyệt.
       if (existing.status === 'PAID' || Boolean(existing.directorApproval)) {
-        const tncnRateForPo = po.partnerType === 'LABOR' ? resolveLaborTncnRateForPo(po) : 0;
-        const paidNetFixed = Math.max(
-          0,
-          Math.round(existing.actualPaymentAmount || existing.requestedAmount || 0)
-        );
-        const netRatio = Math.max(0.5, (100 - tncnRateForPo) / 100);
-        const expectedGrossFromNet =
-          po.partnerType === 'LABOR' && tncnRateForPo > 0 && paidNetFixed > 0
-            ? Math.round(paidNetFixed / netRatio)
-            : undefined;
-        const needsLaborGrossRepair =
-          po.partnerType === 'LABOR' &&
-          tncnRateForPo > 0 &&
-          typeof expectedGrossFromNet === 'number' &&
-          (!existing.laborGrossAmount ||
-            existing.laborGrossAmount <= paidNetFixed ||
-            Math.abs(Math.round(existing.laborGrossAmount * netRatio) - paidNetFixed) > 10);
-        const laborRepairPatch = needsLaborGrossRepair
-          ? {
-              isLaborTncnContract: true,
-              laborGrossAmount: expectedGrossFromNet,
-              laborTncnTaxAmount: Math.max(0, expectedGrossFromNet! - paidNetFixed),
-              laborNetAmount: paidNetFixed,
-            }
-          : {};
-
         if (inst.isPaid && existing.status !== 'PAID') {
           nextRequests.push({
             ...existing,
-            ...laborRepairPatch,
             poNumberDisplay: existing.poNumberDisplay || basis.poDisplay,
             status: 'PAID',
             paidDate: inst.paidDate || existing.paidDate,
@@ -456,13 +401,9 @@ export function syncPaymentRequestsWithPurchaseOrders(
           });
         } else {
           nextRequests.push(
-            existing.poNumberDisplay && !needsLaborGrossRepair
+            existing.poNumberDisplay
               ? existing
-              : {
-                  ...existing,
-                  ...laborRepairPatch,
-                  poNumberDisplay: existing.poNumberDisplay || basis.poDisplay,
-                }
+              : { ...existing, poNumberDisplay: basis.poDisplay }
           );
         }
       } else if (existing.status === 'DRAFT') {
@@ -575,7 +516,6 @@ export function syncPaymentRequestsWithPurchaseOrders(
 
         markIfChanged('projectTitleHeader', existing.projectTitleHeader, nextHeader);
         markIfChanged('contractNumber', existing.contractNumber, basis.contractNumber);
-        markIfChanged('contractDate', existing.contractDate, basis.contractDate);
         markIfChanged('partnerName', existing.partnerName, po.partnerName);
         markIfChanged('contractTotalAmount', existing.contractTotalAmount, basis.contractTotalAmount);
         markIfChanged('installmentPercent', existing.installmentPercent, instPercent);
@@ -592,7 +532,6 @@ export function syncPaymentRequestsWithPurchaseOrders(
           projectTitleHeader: nextHeader,
           basisType: basis.basisType,
           contractNumber: basis.contractNumber,
-          contractDate: basis.contractDate,
           partnerName: po.partnerName,
           contractTotalAmount: basis.contractTotalAmount,
           installmentPercent: instPercent,
@@ -615,13 +554,6 @@ export function syncPaymentRequestsWithPurchaseOrders(
           accountantApprovedForPrint: financialOrPartnerChanged
             ? false
             : existing.accountantApprovedForPrint,
-          ...(financialOrPartnerChanged
-            ? {
-                dnttInlineHtml: undefined,
-                dnttInlineEditedBy: undefined,
-                dnttInlineEditedAt: undefined,
-              }
-            : {}),
         });
       } else {
         nextRequests.push({
@@ -859,22 +791,6 @@ export function upsertPaymentRequestDetails(
     requestDate: nextRequestDate,
     paidDate: nextPaidDate,
     voucherNumber: nextVoucherNumber || undefined,
-    dnttInlineHtml:
-      updates.dnttInlineHtml !== undefined
-        ? updates.dnttInlineHtml || undefined
-        : existing.dnttInlineHtml,
-    dnttInlineEditedBy:
-      updates.dnttInlineHtml !== undefined
-        ? updates.dnttInlineHtml
-          ? actor.name
-          : undefined
-        : existing.dnttInlineEditedBy,
-    dnttInlineEditedAt:
-      updates.dnttInlineHtml !== undefined
-        ? updates.dnttInlineHtml
-          ? nowIso
-          : undefined
-        : existing.dnttInlineEditedAt,
     postCompletionEditedFields: Array.from(editedKeys),
     editHistory: [...changedFields, ...existing.editHistory],
     updatedAt: nowIso,
@@ -1248,23 +1164,10 @@ export function confirmPaymentRequestPaid(
     }
   }
 
-  const balancedInstallments =
-    typeof targetPo.finalSettlementAmount === 'number'
-      ? recalculateFinalInstallmentForSettlement(
-          nextInstallments,
-          targetPo.finalSettlementAmount,
-          poTotal
-        )
-      : nextInstallments;
-
   // Keep original poNumber and revision completely untouched!
   const updatedPo: PurchaseOrder = {
     ...targetPo,
-    installments: balancedInstallments,
-    paymentStages: balancedInstallments,
-    contractInlineHtml: undefined,
-    contractInlineEditedBy: undefined,
-    contractInlineEditedAt: undefined,
+    installments: nextInstallments,
     updatedAt: nowIso,
   };
 
@@ -1328,14 +1231,9 @@ export function getCompletedPendingPaymentRequests(project: Project): PaymentReq
 export interface PriorPaidInstallmentDetail {
   id: string;
   label: string;
-  /** Số tiền đợt trước trên hệ quy chiếu Gross (với VAT là sau VAT) */
   amount: number;
-  /** Số tiền thực chi Net của đợt trước (với VAT bằng amount) */
-  netAmount?: number;
   paidDate?: string;
   poNumber?: string;
-  /** True nếu đợt trước đã được Kế toán xác nhận Đã thanh toán; false nếu mới tạm ứng / lên ĐNTT */
-  isPaid?: boolean;
 }
 
 export interface AddendumContractDetail {
@@ -1366,12 +1264,10 @@ export interface FinalSettlementDnttBreakdown {
   hasAddendums: boolean;
   /** Chi tiết từng Phụ lục HĐ phát sinh */
   addendums: AddendumContractDetail[];
-  /** (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3) (Gross / sau VAT) */
+  /** (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3) */
   totalFinalSettlement: number;
-  /** (5) Tổng giá trị đã Tạm ứng / Thanh toán các đợt trước (hệ quy chiếu Gross / sau VAT) */
+  /** (5) Tổng giá trị đã Tạm ứng / Thanh toán các đợt trước (không bao gồm đợt hiện tại) */
   priorPaidTotal: number;
-  /** Tổng số tiền thực chi Net đã trả các đợt trước (dùng đối chiếu Net trừ Net cho HĐGKTG) */
-  priorPaidNetTotal: number;
   /** Chi tiết từng đợt đã chi trước đó */
   priorPaidItems: PriorPaidInstallmentDetail[];
   /** Chuỗi tóm tắt chi tiết các đợt đã chi (VD: "Đợt 1 đã chi 20.055.600 VND (ngày 05/06/2026)") */
@@ -1467,7 +1363,6 @@ export function computeFinalSettlementDnttBreakdown(
       addendums: [],
       totalFinalSettlement: base,
       priorPaidTotal: 0,
-      priorPaidNetTotal: 0,
       priorPaidItems: [],
       priorPaidDetailText: '',
       warrantyRetentionAmount: 0,
@@ -1502,33 +1397,18 @@ export function computeFinalSettlementDnttBreakdown(
   const addendumTotal = addendums.reduce((s, a) => s + a.amount, 0);
   const hasAddendums = addendums.length > 0 && addendumTotal !== 0;
 
-  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc (luôn đối chiếu trên nền GROSS cho HĐ Nhân công)
-  const hasExplicitOverride =
-    override !== undefined && override.actualBaseAcceptanceAmount !== undefined;
-  const rawAcceptance = hasExplicitOverride
-    ? override.actualBaseAcceptanceAmount
-    : rootFin.hasFinalSettlement
-    ? rootFin.finalSettlementAmount!
-    : null;
+  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc
+  const rawAcceptance =
+    override && override.actualBaseAcceptanceAmount !== undefined
+      ? override.actualBaseAcceptanceAmount
+      : rootFin.hasFinalSettlement
+      ? rootFin.finalSettlementAmount!
+      : null;
 
-  const normalizedAcceptance =
+  const actualBaseAcceptanceAmount =
     typeof rawAcceptance === 'number' && Number.isFinite(rawAcceptance) && rawAcceptance >= 0
-      ? normalizeLaborSettlementToGross(rootPo, rawAcceptance, baseContractAmount)
+      ? Math.round(rawAcceptance)
       : baseContractAmount;
-
-  // Khi PO gốc đã chốt finalSettlementAmount và có PO Phụ lục (-VO-01), giá trị quyết toán đã là tổng cuối cùng của gói,
-  // không cộng thêm addendumTotal lần thứ 2 để tránh đếm trùng.
-  const isAuthoritativeGrandTotal =
-    !hasExplicitOverride && rootFin.hasFinalSettlement && addendumTotal !== 0;
-
-  // (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
-  const totalFinalSettlement = isAuthoritativeGrandTotal
-    ? Math.max(0, normalizedAcceptance)
-    : Math.max(0, normalizedAcceptance + addendumTotal);
-
-  const actualBaseAcceptanceAmount = isAuthoritativeGrandTotal
-    ? Math.max(0, totalFinalSettlement - addendumTotal)
-    : normalizedAcceptance;
 
   const volumeAdjustmentDelta = actualBaseAcceptanceAmount - baseContractAmount;
   const hasVolumeAdjustment = volumeAdjustmentDelta !== 0;
@@ -1538,7 +1418,13 @@ export function computeFinalSettlementDnttBreakdown(
     ''
   ).trim();
 
-  // (5) Các đợt đã Tạm ứng / Thanh toán trước đó (Cộng dồn TẤT CẢ các đợt đứng TRƯỚC đợt đang xem)
+  // (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
+  const totalFinalSettlement = Math.max(
+    0,
+    baseContractAmount + volumeAdjustmentDelta + addendumTotal
+  );
+
+  // (5) Các đợt đã Tạm ứng / Thanh toán trước đó (CHỈ đếm các đợt đứng TRƯỚC đợt đang xem)
   const currentPo = allPos.find((p) => p.id === paymentRequest.poId) ?? po;
   const currentInstIdx = currentPo.installments.findIndex(
     (x) => x.id === paymentRequest.installmentId
@@ -1546,27 +1432,18 @@ export function computeFinalSettlementDnttBreakdown(
 
   const packagePos = [rootPo, ...childAddendumPos];
   const priorPaidItems: PriorPaidInstallmentDetail[] = [];
-  const countedPriorPrIds = new Set<string>();
-  const countedInstallmentKeys = new Set<string>();
-  const currentReqOrder =
-    currentInstIdx >= 0 ? currentInstIdx + 1 : Math.max(1, Number(paymentRequest.installmentOrder) || 1);
-
   for (const pkgPo of packagePos) {
     const pkgFin = pkgPo.id === rootPo.id ? rootFin : computePoFinancials(pkgPo);
-    const pkgTncnRate = pkgPo.partnerType === 'LABOR' ? resolveLaborTncnRateForPo(pkgPo) : 0;
-    const pkgNetBased = detectLaborInstallmentsNetBased(pkgPo, pkgFin, pkgTncnRate);
-    const isSamePoAsRequest = pkgPo.id === paymentRequest.poId;
-
     for (let i = 0; i < pkgFin.installments.length; i++) {
       const inst = pkgFin.installments[i];
-      if (isSamePoAsRequest) {
+      if (pkgPo.id === paymentRequest.poId) {
         if (inst.id === paymentRequest.installmentId) {
           continue;
         }
         if (currentInstIdx >= 0 && i >= currentInstIdx) {
           continue;
         }
-        if (currentInstIdx < 0 && i + 1 >= currentReqOrder) {
+        if (currentInstIdx < 0 && i + 1 >= paymentRequest.installmentOrder) {
           continue;
         }
       }
@@ -1574,96 +1451,43 @@ export function computeFinalSettlementDnttBreakdown(
         (r) =>
           r.id !== paymentRequest.id &&
           r.poId === pkgPo.id &&
-          r.status === 'PAID' &&
-          (r.installmentId === inst.id ||
-            (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
+          r.installmentId === inst.id &&
+          r.status === 'PAID'
       );
-      const matchedAnyPr =
-        matchedPaidPr ??
-        allReqs.find(
-          (r) =>
-            r.id !== paymentRequest.id &&
-            r.poId === pkgPo.id &&
-            (r.installmentId === inst.id ||
-              (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
-        );
-
-      // Khi xem ĐNTT Đợt k (k >= 2) của cùng PO: BẮT BUỘC cộng dồn mọi đợt trước đó (Đợt 1 ... Đợt k-1)
-      // kể cả khi đợt trước mới lập ĐNTT tạm ứng / chưa tick PAID, tuyệt đối không để 0 VND khi đã có Đợt 1.
-      const shouldIncludePrior = isSamePoAsRequest || inst.isPaid || Boolean(matchedPaidPr);
-      if (shouldIncludePrior) {
-        if (matchedAnyPr) countedPriorPrIds.add(matchedAnyPr.id);
-        countedInstallmentKeys.add(`${pkgPo.id}:${inst.id}`);
-        const resolved = resolveLaborInstallmentGrossAndNet({
-          po: pkgPo,
-          instAmount: inst.computedAmount,
-          matchedPr: matchedAnyPr,
-          tncnRate: pkgTncnRate,
-          installmentsAppearNetBased: pkgNetBased,
-        });
-        if (resolved.gross > 0) {
+      if (inst.isPaid || matchedPaidPr) {
+        const isPkgLabor = pkgPo.partnerType === 'LABOR';
+        const pkgRatio = Math.max(0.5, (100 - resolveLaborTncnRateForPo(pkgPo)) / 100);
+        const paidAmt = isPkgLabor
+          ? Math.max(
+              0,
+              Math.round(
+                inst.computedAmount ||
+                  matchedPaidPr?.laborGrossAmount ||
+                  Math.round((matchedPaidPr?.actualPaymentAmount || 0) / pkgRatio)
+              )
+            )
+          : Math.max(
+              0,
+              Math.round(
+                matchedPaidPr?.actualPaymentAmount ||
+                  matchedPaidPr?.requestedAmount ||
+                  inst.computedAmount
+              )
+            );
+        if (paidAmt > 0) {
           const shortLabel = inst.label?.trim() || `Đợt ${i + 1}`;
           priorPaidItems.push({
             id: `${pkgPo.id}:${inst.id}`,
             label: pkgPo.isAddendum ? `${shortLabel} (${pkgPo.poNumber})` : shortLabel,
-            amount: resolved.gross,
-            netAmount: resolved.net,
+            amount: paidAmt,
             paidDate: matchedPaidPr?.paidDate || inst.paidDate,
             poNumber: pkgPo.poNumber,
-            isPaid: Boolean(inst.isPaid || matchedPaidPr),
           });
         }
       }
     }
-
-    // Quét bổ sung mọi phiếu ĐNTT đợt trước gắn cùng PO (kể cả đợt tách đột xuất / legacy chưa khớp installmentId)
-    // để Lũy kế các đợt trước KHÔNG BAO GIỜ bị sót khi đã có Đợt 1.
-    for (const r of allReqs) {
-      if (
-        r.id === paymentRequest.id ||
-        r.poId !== pkgPo.id ||
-        countedPriorPrIds.has(r.id)
-      ) {
-        continue;
-      }
-      if (r.installmentId && countedInstallmentKeys.has(`${pkgPo.id}:${r.installmentId}`)) {
-        continue;
-      }
-      if (isSamePoAsRequest) {
-        if (r.installmentOrder >= currentReqOrder) {
-          continue;
-        }
-      } else if (r.status !== 'PAID') {
-        continue;
-      }
-      countedPriorPrIds.add(r.id);
-      const resolved = resolveLaborInstallmentGrossAndNet({
-        po: pkgPo,
-        instAmount: r.laborGrossAmount || r.actualPaymentAmount || r.requestedAmount || 0,
-        matchedPr: r,
-        tncnRate: pkgTncnRate,
-        installmentsAppearNetBased: false,
-      });
-      if (resolved.gross > 0) {
-        const shortLabel = r.installmentLabel?.trim() || `Đợt ${r.installmentOrder}`;
-        priorPaidItems.push({
-          id: `${pkgPo.id}:pr:${r.id}`,
-          label: pkgPo.isAddendum ? `${shortLabel} (${pkgPo.poNumber})` : shortLabel,
-          amount: resolved.gross,
-          netAmount: resolved.net,
-          paidDate: r.paidDate,
-          poNumber: pkgPo.poNumber,
-          isPaid: r.status === 'PAID',
-        });
-      }
-    }
   }
-
   const priorPaidTotal = priorPaidItems.reduce((s, item) => s + item.amount, 0);
-  const priorPaidNetTotal = priorPaidItems.reduce(
-    (s, item) => s + (item.netAmount ?? item.amount),
-    0
-  );
   const priorPaidDetailText = priorPaidItems
     .map((item) => {
       const dateStr = item.paidDate
@@ -1671,12 +1495,7 @@ export function computeFinalSettlementDnttBreakdown(
           ? ` (ngày ${item.paidDate.slice(8, 10)}/${item.paidDate.slice(5, 7)}/${item.paidDate.slice(0, 4)})`
           : ` (ngày ${item.paidDate})`
         : '';
-      const netNote =
-        typeof item.netAmount === 'number' && item.netAmount > 0 && item.netAmount !== item.amount
-          ? ` (Net: ${new Intl.NumberFormat('vi-VN').format(item.netAmount)} VND)`
-          : '';
-      const verb = item.isPaid === false ? 'đã tạm ứng/đề nghị' : 'đã chi';
-      return `${item.label} ${verb} ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${netNote}${dateStr}`;
+      return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${dateStr}`;
     })
     .join('; ');
 
@@ -1691,37 +1510,31 @@ export function computeFinalSettlementDnttBreakdown(
       ? Math.round((totalFinalSettlement * warrantyRetentionPercent) / 100)
       : 0;
 
-  // (7) Giá trị thanh toán quyết toán lần này (hệ quy chiếu Gross / sau VAT)
+  // (7) Giá trị thanh toán quyết toán lần này
   const computedThisTime = Math.max(
     0,
     totalFinalSettlement - priorPaidTotal - warrantyRetentionAmount
   );
 
   const isLabor = Boolean(paymentRequest.isLaborTncnContract || po.partnerType === 'LABOR');
-  const currentTncnRate = isLabor ? resolveLaborTncnRateForPo(po) : 0;
-  const currentNetRatio = Math.max(0.5, (100 - currentTncnRate) / 100);
-  const currentInstFin =
-    currentInstIdx >= 0 ? computePoFinancials(currentPo).installments[currentInstIdx] : undefined;
-  const currentRawNetOrStd = Math.max(
-    0,
-    Math.round(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0)
-  );
-  const currentStoredGross = Math.max(0, Math.round(paymentRequest.laborGrossAmount || 0));
-  const currentStoredGrossValid =
-    currentStoredGross > currentRawNetOrStd &&
-    Math.abs(Math.round(currentStoredGross * currentNetRatio) - currentRawNetOrStd) <= 10;
-
+  const currentInstFin = currentInstIdx >= 0 ? computePoFinancials(currentPo).installments[currentInstIdx] : undefined;
   const currentEquivalentGross =
     typeof override?.currentInstallmentAmountOverride === 'number' &&
     Number.isFinite(override.currentInstallmentAmountOverride) &&
     override.currentInstallmentAmountOverride >= 0
       ? Math.round(override.currentInstallmentAmountOverride)
-      : isLabor && currentTncnRate > 0
-      ? currentStoredGrossValid
-        ? currentStoredGross
-        : currentRawNetOrStd > 0
-        ? Math.round(currentRawNetOrStd / currentNetRatio)
-        : Math.max(0, Math.round(currentInstFin?.computedAmount || 0))
+      : isLabor
+      ? Math.max(
+          0,
+          Math.round(
+            paymentRequest.laborGrossAmount ||
+              currentInstFin?.computedAmount ||
+              Math.round(
+                (paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0) /
+                  Math.max(0.5, (100 - resolveLaborTncnRateForPo(po)) / 100)
+              )
+          )
+        )
       : Math.max(
           0,
           Math.round(
@@ -1732,21 +1545,16 @@ export function computeFinalSettlementDnttBreakdown(
           )
         );
 
-  const remainingUnpaidAfterThis = isFinalStage
-    ? 0
-    : Math.max(
-        0,
-        totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
-      );
+  const remainingUnpaidAfterThis = Math.max(
+    0,
+    totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
+  );
 
   const isMultiInstallmentView = Boolean(
     isFinalStage ||
       paymentRequest.installmentOrder >= 2 ||
       currentInstIdx >= 1 ||
       priorPaidItems.length > 0 ||
-      currentPo.installments.length >= 2 ||
-      hasVolumeAdjustment ||
-      hasAddendums ||
       paymentRequest.isAdHocSplit
   );
 
@@ -1763,7 +1571,6 @@ export function computeFinalSettlementDnttBreakdown(
     addendums,
     totalFinalSettlement,
     priorPaidTotal,
-    priorPaidNetTotal,
     priorPaidItems,
     priorPaidDetailText,
     warrantyRetentionAmount,

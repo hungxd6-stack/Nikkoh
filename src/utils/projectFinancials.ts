@@ -693,7 +693,6 @@ export function calculateProjectFinancials(
   let netActualSpent = 0;
   let netCommittedSpend = 0;
   let inputVatDeducted = 0;
-  let group1PoEffectiveCost = 0;
 
   const addToBucket = (bucket: CostAccountingBucket, amount: number) => {
     if (amount <= 0) return;
@@ -725,11 +724,7 @@ export function calculateProjectFinancials(
     netActualSpent += paidStripped.netAmount;
     netCommittedSpend += committedStripped.netAmount;
 
-    // Nếu dòng PO/KT-02 đã chốt Giá trị Quyết toán cuối cùng (hasFinalSettlement), luôn dùng giá trị quyết toán
-    // để Lợi nhuận thực tế & Quỹ thưởng cập nhật tức thì ngay cả khi dự án đã COMPLETED nhưng còn đợt cuối chưa chi hết.
-    const usePaidOnly = isCompleted && !metrics.hasFinalSettlement;
-    const effectiveStripped = usePaidOnly ? paidStripped : committedStripped;
-    group1PoEffectiveCost += usePaidOnly ? metrics.paidTotal : metrics.effectiveBaseline;
+    const effectiveStripped = isCompleted ? paidStripped : committedStripped;
     inputVatDeducted += effectiveStripped.inputVatAmount;
 
     const bucket = classifyCostAccountingBucket(
@@ -802,7 +797,7 @@ export function calculateProjectFinancials(
   // Công thức đối trừ tổng thể bắt buộc: Dự chi = Math.max(0, Tổng Cam Kết Chi Dự Án - Thực chi)
   // Đảm bảo tuyệt đối Thực chi + Dự chi === Tổng Cam Kết Chi Dự Án, không bao giờ cộng thừa
   const totalProjectedPayable = Math.max(0, totalCommittedSpend - totalActualSpent);
-  const effectiveTotalCost = Math.max(0, Math.round(group1PoEffectiveCost) + nonPoActualPaid);
+  const effectiveTotalCost = isCompleted ? totalActualSpent : totalCommittedSpend;
 
   const netProjectedPayable = Math.max(0, netCommittedSpend - netActualSpent);
   const netEffectiveTotalCost =

@@ -15,13 +15,10 @@ import { decodeRtfHexByte, normalizeVietnameseNFC } from './vietnameseNfc.ts';
 const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache danh sách model sống trong 30 phút
 
-const DEAD_OR_RETIRED_MODEL_RE =
-  /^(?:gemini-1\.5-|gemini-2\.0-|gemini-2\.5-|gemini-3\.5-flash-lite$|gemini-4-argon$|gemini-pro$)/i;
-
 export const GEMINI_FALLBACK_SEED_MODELS = [
+  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.5-flash',
-  'gemini-4-hydrogen',
   'gemini-4-carbon',
 ] as const;
 
@@ -162,16 +159,15 @@ export async function getActiveGeminiModels(
             const rawName = (m.name || '').replace(/^models\//i, '').trim();
             if (!/^gemini/i.test(rawName)) return false;
             if (excludedKeywordRe.test(rawName)) return false;
-            if (DEAD_OR_RETIRED_MODEL_RE.test(rawName)) return false;
             return true;
           })
           .map((m) => (m.name || '').replace(/^models\//i, '').trim());
 
-        // Chỉ giữ các model sống thế hệ Gemini 3+ (flash-lite & flash luôn đứng đầu, carbon/pro đứng cuối)
+        // Ưu tiên giữ mọi model flash đang hoạt động và thế hệ Gemini 3+ (flash-lite & flash luôn đứng đầu)
         const modernItems = validItems.filter((name) => {
           const lowerName = name.toLowerCase();
           const vm = lowerName.match(/^gemini-(\d+)/);
-          return !vm || Number(vm[1]) >= 3;
+          return !vm || Number(vm[1]) >= 3 || (Number(vm[1]) >= 2 && lowerName.includes('flash'));
         });
 
         const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(
@@ -455,96 +451,9 @@ function detectMimeFromBase64Signature(
   return currentMime;
 }
 
-const MAX_AI_IMAGE_WIDTH_PX = 1200;
-const AI_IMAGE_JPEG_QUALITY = 0.8;
-
-/**
- * Tự động nén nhẹ ảnh chụp / ảnh scan về chiều ngang tối đa 1200px (JPEG quality 0.8)
- * để tiết kiệm dung lượng truyền tải & tăng tốc độ đọc AI lên 2–3 giây.
- * Giữ nguyên PDF hoặc ảnh đã nhỏ gọn; an toàn tuyệt đối ngoài môi trường trình duyệt.
- */
-async function compressImagePayloadToMaxWidth(
-  payload: InlineDocumentPayload,
-  maxWidth = MAX_AI_IMAGE_WIDTH_PX,
-  quality = AI_IMAGE_JPEG_QUALITY
-): Promise<InlineDocumentPayload> {
-  if (!payload.mimeType.toLowerCase().startsWith('image/')) {
-    return payload;
-  }
-  if (
-    typeof document === 'undefined' ||
-    typeof Image === 'undefined' ||
-    typeof window === 'undefined'
-  ) {
-    return payload;
-  }
-
-  return new Promise((resolve) => {
-    try {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const origW = img.naturalWidth || img.width;
-          const origH = img.naturalHeight || img.height;
-          if (!origW || !origH) {
-            resolve(payload);
-            return;
-          }
-
-          const needsResize = origW > maxWidth;
-          const isHeavyNonJpeg =
-            payload.mimeType.toLowerCase() !== 'image/jpeg' && payload.data.length > 220_000;
-          const isHeavyJpeg = payload.data.length > 420_000;
-
-          if (!needsResize && !isHeavyNonJpeg && !isHeavyJpeg) {
-            resolve(payload);
-            return;
-          }
-
-          const targetW = needsResize ? maxWidth : origW;
-          const targetH = Math.max(1, Math.round((origH * targetW) / origW));
-
-          const canvas = document.createElement('canvas');
-          canvas.width = targetW;
-          canvas.height = targetH;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(payload);
-            return;
-          }
-          // Tô nền trắng cho PNG/WEBP trong suốt trước khi xuất JPEG
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-
-          const dataUrl = canvas.toDataURL('image/jpeg', quality);
-          const commaIdx = dataUrl.indexOf(',');
-          if (commaIdx <= 0) {
-            resolve(payload);
-            return;
-          }
-          const compressedBase64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
-          if (compressedBase64.length > 64 && compressedBase64.length < payload.data.length) {
-            resolve({ mimeType: 'image/jpeg', data: compressedBase64 });
-            return;
-          }
-          resolve(payload);
-        } catch {
-          resolve(payload);
-        }
-      };
-      img.onerror = () => resolve(payload);
-      img.src = `data:${payload.mimeType};base64,${payload.data}`;
-    } catch {
-      resolve(payload);
-    }
-  });
-}
-
 /**
  * Chuyển đổi mọi nguồn ảnh/PDF (File mới chọn, Blob, chuỗi Data URL Base64, chuỗi Base64 thuần,
  * hoặc URL Supabase Storage `https://...`) sang `{ mimeType, data }` sạch để gửi cho Gemini Vision (`inlineData`).
- * Tự động nén nhẹ ảnh về tối đa 1200px (JPEG 0.8) để đọc nhanh 2–3 giây.
  */
 export async function imageSourceToBase64(
   src?: File | Blob | string | null,
@@ -561,7 +470,7 @@ export async function imageSourceToBase64(
       data,
       normalizeMimeType(src.type, fileName, fallbackMimeType)
     );
-    return compressImagePayloadToMaxWidth({ mimeType, data });
+    return { mimeType, data };
   }
 
   if (typeof src !== 'string') return null;
@@ -579,7 +488,7 @@ export async function imageSourceToBase64(
       cleanData,
       normalizeMimeType(dataUrlMatch[1], '', fallbackMimeType)
     );
-    return compressImagePayloadToMaxWidth({ mimeType, data: cleanData });
+    return { mimeType, data: cleanData };
   }
 
   // 2. URL từ Supabase Storage / HTTP(S) / blob: / đường dẫn tương đối
@@ -601,7 +510,7 @@ export async function imageSourceToBase64(
         data,
         normalizeMimeType(headerType, trimmed, fallbackMimeType)
       );
-      return compressImagePayloadToMaxWidth({ mimeType, data });
+      return { mimeType, data };
     } catch {
       return null;
     }
@@ -610,10 +519,10 @@ export async function imageSourceToBase64(
   // 3. Chuỗi Base64 thuần (không có prefix data:)
   const rawCandidate = trimmed.replace(/\s+/g, '');
   if (rawCandidate.length >= 32 && /^[A-Za-z0-9+/=]+$/.test(rawCandidate)) {
-    return compressImagePayloadToMaxWidth({
+    return {
       mimeType: detectMimeFromBase64Signature(rawCandidate, fallbackMimeType),
       data: rawCandidate,
-    });
+    };
   }
 
   return null;
@@ -653,16 +562,11 @@ export type GeminiRestPart =
   | { inlineData: { mimeType: string; data: string } }
   | { fileData: { mimeType: string; fileUri: string } };
 
-export interface InlineFileWithLabel extends InlineDocumentPayload {
-  label?: string;
-}
-
 export interface SmartAnalyzeParams {
   file?: File | Blob;
   fileName?: string;
   documentText?: string;
   filePayload?: InlineDocumentPayload;
-  inlineFiles?: InlineFileWithLabel[];
   prompt: string;
   responseSchema?: Record<string, unknown>;
   fastMode?: boolean;
@@ -1148,7 +1052,7 @@ export async function deleteGeminiUploadedFile(
   }
 }
 
-const RATE_LIMIT_RETRY_DELAYS_MS = [2000, 4000, 6000] as const;
+const RATE_LIMIT_RETRY_DELAYS_MS = [3000, 6000, 9000] as const;
 
 async function callGeminiVisionDirectRest(params: {
   apiKey: string;
@@ -1220,21 +1124,13 @@ async function callGeminiVisionDirectRest(params: {
       if (!res.ok) {
         const apiMsg = payload?.error?.message || `HTTP ${res.status}`;
         if (
-          res.status === 402 ||
-          /PAYMENT_REQUIRED|BILLING/i.test(apiMsg)
-        ) {
-          return {
-            outcome: 'fatal',
-            error: `Lỗi thanh toán/hạn mức API (HTTP 402 - ${modelName}): ${apiMsg}`,
-          };
-        }
-        if (
           res.status === 403 ||
           /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
         ) {
           return {
             outcome: 'fatal',
-            error: `Lỗi xác thực API Key (HTTP 403 - ${modelName}): ${apiMsg}`,
+            error:
+              'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trên Vercel Settings / Settings > Secrets.',
           };
         }
         if (
@@ -1261,14 +1157,14 @@ async function callGeminiVisionDirectRest(params: {
             transient: true,
             error:
               res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)
-                ? `Lỗi hạn mức Gemini API (HTTP 429 - ${modelName}): ${apiMsg}`
-                : `Model ${modelName} tạm quá tải (HTTP 503): ${apiMsg}`,
+                ? 'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây.'
+                : `Model ${modelName} tạm quá tải (503 UNAVAILABLE): ${apiMsg}`,
           };
         }
         return {
           outcome: 'retryable',
           transient: false,
-          error: `Lỗi Gemini Vision (HTTP ${res.status} - ${modelName}): ${apiMsg}`,
+          error: `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`,
         };
       }
 
@@ -1577,10 +1473,65 @@ async function tryBackendGeminiAnalyze(
   return { handled: true, ok: false, error: lastError };
 }
 
+async function tryBackendExtractEndpoint(
+  path: '/api/extract-cccd' | '/api/extract-quotation',
+  body: Record<string, unknown>
+): Promise<BackendCallOutcome> {
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    // Khi deploy tĩnh trên Vercel không có server.ts hoặc route trả HTML SPA fallback -> fallback sang Gemini Vision trực tiếp
+    if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
+      return { handled: false, ok: false };
+    }
+
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      data?: Record<string, unknown>;
+      error?: string;
+      code?: string;
+    } | null;
+
+    if (!json) {
+      return { handled: false, ok: false };
+    }
+
+    if (res.status === 503 || json.code === 'MISSING_API_KEY') {
+      return {
+        handled: false,
+        ok: false,
+        missingKey: true,
+        error: json.error,
+      };
+    }
+
+    if (!res.ok || !json.ok || !json.data) {
+      return {
+        handled: true,
+        ok: false,
+        error: json.error || 'Không thể xử lý yêu cầu AI lúc này.',
+      };
+    }
+
+    return {
+      handled: true,
+      ok: true,
+      data: json.data,
+    };
+  } catch {
+    return { handled: false, ok: false };
+  }
+}
+
 /**
- * Đọc dữ liệu từ ảnh CCCD 2 mặt (mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) trong DUY NHẤT 1 lần gọi Single-Pass
- * đi qua bộ xử lý trung tâm `analyzeAnyDocumentSmart` (tự động nén ảnh <= 1200px, chọn model Flash sống qua
- * `getActiveGeminiModels`, tự động retry 2s -> 4s -> 6s và hiển thị mã lỗi chi tiết 402/404/429/503 nếu lỗi).
+ * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (tự động chọn model sống qua getActiveGeminiModels).
+ * Tự động chuyển File mới chọn, chuỗi Base64 và URL Supabase Storage sang `inlineData`.
+ * Hoạt động ổn định 100% trên cả Google AI Studio (backend proxy) lẫn Vercel (serverless hoặc VITE_GEMINI_API_KEY).
  */
 export async function parseCccdWithGeminiVision(params: {
   frontFile?: File | null;
@@ -1602,41 +1553,65 @@ export async function parseCccdWithGeminiVision(params: {
       };
     }
 
-    const inlineFiles: InlineFileWithLabel[] = [];
-    if (frontImage) {
-      inlineFiles.push({
-        label: 'Ảnh CCCD / Thẻ Căn cước MẶT TRƯỚC (Front side):',
-        mimeType: frontImage.mimeType,
-        data: frontImage.data,
-      });
-    }
-    if (backImage) {
-      inlineFiles.push({
-        label: 'Ảnh CCCD / Thẻ Căn cước MẶT SAU (Back side):',
-        mimeType: backImage.mimeType,
-        data: backImage.data,
-      });
-    }
-
-    const analyzeRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
-      fileName: 'cccd-2-mat.jpg',
-      inlineFiles,
-      prompt: CCCD_VISION_PROMPT,
-      responseSchema: CCCD_REST_RESPONSE_SCHEMA,
-      fastMode: true,
-      timeoutMs: DIRECT_VISION_TIMEOUT_MS,
+    // Bước 1: Ưu tiên gọi backend API (/api/extract-cccd trên AI Studio hoặc Vercel Serverless)
+    const backend = await tryBackendExtractEndpoint('/api/extract-cccd', {
+      frontImage: frontImage ?? undefined,
+      backImage: backImage ?? undefined,
     });
 
-    if (!analyzeRes.ok || !analyzeRes.data) {
-      return {
-        ok: false,
-        error:
-          analyzeRes.error ||
-          'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
-      };
-    }
+    let rawData: Record<string, unknown> | undefined;
 
-    const rawData = analyzeRes.data;
+    if (backend.handled) {
+      if (!backend.ok || !backend.data) {
+        return {
+          ok: false,
+          error:
+            backend.error ||
+            'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
+        };
+      }
+      rawData = backend.data;
+    } else {
+      // Bước 2: Fallback trực tiếp sang Gemini Vision với VITE_GEMINI_API_KEY (khi chạy static Vercel)
+      const apiKey = resolveGeminiApiKey();
+      if (!apiKey) {
+        return {
+          ok: false,
+          error: MISSING_GEMINI_KEY_MESSAGE,
+        };
+      }
+
+      const parts: GeminiRestPart[] = [];
+      if (frontImage) {
+        parts.push({
+          text: 'Ảnh CCCD / Thẻ Căn cước MẶT TRƯỚC (Front side):',
+        });
+        parts.push({ inlineData: frontImage });
+      }
+      if (backImage) {
+        parts.push({
+          text: 'Ảnh CCCD / Thẻ Căn cước MẶT SAU (Back side):',
+        });
+        parts.push({ inlineData: backImage });
+      }
+      parts.push({ text: CCCD_VISION_PROMPT });
+
+      const direct = await callGeminiVisionDirectRest({
+        apiKey,
+        parts,
+        responseSchema: CCCD_REST_RESPONSE_SCHEMA,
+      });
+
+      if (!direct.ok || !direct.data) {
+        return {
+          ok: false,
+          error:
+            direct.error ||
+            'Không thể nhận diện thông tin từ ảnh CCCD. Vui lòng nhập tay hoặc tải ảnh rõ nét hơn.',
+        };
+      }
+      rawData = direct.data;
+    }
 
     const sanitized = sanitizeExtractedCccdData(
       rawData as Partial<Record<keyof ExtractedCccdData, unknown>>
@@ -1669,229 +1644,10 @@ export async function parseCccdWithGeminiVision(params: {
 }
 
 const IGNORED_EXCEL_SHEET_REGEX =
-  /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n|\bsample\b|m[aẫ]u\s*c[uũ]/i;
-
-// Các sheet bóc tách khối lượng kỹ thuật thô (KL-03, Tầng 8, 9, 10..., bản vẽ, bóc tách chi tiết)
-const RAW_TECHNICAL_TAKEOFF_SHEET_REGEX =
-  /\bkl[\s._-]*0?3\b|\bkl[\s._-]*0?[12]\b|b[oó]c\s*t[aá]ch|take\s*off|kh[oố]i\s*l[uư][oợ]ng\s*chi\s*ti[eế]t|\bt[aầ]ng\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bfloor\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bl[aầ]u\s*\d+(?:\s*[,&+\-]\s*\d+)*\b|\bt\d+\s*[-,&]\s*t?\d+\b|b[aả]n\s*v[eẽ]|drawing|detail\s*kl|m&e\s*detail/i;
-
-const OFFICIAL_SETTLEMENT_SHEET_REGEX =
-  /final\s*settlement|balance\s*sheet|b[aả]ng\s*so\s*s[aá]nh|b[aả]ng\s*gi[aá]\s*tr[iị]\s*quy[eế]t\s*to[aá]n|b[aả]ng\s*t[oổ]ng\s*h[oợ]p\s*gi[aá]\s*tr[iị]\s*quy[eế]t\s*to[aá]n|\bqt[\s._-]*0?2\.1\b|\bqt[\s._-]*0?2\.2\b|\bcv[\s._-]*0?1\b|quy[eế]t\s*to[aá]n|gi[aấ]y\s*[đd][eề]\s*ngh[iị]\s*thanh\s*to[aá]n|nikkoh/i;
-
-const SETTLEMENT_APPENDIX_SHEET_REGEX =
-  /\bappendix\b|ph[uụ]\s*l[uụ]c|ph[aá]t\s*sinh|variation|extra\s*work|plhd|plh[đd]/i;
+  /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n/i;
 
 const PRIORITY_EXCEL_SHEET_REGEX =
-  /nikkoh|final\s*settlement|balance\s*sheet|b[aả]ng\s*so\s*s[aá]nh|qt[\s._-]*0?2\.[12]|cv[\s._-]*0?1|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|appendix|ph[uụ]\s*l[uụ]c|ti[eế]n\s*[đd][oộ]|schedule|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
-
-export interface ExcelSheetClassification {
-  name: string;
-  idx: number;
-  isHidden: boolean;
-  isIgnoredRef: boolean;
-  isRawTechnical: boolean;
-  isOfficialSettlement: boolean;
-  isSettlementAppendix: boolean;
-  isPriority: boolean;
-  hasNikkohBrand: boolean;
-  settlementScore: number;
-  headerSample: string;
-}
-
-function sampleSheetTopHeaderText(sheet: XLSX.WorkSheet | undefined, maxRows = 18): string {
-  if (!sheet) return '';
-  try {
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-      header: 1,
-      defval: '',
-      blankrows: false,
-      raw: false,
-    });
-    const lines: string[] = [];
-    for (let r = 0; r < Math.min(rows.length, maxRows); r++) {
-      const row = rows[r];
-      if (!Array.isArray(row)) continue;
-      const joined = row
-        .map((c) => String(c ?? '').replace(/\s+/g, ' ').trim())
-        .filter(Boolean)
-        .join(' ');
-      if (joined) lines.push(joined);
-      if (lines.join(' ').length > 1800) break;
-    }
-    return lines.join(' \n ').slice(0, 1800);
-  } catch {
-    return '';
-  }
-}
-
-function normalizeSheetCheckText(text: string): string {
-  return (text || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/gi, 'd')
-    .toUpperCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Phân loại thông minh từng sheet Excel để phục vụ đọc Báo giá & Quyết toán chuẩn Nikkoh:
- * - Ưu tiên cao nhất các sheet quyết toán chính thức: FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH,
- *   BẢNG GIÁ TRỊ QUYẾT TOÁN, QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, hoặc chứa tên NIKKOH.
- * - Loại bỏ các sheet ẩn, sheet bóc tách khối lượng kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và sheet nháp/đơn vị khác.
- */
-export function classifyExcelSheetForSettlement(
-  name: string,
-  idx: number,
-  sheet: XLSX.WorkSheet | undefined,
-  hiddenFlag = 0
-): ExcelSheetClassification {
-  const isHidden = hiddenFlag === 1 || hiddenFlag === 2;
-  const headerSample = sampleSheetTopHeaderText(sheet, 18);
-  const normName = normalizeSheetCheckText(name);
-  const normHeader = normalizeSheetCheckText(headerSample);
-  const combinedNorm = `${normName} ${normHeader}`;
-
-  const hasNikkohBrand = /NIKKOH/.test(combinedNorm);
-  const isRawTechnicalByName = RAW_TECHNICAL_TAKEOFF_SHEET_REGEX.test(name);
-  const isIgnoredByName = IGNORED_EXCEL_SHEET_REGEX.test(name);
-
-  // Kiểm tra sheet nháp / đơn vị khác (không chứa Nikkoh và không phải biểu mẫu quyết toán chuẩn)
-  const isOtherVendorHeader =
-    !hasNikkohBrand &&
-    /(BASIC INTERIOR|BIEN BAC|SAMPLE TEMPLATE|MAU THAM KHAO)/.test(normHeader);
-
-  let settlementScore = 0;
-  if (/\bQT[\s._-]*0?2\.1\b|BANG TONG HOP GIA TRI QUYET TOAN/.test(combinedNorm)) {
-    settlementScore += 130;
-  }
-  if (/\bCV[\s._-]*0?1\b|GIAY DE NGHI THANH TOAN/.test(combinedNorm)) {
-    settlementScore += 125;
-  }
-  if (/FINAL\s*SETTLEMENT/.test(combinedNorm)) {
-    settlementScore += 125;
-  }
-  if (/BALANCE\s*SHEET|BANG\s*SO\s*SANH/.test(combinedNorm)) {
-    settlementScore += 120;
-  }
-  if (/BANG\s*GIA\s*TRI\s*QUYET\s*TOAN|BANG\s*QUYET\s*TOAN/.test(combinedNorm)) {
-    settlementScore += 110;
-  }
-  if (/\bQT[\s._-]*0?2\.2\b/.test(combinedNorm)) {
-    settlementScore += 95;
-  }
-  if (/QUYET\s*TOAN|SETTLEMENT/.test(normName)) {
-    settlementScore += 85;
-  } else if (/QUYET\s*TOAN|SETTLEMENT/.test(normHeader)) {
-    settlementScore += 55;
-  }
-  if (hasNikkohBrand) {
-    settlementScore += 45;
-  }
-  if (/SLHD|SLTT|GRAND\s*TOTAL|DISCOUNT/.test(normHeader)) {
-    settlementScore += 35;
-  }
-  if (/(CONTRACT|HOP DONG).*(ACTUAL|THUC TE).*(DIFFERENCE|CHENH LECH)/.test(normHeader)) {
-    settlementScore += 60;
-  }
-
-  const isSettlementAppendix =
-    SETTLEMENT_APPENDIX_SHEET_REGEX.test(name) ||
-    /PHU\s*LUC\s*HOP\s*DONG|APPENDIX/.test(normHeader);
-  if (isSettlementAppendix && !isRawTechnicalByName) {
-    settlementScore += 40;
-  }
-
-  // Nếu tên sheet rõ ràng là bóc tách kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và KHÔNG phải tiêu đề QT-02.1/CV-01/FINAL SETTLEMENT/BALANCE SHEET
-  const hasExplicitOfficialName =
-    /\bQT[\s._-]*0?2\.[12]\b|\bCV[\s._-]*0?1\b|FINAL\s*SETTLEMENT|BALANCE\s*SHEET|BANG\s*SO\s*SANH|BANG\s*GIA\s*TRI\s*QUYET\s*TOAN|QUYET\s*TOAN/.test(
-      normName
-    );
-  const isRawTechnical = isRawTechnicalByName && !hasExplicitOfficialName;
-  const isIgnoredRef = (isIgnoredByName && !hasExplicitOfficialName) || isOtherVendorHeader;
-
-  const isOfficialSettlement =
-    !isHidden &&
-    !isIgnoredRef &&
-    !isRawTechnical &&
-    (OFFICIAL_SETTLEMENT_SHEET_REGEX.test(name) ||
-      OFFICIAL_SETTLEMENT_SHEET_REGEX.test(headerSample) ||
-      settlementScore >= 55);
-
-  const isPriority =
-    !isHidden &&
-    !isIgnoredRef &&
-    !isRawTechnical &&
-    (isOfficialSettlement || PRIORITY_EXCEL_SHEET_REGEX.test(name));
-
-  return {
-    name,
-    idx,
-    isHidden,
-    isIgnoredRef,
-    isRawTechnical,
-    isOfficialSettlement,
-    isSettlementAppendix,
-    isPriority,
-    hasNikkohBrand,
-    settlementScore: isRawTechnical || isIgnoredRef || isHidden ? -100 : settlementScore,
-    headerSample,
-  };
-}
-
-/**
- * Chọn danh sách sheet Excel hợp lệ theo thứ tự ưu tiên cao nhất.
- * - Ở chế độ `settlementMode: true`: nếu phát hiện >= 1 sheet quyết toán chính thức
- *   (FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH, BẢNG GIÁ TRỊ QUYẾT TOÁN, QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, NIKKOH)
- *   thì CHỈ giữ các sheet quyết toán chính thức + sheet Phụ lục/Appendix đi kèm, loại bỏ hoàn toàn sheet kỹ thuật thô & sheet nháp.
- */
-export function selectRelevantExcelSheets(
-  workbook: XLSX.WorkBook,
-  options?: { settlementMode?: boolean; maxSheets?: number }
-): ExcelSheetClassification[] {
-  const sheetMeta = workbook.Workbook?.Sheets ?? [];
-  const allCandidates = workbook.SheetNames.map((name, idx) =>
-    classifyExcelSheetForSettlement(
-      name,
-      idx,
-      workbook.Sheets[name],
-      Number(sheetMeta[idx]?.Hidden ?? 0)
-    )
-  );
-
-  let validSheets = allCandidates.filter(
-    (s) => !s.isHidden && !s.isIgnoredRef && !s.isRawTechnical
-  );
-  if (validSheets.length === 0) {
-    validSheets = allCandidates.filter((s) => !s.isHidden && !s.isIgnoredRef);
-  }
-  if (validSheets.length === 0) {
-    validSheets = allCandidates.filter((s) => !s.isHidden);
-  }
-  if (validSheets.length === 0) {
-    validSheets = allCandidates;
-  }
-
-  const officialSettlementSheets = validSheets.filter(
-    (s) => s.isOfficialSettlement || s.isSettlementAppendix
-  );
-
-  if (options?.settlementMode && officialSettlementSheets.length > 0) {
-    validSheets = officialSettlementSheets;
-  } else if (validSheets.length > 3) {
-    const prioritized = validSheets.filter((s) => s.isPriority);
-    const others = validSheets.filter((s) => !s.isPriority);
-    validSheets = [...prioritized, ...others];
-  }
-
-  validSheets = [...validSheets].sort((a, b) => {
-    if (b.settlementScore !== a.settlementScore) return b.settlementScore - a.settlementScore;
-    return a.idx - b.idx;
-  });
-
-  const maxSheets = options?.maxSheets ?? 8;
-  return validSheets.slice(0, maxSheets);
-}
+  /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
 
 export function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -2216,8 +1972,7 @@ export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promis
     if (text) parts.push(text);
   }
 
-  // Không cắt bớt nội dung hợp đồng Word để AI đọc trọn vẹn 100% từ tiêu đề tới hết Điều 10 & Khối chữ ký
-  return normalizeVietnameseNFC(parts.join('\n\n').trim());
+  return normalizeVietnameseNFC(parts.join('\n\n').trim()).slice(0, 250000);
 }
 
 export interface RawDetectedHighlight {
@@ -3073,23 +2828,45 @@ function isSpreadsheetFileName(nameOrUrl: string): boolean {
 }
 
 /**
- * Đọc Excel (.xlsx, .xls, .csv) thông minh chuẩn Nikkoh:
- * - Tự động lọc bỏ sheet ẩn (Hidden / VeryHidden), sheet kỹ thuật thô (KL-03, Tầng 8, 9, 10...) và sheet nháp/đơn vị khác.
- * - Ưu tiên các sheet quyết toán chính thức (FINAL SETTLEMENT, BALANCE SHEET / BẢNG SO SÁNH, BẢNG GIÁ TRỊ QUYẾT TOÁN,
- *   QT-02.1, QT-02.2, CV-01, QUYẾT TOÁN, NIKKOH) và xóa sạch mọi dòng trống/cột trống thừa.
+ * Đọc Excel (.xlsx, .xls, .csv) siêu gọn:
+ * - Tự động lọc bỏ sheet ẩn (Hidden / VeryHidden).
+ * - Lọc bỏ các sheet nháp/tham khảo của đơn vị khác (Basic Interior, Biển Bạc, Wall type...).
+ * - Ưu tiên tối đa 3 sheet hợp lệ đầu tiên và xóa sạch mọi dòng trống/cột trống thừa (,,,).
  */
-export function arrayBufferToSpreadsheetText(
-  buf: ArrayBuffer,
-  options?: { settlementMode?: boolean; maxSheets?: number }
-): string {
+export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
   const workbook = XLSX.read(buf, { type: 'array' });
-  const validSheets = selectRelevantExcelSheets(workbook, {
-    settlementMode: options?.settlementMode,
-    maxSheets: options?.maxSheets ?? 8,
+  const sheetMeta = workbook.Workbook?.Sheets ?? [];
+
+  const allCandidates = workbook.SheetNames.map((name, idx) => {
+    const hiddenFlag = Number(sheetMeta[idx]?.Hidden ?? 0);
+    return {
+      name,
+      idx,
+      isHidden: hiddenFlag === 1 || hiddenFlag === 2,
+      isIgnoredRef: IGNORED_EXCEL_SHEET_REGEX.test(name),
+      isPriority: PRIORITY_EXCEL_SHEET_REGEX.test(name),
+    };
   });
+
+  // Lọc bỏ sheet ẩn & sheet tham khảo/nháp; fallback an toàn nếu tất cả đều bị lọc
+  let validSheets = allCandidates.filter((s) => !s.isHidden && !s.isIgnoredRef);
+  if (validSheets.length === 0) {
+    validSheets = allCandidates.filter((s) => !s.isHidden);
+  }
+  if (validSheets.length === 0) {
+    validSheets = allCandidates;
+  }
+
+  // Nếu có > 3 sheet hợp lệ, ưu tiên các sheet chứa dữ liệu Nikkoh / Báo giá / Quyết toán / BOQ / Tiến độ
+  if (validSheets.length > 3) {
+    const prioritized = validSheets.filter((s) => s.isPriority);
+    const others = validSheets.filter((s) => !s.isPriority);
+    validSheets = [...prioritized, ...others];
+  }
 
   const sections: string[] = [];
   for (const candidate of validSheets) {
+    if (sections.length >= 8) break;
     const sheet = workbook.Sheets[candidate.name];
     if (!sheet) continue;
 
@@ -3130,13 +2907,10 @@ export function arrayBufferToSpreadsheetText(
  * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt:
  * - PDF / Ảnh (< 12MB): chuyển thẳng sang Base64 inlineData gửi trực tiếp Gemini (4-7s, KHÔNG dùng upload/v1beta/files).
  * - PDF / Ảnh (>= 12MB): chỉ dùng Google Gemini Resumable File API khi tệp thực sự lớn (>= 12MB, giới hạn 15s chờ ACTIVE).
- * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn, sheet nháp & sheet kỹ thuật thô, ưu tiên sheet Quyết toán chính thức, bỏ dòng trống thừa.
+ * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 8 sheet hợp lệ, bỏ dòng trống thừa.
  * - Word (.docx bằng JSZip, .rtf giải mã Unicode tiếng Việt, .doc trích xuất UTF-16LE/Windows-1258).
  */
-export async function extractDocumentTextFast(
-  file: File,
-  options?: { settlementMode?: boolean }
-): Promise<FastDocumentExtractResult> {
+export async function extractDocumentTextFast(file: File): Promise<FastDocumentExtractResult> {
   const lower = (file.name || '').toLowerCase();
   const mime = (file.type || '').toLowerCase();
 
@@ -3171,9 +2945,7 @@ export async function extractDocumentTextFast(
     mime === 'text/csv'
   ) {
     const buf = await file.arrayBuffer();
-    const text = arrayBufferToSpreadsheetText(buf, {
-      settlementMode: options?.settlementMode,
-    });
+    const text = arrayBufferToSpreadsheetText(buf);
     return {
       documentText: text,
       extractedBy: 'excel',
@@ -3273,7 +3045,6 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     fileName: explicitFileName,
     documentText: explicitText,
     filePayload: explicitPayload,
-    inlineFiles: explicitInlineFiles,
     prompt,
     responseSchema,
     fastMode,
@@ -3292,12 +3063,9 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
 
   let extractedText = typeof explicitText === 'string' ? explicitText.trim() : '';
   let filePayload: InlineDocumentPayload | undefined = explicitPayload;
-  const inlineFiles: InlineFileWithLabel[] = Array.isArray(explicitInlineFiles)
-    ? explicitInlineFiles.filter((f) => Boolean(f?.data))
-    : [];
   let binaryFileForResumable: File | Blob | undefined;
   let rawFileForOverflowFallback: File | Blob | undefined;
-  let isBinaryVisualInput = Boolean(explicitPayload) || inlineFiles.length > 0;
+  let isBinaryVisualInput = Boolean(explicitPayload);
 
   if (file) {
     if (file.size > MAX_AI_DOCUMENT_BYTES) {
@@ -3359,13 +3127,10 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       const inferredMime =
         (file.type || '').trim() ||
         inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf');
-      const rawPayload: InlineDocumentPayload = {
+      filePayload = {
         mimeType: inferredMime,
         data: arrayBufferToBase64Fast(buf),
       };
-      filePayload = inferredMime.startsWith('image/')
-        ? await compressImagePayloadToMaxWidth(rawPayload)
-        : rawPayload;
       rawFileForOverflowFallback = file;
       isBinaryVisualInput = true;
     } else {
@@ -3374,7 +3139,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     }
   }
 
-  if (!binaryFileForResumable && !filePayload && inlineFiles.length === 0 && extractedText.length < 3) {
+  if (!binaryFileForResumable && !filePayload && extractedText.length < 3) {
     return {
       ok: false,
       error: 'Vui lòng cung cấp tệp (PDF, Ảnh, Word, Excel) hoặc nội dung văn bản hợp lệ.',
@@ -3523,12 +3288,11 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     }
   }
 
-  // Trường hợp B: PDF / Ảnh < 12MB (inlineData Base64 trực tiếp, hoàn tất 2-7s) hoặc Word/Excel textContent (2-4s)
-  const hasInlineBinary = Boolean(filePayload) || inlineFiles.length > 0;
+  // Trường hợp B: PDF / Ảnh < 12MB (inlineData Base64 trực tiếp, hoàn tất 4-7s) hoặc Word/Excel textContent (2-4s)
   onProgress?.({
     stage: 'analyzing',
-    message: hasInlineBinary
-      ? 'AI đang đọc trực tiếp inlineData (2–7 giây)...'
+    message: filePayload
+      ? 'AI đang đọc trực tiếp inlineData (4–7 giây)...'
       : 'AI đang đọc & đối chiếu 100% nội dung (2/2)...',
     percent: 68,
   });
@@ -3536,21 +3300,14 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   // Nếu trình duyệt đã có VITE_GEMINI_API_KEY và tệp là inlineData PDF/Ảnh (< 12MB):
   // Gửi thẳng inlineData tới Gemini REST (bỏ qua giới hạn 4.5MB Vercel Serverless & bỏ qua File API)
   const clientApiKey = resolveGeminiApiKey();
-  if (hasInlineBinary && clientApiKey) {
-    const directParts: GeminiRestPart[] = [];
-    if (inlineFiles.length > 0) {
-      for (const item of inlineFiles) {
-        if (item.label) directParts.push({ text: item.label });
-        directParts.push({ inlineData: { mimeType: item.mimeType, data: item.data } });
-      }
-    }
-    if (filePayload) {
-      directParts.push({ text: `Tệp chứng từ đính kèm (${resolvedName}):` });
-      directParts.push({ inlineData: filePayload });
-    }
+  if (filePayload && clientApiKey) {
+    const directParts: GeminiRestPart[] = [
+      { text: `Tệp chứng từ đính kèm (${resolvedName}):` },
+      { inlineData: filePayload },
+    ];
     if (extractedText) {
       directParts.push({
-        text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText}`,
+        text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText.slice(0, 250000)}`,
       });
     }
     directParts.push({ text: finalPrompt });
@@ -3582,12 +3339,11 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     };
   }
 
-  // Gọi server proxy /api/gemini-analyze với inlineData / inlineFiles trực tiếp (không upload File API)
+  // Gọi server proxy /api/gemini-analyze với inlineData trực tiếp (không upload File API)
   const backendRes = await tryBackendGeminiAnalyze(
     {
       textContent: extractedText || undefined,
       filePayload: filePayload ?? undefined,
-      inlineFiles: inlineFiles.length > 0 ? inlineFiles : undefined,
       fileName: resolvedName,
       prompt: finalPrompt,
       responseSchema,
@@ -3660,19 +3416,13 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   }
 
   const parts: GeminiRestPart[] = [];
-  if (inlineFiles.length > 0) {
-    for (const item of inlineFiles) {
-      if (item.label) parts.push({ text: item.label });
-      parts.push({ inlineData: { mimeType: item.mimeType, data: item.data } });
-    }
-  }
   if (filePayload) {
     parts.push({ text: `Tệp chứng từ đính kèm (${resolvedName}):` });
     parts.push({ inlineData: filePayload });
   }
   if (extractedText) {
     parts.push({
-      text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText}`,
+      text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText.slice(0, 250000)}`,
     });
   }
   parts.push({ text: finalPrompt });

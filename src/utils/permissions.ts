@@ -775,8 +775,15 @@ export function canAccountantApproveContractPrint(
   return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
-export function canMarkPoInstallmentPaid(user: UserAccount, _project: Project): boolean {
-  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
+export function canMarkPoInstallmentPaid(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function canCreateOtherExpense(user: UserAccount, project: Project): boolean {

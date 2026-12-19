@@ -191,55 +191,6 @@
     break-before: page !important;
     page-break-before: always !important;
   }
-
-  .nikkoh-signature-page-end {
-    break-inside: avoid !important;
-    page-break-inside: avoid !important;
-    break-after: page !important;
-    page-break-after: always !important;
-  }
-
-  .word-a4-sheet {
-    width: auto !important;
-    max-width: none !important;
-    min-height: 0 !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: 0 !important;
-    box-shadow: none !important;
-    background: transparent !important;
-  }
-}
-
-@media screen {
-  .nikkoh-wysiwyg-editing .word-a4-sheet {
-    border: 2px dashed #3b82f6 !important;
-    box-shadow: 0 0 0 4px rgba(191, 219, 254, 0.55), 0 10px 25px -5px rgba(15, 23, 42, 0.14) !important;
-    cursor: text;
-  }
-
-  [data-testid="contract-saved-inline-html"] .word-a4-sheet[data-page-label]::before {
-    content: attr(data-page-label);
-    display: inline-block;
-    position: absolute;
-    top: -1.65rem;
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 0.125rem 0.65rem;
-    border-radius: 0.25rem;
-    background: rgba(255, 255, 255, 0.95);
-    border: 1px solid #cbd5e1;
-    color: #334155;
-    font-family: ui-sans-serif, system-ui, sans-serif;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.4;
-    pointer-events: none;
-  }
-
-  [data-testid="contract-saved-inline-html"] .word-a4-sheet {
-    margin-top: 2.1rem;
-  }
 }
 
 .no-scrollbar::-webkit-scrollbar {

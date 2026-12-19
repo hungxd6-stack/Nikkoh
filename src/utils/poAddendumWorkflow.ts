@@ -131,7 +131,7 @@ export function buildAddendumPoNumber(
   addendumIndex: number
 ): string {
   const seq = String(Math.max(1, addendumIndex)).padStart(2, '0');
-  return `${rootPoNumber}-VO-${seq}`;
+  return `${rootPoNumber}-PS${seq}`;
 }
 
 export function buildAddendumContractNumber(

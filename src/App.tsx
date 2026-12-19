@@ -77,7 +77,6 @@ import {
   sanitizeProjectTeamAndBonus,
 } from './utils/projectTeamSanitizer';
 import { sanitizeAllProjectDocuments } from './utils/documentSignatureSanitizer';
-import { recalculateAndSyncAllProjects } from './utils/projectFinancialSync';
 import {
   applyMaterialApprovalDecision,
   resolveSampleDecision,
@@ -247,10 +246,8 @@ import {
   completeLinkedContract,
   completePurchaseOrder,
   computePoFinancials,
-  computePoLivePaymentProgress,
   formatPoDisplayNumber,
   markPoInstallmentPaid,
-  recalculateFinalInstallmentForSettlement,
   skipLinkedContractOnPo,
   syncPurchaseOrderToKt02,
   updateLinkedContract,
@@ -710,11 +707,9 @@ export default function App() {
       }
 
       // Tự động rà soát & làm sạch toàn bộ chữ ký chứng từ lịch sử (PO, ĐNTT, Hoàn ứng, Chi phí khác)
-      // và chuẩn hóa công thức PO -> ĐNTT -> KT-02 trên 100% dự án (kể cả COMPLETED),
-      // sau đó đồng bộ ngược bản gọn nhẹ về Supabase một lần duy nhất
+      // trên TẤT CẢ dự án (kể cả COMPLETED) và đồng bộ ngược lại Supabase một lần duy nhất
       const sigAudit = sanitizeAllProjectDocuments(hydrated.projects, nextUsers);
-      const finAudit = recalculateAndSyncAllProjects(sigAudit.projects);
-      const cleanedInitialProjects = finAudit.projects;
+      const cleanedInitialProjects = sigAudit.projects;
 
       setState({
         ...hydrated,
@@ -727,29 +722,9 @@ export default function App() {
       }
       setIsHydrating(false);
 
-      if (sigAudit.changedProjects.length > 0 || finAudit.changedProjects.length > 0) {
+      if (sigAudit.changedProjects.length > 0) {
         void (async () => {
-          const projectMapToPersist = new Map<
-            string,
-            { project: Project; changedExpenseIds: string[] }
-          >();
           for (const item of sigAudit.changedProjects) {
-            const latestProj =
-              cleanedInitialProjects.find((p) => p.id === item.project.id) ?? item.project;
-            projectMapToPersist.set(item.project.id, {
-              project: latestProj,
-              changedExpenseIds: item.changedExpenseIds,
-            });
-          }
-          for (const proj of finAudit.changedProjects) {
-            const existing = projectMapToPersist.get(proj.id);
-            if (existing) {
-              existing.project = proj;
-            } else {
-              projectMapToPersist.set(proj.id, { project: proj, changedExpenseIds: [] });
-            }
-          }
-          for (const item of projectMapToPersist.values()) {
             await updateDuAnDirect(item.project);
             for (const expId of item.changedExpenseIds) {
               const cleanExp = item.project.expenses.find((e) => e.id === expId);
@@ -769,10 +744,8 @@ export default function App() {
         for (const n of fresh.notifications) {
           seenNotifIdsRef.current.add(n.id);
         }
-        const syncedFreshProjects = recalculateAndSyncAllProjects(fresh.projects).projects;
         setState((prev) => ({
           ...fresh,
-          projects: syncedFreshProjects,
           notifications: mergeAppNotifications(prev.notifications, fresh.notifications),
         }));
       },
@@ -3511,287 +3484,20 @@ export default function App() {
     });
   };
 
-  // Đồng bộ ngược 2 chiều: Mọi thay đổi trên Bảng Chi phí KT-02 (chốt quyết toán, sửa giá trị,
-  // thêm/xóa đợt đã chi) tự động cập nhật ngay sang PO liên kết, Hợp đồng (HĐTC/HĐGKTG/BBNT/BBTL) & ĐNTT.
-  const applyReverseKt02SyncToPoAndDntt = (
-    project: Project,
-    nextEntries: NonNullable<Project['kt02Entries']>,
-    syncMeta?: {
-      entryId: string;
-      removedInstallmentId?: string;
-      addedInstallment?: { amount: number; date: string; note?: string };
-    }
-  ): {
-    purchaseOrders: NonNullable<Project['purchaseOrders']>;
-    paymentRequests: NonNullable<Project['paymentRequests']>;
-    kt02Entries: NonNullable<Project['kt02Entries']>;
-  } => {
-    const existingPos = project.purchaseOrders ?? [];
-    const existingReqs = project.paymentRequests ?? [];
-    if (!syncMeta?.entryId) {
-      return {
-        purchaseOrders: existingPos,
-        paymentRequests: existingReqs,
-        kt02Entries: nextEntries,
-      };
-    }
-
-    const updatedEntry = nextEntries.find((e) => e.id === syncMeta.entryId);
-    const prevEntry = (project.kt02Entries ?? []).find((e) => e.id === syncMeta.entryId);
-    if (!updatedEntry) {
-      return {
-        purchaseOrders: existingPos,
-        paymentRequests: existingReqs,
-        kt02Entries: nextEntries,
-      };
-    }
-
-    const linkedPo = existingPos.find(
-      (po) =>
-        po.status !== 'CANCELLED' &&
-        ((updatedEntry.purchaseOrderId && po.id === updatedEntry.purchaseOrderId) ||
-          (po.linkedKt02EntryId && po.linkedKt02EntryId === updatedEntry.id))
-    );
-    if (!linkedPo) {
-      return {
-        purchaseOrders: existingPos,
-        paymentRequests: existingReqs,
-        kt02Entries: nextEntries,
-      };
-    }
-
-    const nowIso = new Date().toISOString();
-    const actorName = currentUser?.name || 'Kế toán';
-    const actorId = currentUser?.id || 'system';
-
-    const nextPreTax =
-      linkedPo.partnerType !== 'LABOR' &&
-      prevEntry &&
-      (updatedEntry.preTaxAmount !== prevEntry.preTaxAmount ||
-        updatedEntry.vatPercent !== prevEntry.vatPercent) &&
-      updatedEntry.preTaxAmount > 0
-        ? Math.round(updatedEntry.preTaxAmount)
-        : linkedPo.preTaxAmount;
-    const nextVatPercent =
-      linkedPo.partnerType !== 'LABOR' &&
-      prevEntry &&
-      updatedEntry.vatPercent !== prevEntry.vatPercent
-        ? Math.max(0, Math.min(30, Number(updatedEntry.vatPercent) || 0))
-        : linkedPo.vatPercent;
-
-    const poBaseTotal =
-      linkedPo.partnerType === 'LABOR'
-        ? computePoFinancials(linkedPo).totalAmount
-        : Math.round(nextPreTax * (1 + nextVatPercent / 100));
-
-    let nextFinalSettlementAmount = linkedPo.finalSettlementAmount;
-    if (updatedEntry.isSettled && updatedEntry.settledAmount > 0) {
-      nextFinalSettlementAmount = Math.round(updatedEntry.settledAmount);
-    } else if (
-      !updatedEntry.isSettled &&
-      prevEntry?.isSettled &&
-      typeof linkedPo.finalSettlementAmount === 'number'
-    ) {
-      nextFinalSettlementAmount = undefined;
-    }
-
-    let nextInstallments = [...linkedPo.installments];
-    const toggledInstIds = new Map<string, boolean>();
-
-    // Trường hợp 1: Xóa 1 đợt thanh toán trên KT-02 -> bỏ đánh dấu đã thanh toán tương ứng trên PO & ĐNTT
-    if (syncMeta.removedInstallmentId) {
-      const remId = syncMeta.removedInstallmentId;
-      if (remId.startsWith('kt02-po-')) {
-        const targetPoInstId = remId.slice('kt02-po-'.length);
-        nextInstallments = nextInstallments.map((inst) => {
-          if (inst.id !== targetPoInstId) return inst;
-          toggledInstIds.set(inst.id, false);
-          return {
-            ...inst,
-            isPaid: false,
-            paidDate: undefined,
-            voucherNumber: undefined,
-            paidByName: undefined,
-          };
-        });
-      } else {
-        const kt02PaidAfterRemove = computeKt02RowMetrics(updatedEntry, linkedPo).paidTotal;
-        let runningPaid = 0;
-        nextInstallments = nextInstallments.map((inst) => {
-          if (!inst.isPaid) return inst;
-          runningPaid += Math.max(0, Math.round(Number(inst.amount) || 0));
-          if (kt02PaidAfterRemove + 1000 < runningPaid) {
-            toggledInstIds.set(inst.id, false);
-            return {
-              ...inst,
-              isPaid: false,
-              paidDate: undefined,
-              voucherNumber: undefined,
-              paidByName: undefined,
-            };
-          }
-          return inst;
-        });
-      }
-    }
-
-    // Trường hợp 2: Kế toán thêm đợt chi mới trên KT-02 -> đánh dấu các đợt PO đã được phủ đủ tiền chi
-    if (syncMeta.addedInstallment) {
-      const kt02PaidNow = computeKt02RowMetrics(updatedEntry, linkedPo).paidTotal;
-      const paidDateStr =
-        (syncMeta.addedInstallment.date || nowIso.slice(0, 10)).slice(0, 10);
-      let cumulative = 0;
-      nextInstallments = nextInstallments.map((inst) => {
-        const amt = Math.max(0, Math.round(Number(inst.amount) || 0));
-        cumulative += amt;
-        if (!inst.isPaid && amt > 0 && kt02PaidNow + 1000 >= cumulative) {
-          toggledInstIds.set(inst.id, true);
-          return {
-            ...inst,
-            isPaid: true,
-            paidDate: inst.paidDate || paidDateStr,
-            paidByName: inst.paidByName || actorName,
-          };
-        }
-        return inst;
-      });
-    }
-
-    // Luôn cân bằng Đợt cuối (Quyết toán) = Tổng quyết toán - Tổng các đợt trước
-    const balancedInstallments = recalculateFinalInstallmentForSettlement(
-      nextInstallments,
-      nextFinalSettlementAmount,
-      poBaseTotal
-    );
-
-    const effectiveSettlementForContract =
-      typeof nextFinalSettlementAmount === 'number' && nextFinalSettlementAmount >= 0
-        ? nextFinalSettlementAmount
-        : poBaseTotal;
-
-    const updatedPo: PurchaseOrder = {
-      ...linkedPo,
-      preTaxAmount: nextPreTax,
-      vatPercent: nextVatPercent,
-      finalSettlementAmount: nextFinalSettlementAmount,
-      installments: balancedInstallments,
-      paymentStages: balancedInstallments,
-      hdgktgData: linkedPo.hdgktgData
-        ? {
-            ...linkedPo.hdgktgData,
-            acceptanceProposedGross: effectiveSettlementForContract,
-            acceptanceApprovedGross: effectiveSettlementForContract,
-          }
-        : linkedPo.hdgktgData,
-      // Xóa cache HTML cũ của HĐ để HĐTC / HĐGKTG / BBNT / BBTL render ngay số liệu mới nhất
-      contractInlineHtml: undefined,
-      contractInlineEditedBy: undefined,
-      contractInlineEditedAt: undefined,
-      updatedAt: nowIso,
-    };
-
-    const nextPos = existingPos.map((p) => (p.id === updatedPo.id ? updatedPo : p));
-
-    // Bước A: Đồng bộ trạng thái PAID / chưa PAID sang các phiếu ĐNTT liên kết
-    const preSyncedReqs: PaymentRequest[] = existingReqs.map((req) => {
-      if (req.poId !== updatedPo.id) return req;
-      const inst = updatedPo.installments.find(
-        (i) => i.id === req.installmentId || i.linkedPaymentRequestId === req.id
-      );
-      if (!inst) return req;
-      const toggled = toggledInstIds.get(inst.id);
-      if (toggled === true && req.status !== 'PAID') {
-        return {
-          ...req,
-          status: 'PAID' as const,
-          paidDate: inst.paidDate || nowIso.slice(0, 10),
-          paidById: actorId,
-          paidByName: actorName,
-          paidAt: nowIso,
-        };
-      }
-      if (toggled === false && req.status === 'PAID') {
-        const revertedStatus = req.directorApproval
-          ? ('APPROVED_WAITING_PAYMENT' as const)
-          : req.accountantApproval
-          ? ('COMPLETED' as const)
-          : ('DRAFT' as const);
-        return {
-          ...req,
-          status: revertedStatus,
-          paidDate: undefined,
-          paidById: undefined,
-          paidByName: undefined,
-          paidAt: undefined,
-        };
-      }
-      return req;
-    });
-
-    // Bước B: Cập nhật số tiền đợt chưa thanh toán trên ĐNTT (đặc biệt Đợt quyết toán) theo PO mới nhất
-    const liveProgress = computePoLivePaymentProgress(updatedPo, preSyncedReqs, nextPos);
-    const updatedFin = computePoFinancials(updatedPo);
-    const nextPaymentRequests: PaymentRequest[] = preSyncedReqs.map((req) => {
-      if (req.poId !== updatedPo.id) return req;
-      const instIdx = updatedPo.installments.findIndex(
-        (i) => i.id === req.installmentId || i.linkedPaymentRequestId === req.id
-      );
-      const instLive = instIdx >= 0 ? liveProgress.installments[instIdx] : undefined;
-      const inst = instIdx >= 0 ? updatedPo.installments[instIdx] : undefined;
-      const instAmount = instLive?.displayAmount ?? inst?.amount ?? req.requestedAmount;
-      if (req.status === 'PAID') {
-        return {
-          ...req,
-          contractTotalAmount: updatedFin.totalAmount,
-          updatedAt: nowIso,
-        };
-      }
-      return {
-        ...req,
-        contractTotalAmount: updatedFin.totalAmount,
-        requestedAmount: instAmount,
-        actualPaymentAmount: instAmount,
-        installmentPercent:
-          inst && Number.isFinite(inst.percent)
-            ? Math.min(100, Math.max(0, inst.percent))
-            : req.installmentPercent,
-        dnttInlineHtml: undefined,
-        dnttInlineEditedBy: undefined,
-        dnttInlineEditedAt: undefined,
-        updatedAt: nowIso,
-      };
-    });
-
-    return {
-      purchaseOrders: nextPos,
-      paymentRequests: nextPaymentRequests,
-      kt02Entries: nextEntries,
-    };
-  };
-
   // Form KT-02 Cost & Debt Handlers
   const persistKt02Entries = async (
     project: Project,
-    nextEntries: NonNullable<Project['kt02Entries']>,
-    syncMeta?: {
-      entryId: string;
-      removedInstallmentId?: string;
-      addedInstallment?: { amount: number; date: string; note?: string };
-    }
+    nextEntries: NonNullable<Project['kt02Entries']>
   ): Promise<{ ok: boolean; error?: string; updatedProject?: Project }> => {
-    const reverseSynced = applyReverseKt02SyncToPoAndDntt(project, nextEntries, syncMeta);
     const baseNext: Project = {
       ...project,
-      purchaseOrders: reverseSynced.purchaseOrders,
-      paymentRequests: reverseSynced.paymentRequests,
-      kt02Entries: reverseSynced.kt02Entries,
+      kt02Entries: nextEntries,
     };
     const updatedProject = reconcileAndNotifyContractorMilestones(project, baseNext);
     const dbRes = await updateDuAnDirect(updatedProject);
     if (!dbRes.ok) {
       return { ok: false, error: dbRes.error };
     }
-    latestProjectsByIdRef.current[project.id] = updatedProject;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === project.id ? updatedProject : p)),
@@ -3848,9 +3554,7 @@ export default function App() {
     if (!res.ok || !res.entries || !res.entry) {
       return { ok: false, error: res.error };
     }
-    const saved = await persistKt02Entries(project, res.entries, {
-      entryId: res.entry.id,
-    });
+    const saved = await persistKt02Entries(project, res.entries);
     if (!saved.ok) return saved;
 
     if (payload.id && res.entry.hasEditWarning) {
@@ -3899,14 +3603,7 @@ export default function App() {
       project
     );
     if (!res.ok || !res.entries) return { ok: false, error: res.error };
-    const saved = await persistKt02Entries(project, res.entries, {
-      entryId,
-      addedInstallment: {
-        amount: payload.amount,
-        date: payload.date,
-        note: payload.note,
-      },
-    });
+    const saved = await persistKt02Entries(project, res.entries);
     if (!saved.ok) return saved;
 
     const updatedEntry = res.entries.find((e) => e.id === entryId);
@@ -3965,10 +3662,7 @@ export default function App() {
       installmentId
     );
     if (!res.ok || !res.entries) return { ok: false, error: res.error };
-    return persistKt02Entries(project, res.entries, {
-      entryId,
-      removedInstallmentId: installmentId,
-    });
+    return persistKt02Entries(project, res.entries);
   };
 
   const handleKt02SubmitForApproval = async (
@@ -4019,9 +3713,7 @@ export default function App() {
       settledAmount
     );
     if (!res.ok || !res.entries || !res.entry) return { ok: false, error: res.error };
-    const saved = await persistKt02Entries(project, res.entries, {
-      entryId,
-    });
+    const saved = await persistKt02Entries(project, res.entries);
     if (!saved.ok) return saved;
 
     dispatchAppNotification({
@@ -6191,10 +5883,13 @@ export default function App() {
           ? targetReq.requestedAmount
           : undefined;
 
-      const syncInstallmentsOnPo = (poItem: PurchaseOrder): PurchaseOrder => {
-        const poNextSettlement =
-          poItem.id === rootPo.id ? nextSettlementAmt : poItem.finalSettlementAmount;
-        const rawUpdatedInsts =
+      const syncInstallmentsOnPo = (poItem: PurchaseOrder): PurchaseOrder => ({
+        ...poItem,
+        finalSettlementAmount:
+          poItem.id === rootPo.id ? nextSettlementAmt : poItem.finalSettlementAmount,
+        finalSettlementNote:
+          poItem.id === rootPo.id ? nextSettlementNote : poItem.finalSettlementNote,
+        installments:
           poItem.id === targetPo.id
             ? poItem.installments.map((inst) => {
                 const isTargetInst =
@@ -6221,41 +5916,9 @@ export default function App() {
                       : inst.voucherNumber,
                 };
               })
-            : poItem.installments;
-        const poBaseTotal = computePoFinancials(poItem).totalAmount;
-        const balancedInsts =
-          poItem.id === rootPo.id && updates.finalSettlementAmount !== undefined
-            ? recalculateFinalInstallmentForSettlement(
-                rawUpdatedInsts,
-                poNextSettlement,
-                poBaseTotal
-              )
-            : rawUpdatedInsts;
-        const effectiveSettlementForContract =
-          typeof poNextSettlement === 'number' && poNextSettlement >= 0
-            ? poNextSettlement
-            : poBaseTotal;
-        return {
-          ...poItem,
-          finalSettlementAmount: poNextSettlement,
-          finalSettlementNote:
-            poItem.id === rootPo.id ? nextSettlementNote : poItem.finalSettlementNote,
-          installments: balancedInsts,
-          paymentStages: balancedInsts,
-          hdgktgData:
-            poItem.hdgktgData && poItem.id === rootPo.id
-              ? {
-                  ...poItem.hdgktgData,
-                  acceptanceProposedGross: effectiveSettlementForContract,
-                  acceptanceApprovedGross: effectiveSettlementForContract,
-                }
-              : poItem.hdgktgData,
-          contractInlineHtml: undefined,
-          contractInlineEditedBy: undefined,
-          contractInlineEditedAt: undefined,
-          updatedAt: nowIso,
-        };
-      };
+            : poItem.installments,
+        updatedAt: nowIso,
+      });
 
       nextPurchaseOrders = nextPurchaseOrders.map((p) =>
         p.id === rootPo.id || p.id === targetPo.id ? syncInstallmentsOnPo(p) : p
@@ -7578,7 +7241,6 @@ export default function App() {
       hdgktgData?: HdgktgContractData;
       contractCustomText?: string;
       contractBaselineText?: string;
-      contractInlineHtml?: string;
     }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };

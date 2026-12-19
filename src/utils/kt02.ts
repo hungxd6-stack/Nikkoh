@@ -13,7 +13,6 @@ import { formatVND } from './formatters';
 import {
   hasSiteAdvancePaymentText,
   isPurchaseOrderPaidFromSiteAdvance,
-  normalizeLaborSettlementToGross,
 } from './purchaseOrders';
 
 export const KT02_CATEGORIES: Kt02Category[] = [
@@ -67,11 +66,7 @@ export function resolveLinkedPoForKt02Entry(
 
 export function computeKt02RowMetrics(
   entry: Kt02Entry,
-  linkedPo?: Pick<
-    PurchaseOrder,
-    'finalSettlementAmount' | 'partnerType' | 'preTaxAmount' | 'vatPercent'
-  > &
-    Partial<Pick<PurchaseOrder, 'laborTncnTax' | 'laborTotalNet' | 'hdgktgData'>> | null
+  linkedPo?: Pick<PurchaseOrder, 'finalSettlementAmount'> | null
 ): Kt02RowMetrics {
   const preTax = normalizeVnd(entry.preTaxAmount);
   const variation = Number.isFinite(entry.variationAmount)
@@ -79,12 +74,7 @@ export function computeKt02RowMetrics(
     : 0;
   const basePreTaxWithVariation = Math.max(0, preTax + variation);
   const vatPct = normalizePercent(entry.vatPercent, 0, 50);
-  // Với PO Nhân công khoán gọn (HĐGKTG), preTaxAmount đồng bộ từ PO đã là tổng Gross (Net + 10% TNCN),
-  // không cộng thêm tncnPercent lần 2 để tuyệt đối tránh tính trùng thuế TNCN vào chi phí KT-02.
-  const tncnPct =
-    linkedPo?.partnerType === 'LABOR'
-      ? 0
-      : normalizePercent(entry.tncnPercent, 0, 50);
+  const tncnPct = normalizePercent(entry.tncnPercent, 0, 50);
 
   const vatAmount = Math.round((basePreTaxWithVariation * vatPct) / 100);
   const tncnAmount = Math.round((basePreTaxWithVariation * tncnPct) / 100);
@@ -101,38 +91,18 @@ export function computeKt02RowMetrics(
     .filter((inst) => !inst.approved)
     .reduce((sum, inst) => sum + normalizeVnd(inst.amount), 0);
 
-  // Ưu tiên tuyệt đối Giá trị Quyết toán cuối cùng (chuẩn hóa về Gross đối với HĐ Nhân công)
-  const rawPoFinalSettlement =
+  // Ưu tiên tuyệt đối Giá trị Quyết toán cuối cùng (finalSettlementAmount > 0 từ PO hoặc settledAmount > 0 trên KT-02)
+  const poFinalSettlement =
     linkedPo &&
     typeof linkedPo.finalSettlementAmount === 'number' &&
     Number.isFinite(linkedPo.finalSettlementAmount) &&
     linkedPo.finalSettlementAmount > 0
       ? Math.round(linkedPo.finalSettlementAmount)
       : 0;
-  const poFinalSettlement =
-    rawPoFinalSettlement > 0 && linkedPo
-      ? normalizeLaborSettlementToGross(
-          linkedPo,
-          rawPoFinalSettlement,
-          contractValueAfterTax ||
-            Math.round(
-              (Number(linkedPo.preTaxAmount) || 0) *
-                (1 + (Number(linkedPo.vatPercent) || 0) / 100)
-            )
-        )
-      : rawPoFinalSettlement;
-  const rawEntryFinalSettlement =
+  const entryFinalSettlement =
     Number.isFinite(entry.settledAmount) && entry.settledAmount > 0
       ? normalizeVnd(entry.settledAmount)
       : 0;
-  const entryFinalSettlement =
-    rawEntryFinalSettlement > 0 && linkedPo
-      ? normalizeLaborSettlementToGross(
-          linkedPo,
-          rawEntryFinalSettlement,
-          contractValueAfterTax
-        )
-      : rawEntryFinalSettlement;
 
   const finalSettlementAmount =
     poFinalSettlement > 0
