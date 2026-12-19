@@ -33,7 +33,6 @@ import {
   StageFormCheckIssue,
   UserAccount,
 } from '../types/nikkoh';
-import { WordA4Sheet } from './contracts/WordA4PageSheet';
 import {
   buildDnttReuseReplacementsAndContent,
   canAssignStageFormTask,
@@ -79,7 +78,6 @@ import {
   autoFillAndCheckClientFormWithAi,
   extractTemplateTextFromFile,
   parseSettlementReport,
-  type SettlementSheetExtractResult,
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -231,8 +229,6 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
   // Popup Form chuẩn & Track-Changes tự động bật khi AI phát hiện vị trí cần xử lý
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
-  const [lastParsedSettlementMeta, setLastParsedSettlementMeta] =
-    useState<SettlementSheetExtractResult | null>(null);
   const [settlementReviewData, setSettlementReviewData] = useState<{
     fileName: string;
     fileUrl?: string;
@@ -257,7 +253,6 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setShowAddRowForm(false);
     setReviewModalOpen(false);
     setSettlementReviewData(null);
-    setLastParsedSettlementMeta(null);
     setNewRowStageKey(defaultRowStageKey);
   }, [project.id, phase, stageKeyFilter, defaultRowStageKey]);
 
@@ -1169,7 +1164,6 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       }
 
       const extracted = aiRes.data;
-      setLastParsedSettlementMeta(extracted);
       const baseTerms = normalizeClientPaymentTerms(project);
       const nextAddenda: ClientSettlementAddendum[] = extracted.variations.map((v, idx) => ({
         id: `pl-ai-${Date.now()}-${idx}`,
@@ -1211,10 +1205,6 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         }
       );
 
-      const templateTag =
-        extracted.detectedTemplate && extracted.detectedTemplate !== 'GENERIC' && extracted.detectedTemplateLabel
-          ? `[${extracted.detectedTemplateLabel}] `
-          : '';
       const settlementIssues = extracted.discrepancies ?? [];
       if (settlementIssues.length > 0) {
         const textDoc =
@@ -1222,11 +1212,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           [
             `BẢNG GIÁ TRỊ QUYẾT TOÁN — ${project.name}`,
             `File nguồn: ${uploadRes.fileName || file.name}`,
-            extracted.detectedTemplateLabel ? `Mẫu nhận diện: ${extracted.detectedTemplateLabel}` : null,
-            extracted.originalContractValue
-              ? `(1) Giá trị HĐ gốc đã ký: ${formatVND(extracted.originalContractValue)}`
-              : null,
-            `(2) Giá trị nghiệm thu HĐ gốc: ${formatVND(contractBaseSettled)}`,
+            `Giá trị nghiệm thu HĐ gốc: ${formatVND(contractBaseSettled)}`,
             ...nextAddenda.map(
               (ad) =>
                 `${ad.addendumNumber} (${ad.description || 'Phát sinh'}): ${
@@ -1234,24 +1220,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 }${formatVND(Math.abs(ad.amount))}`
             ),
             discountAmount > 0 ? `Giảm giá / Chiết khấu QT: -${formatVND(discountAmount)}` : null,
-            `(4) Tổng Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
-            extracted.alreadyPaidByClient > 0
-              ? `Đã tạm ứng / thanh toán các đợt trước: ${formatVND(extracted.alreadyPaidByClient)}`
-              : null,
-            extracted.retainedWarrantyAmount > 0
-              ? `Giữ lại bảo hành công trình: ${formatVND(extracted.retainedWarrantyAmount)}`
-              : null,
-            (extracted.penaltyDeductionAmount || extracted.liquidationDeductionAmount)
-              ? `Khấu trừ phạt / thanh lý: ${formatVND(
-                  Math.max(
-                    extracted.penaltyDeductionAmount || 0,
-                    extracted.liquidationDeductionAmount || 0
-                  )
-                )}`
-              : null,
-            `Còn lại phải thanh toán: ${formatVND(
-              extracted.remainingPayable > 0 ? extracted.remainingPayable : payableForSettlement
-            )}`,
+            `Tổng Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
+            `Còn lại phải thanh toán: ${formatVND(payableForSettlement)}`,
             '',
             extracted.summary,
           ]
@@ -1273,12 +1243,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           settlementIssues.length > 0
-            ? `${templateTag}Đã đọc Bảng Quyết toán (${formatVND(
+            ? `AI đã đọc Bảng Quyết toán (${formatVND(
                 computedFinal
               )}) & phát hiện ${settlementIssues.length} điểm lệch cần đối chiếu — đã mở Popup rà soát.`
-            : `${templateTag}Đã đọc chính xác 100% Bảng Quyết toán (${formatVND(
+            : `AI đã đọc Bảng Quyết toán (${formatVND(
                 computedFinal
-              )}) và đồng bộ sang HĐ & Thu CĐT · Đợt Quyết toán.`,
+              )}) và đồng bộ sang HĐ & Thu CĐT · Đợt Quyết toán (0 lỗi đối chiếu).`,
       });
     } finally {
       setBusySettlementUpload(false);
@@ -1479,28 +1449,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             )}
           </div>
 
-          {/* Tóm tắt 4 chỉ tiêu cốt lõi Quyết toán chuẩn Nikkoh */}
+          {/* Tóm tắt 4 chỉ số Quyết toán */}
           <div
             className={`grid grid-cols-1 sm:grid-cols-2 ${
-              schedule.discountAmount > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+              schedule.discountAmount > 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
             } gap-2.5 pt-2.5 border-t border-slate-100 text-xs`}
           >
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-500">
-                (1) Giá trị HĐ gốc
-              </div>
-              <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
-                {formatVND(
-                  lastParsedSettlementMeta?.originalContractValue &&
-                    lastParsedSettlementMeta.originalContractValue > 0
-                    ? lastParsedSettlementMeta.originalContractValue
-                    : schedule.originalContractValue
-                )}
-              </div>
-            </div>
-            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase text-slate-500">
-                (2) Nghiệm thu HĐ gốc
+                Nghiệm thu HĐ gốc
               </div>
               <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
                 {formatVND(schedule.actualOriginalContractValue)}
@@ -1508,7 +1465,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             </div>
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-500">
-                (3) Phát sinh / PLHĐ ({schedule.settlementAddenda.length})
+                Phát sinh / Phụ lục ({schedule.settlementAddenda.length})
               </div>
               <div
                 className={`font-extrabold font-mono-tabular mt-0.5 ${
@@ -1531,91 +1488,13 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             )}
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-emerald-700">
-                (4) Tổng Quyết toán cuối cùng
+                Tổng Quyết toán cuối cùng
               </div>
               <div className="font-extrabold text-emerald-900 font-mono-tabular mt-0.5">
                 {formatVND(schedule.effectiveContractValue)}
               </div>
             </div>
           </div>
-
-          {/* Thông tin đối chiếu bổ sung từ File Quyết toán vừa đọc (Mẫu chuẩn, Sheet đã lọc, VAT & Khấu trừ thanh toán) */}
-          {lastParsedSettlementMeta && (
-            <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-[11px] text-slate-700 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {lastParsedSettlementMeta.detectedTemplateLabel && (
-                  <span className="font-bold text-indigo-800">
-                    {lastParsedSettlementMeta.detectedTemplateLabel}
-                  </span>
-                )}
-                {lastParsedSettlementMeta.selectedSheetNames &&
-                  lastParsedSettlementMeta.selectedSheetNames.length > 0 && (
-                    <span className="text-slate-600">
-                      Sheet đã đọc:{' '}
-                      <strong className="text-slate-800">
-                        {lastParsedSettlementMeta.selectedSheetNames.join(', ')}
-                      </strong>
-                    </span>
-                  )}
-                {lastParsedSettlementMeta.preVatSettlementValue &&
-                lastParsedSettlementMeta.vatPercent ? (
-                  <span className="text-slate-700 font-mono-tabular">
-                    Trước VAT: {formatVND(lastParsedSettlementMeta.preVatSettlementValue)} · VAT{' '}
-                    {lastParsedSettlementMeta.vatPercent}%:{' '}
-                    {formatVND(lastParsedSettlementMeta.vatAmount || 0)}
-                  </span>
-                ) : null}
-              </div>
-              {(lastParsedSettlementMeta.alreadyPaidByClient > 0 ||
-                lastParsedSettlementMeta.retainedWarrantyAmount > 0 ||
-                (lastParsedSettlementMeta.penaltyDeductionAmount || 0) > 0 ||
-                (lastParsedSettlementMeta.liquidationDeductionAmount || 0) > 0 ||
-                lastParsedSettlementMeta.remainingPayable > 0) && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular pt-0.5 border-t border-indigo-100/80">
-                  {lastParsedSettlementMeta.alreadyPaidByClient > 0 && (
-                    <span>
-                      Đã tạm ứng/TT đợt trước:{' '}
-                      <strong className="text-slate-900">
-                        {formatVND(lastParsedSettlementMeta.alreadyPaidByClient)}
-                      </strong>
-                    </span>
-                  )}
-                  {lastParsedSettlementMeta.retainedWarrantyAmount > 0 && (
-                    <span>
-                      Giữ lại bảo hành:{' '}
-                      <strong className="text-amber-800">
-                        {formatVND(lastParsedSettlementMeta.retainedWarrantyAmount)}
-                      </strong>
-                    </span>
-                  )}
-                  {Math.max(
-                    lastParsedSettlementMeta.penaltyDeductionAmount || 0,
-                    lastParsedSettlementMeta.liquidationDeductionAmount || 0
-                  ) > 0 && (
-                    <span>
-                      Khấu trừ phạt/thanh lý:{' '}
-                      <strong className="text-rose-700">
-                        {formatVND(
-                          Math.max(
-                            lastParsedSettlementMeta.penaltyDeductionAmount || 0,
-                            lastParsedSettlementMeta.liquidationDeductionAmount || 0
-                          )
-                        )}
-                      </strong>
-                    </span>
-                  )}
-                  {lastParsedSettlementMeta.remainingPayable > 0 && (
-                    <span>
-                      Đề nghị thanh toán kỳ này:{' '}
-                      <strong className="text-emerald-800">
-                        {formatVND(lastParsedSettlementMeta.remainingPayable)}
-                      </strong>
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
 
           {/* Form Nhập tay trực tiếp (Fallback cho Kế toán / Giám đốc) */}
           {canUploadSettlement && showManualSettlementEditor && (
@@ -2676,139 +2555,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       />
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-slate-300 bg-slate-200/80 p-4 sm:p-6 overflow-x-auto">
-                      {(() => {
-                        type SegItem = (typeof segments)[number];
-                        const pages: Array<{
-                          pageNumber: number;
-                          subtitle?: string;
-                          isHardBreak: boolean;
-                          items: SegItem[];
-                        }> = [];
-                        let curItems: SegItem[] = [];
-                        let curLines = 0;
-                        let curSubtitle: string | undefined;
-                        let curHard = false;
-                        let afterSignature = false;
-                        const MAX_LINES = 38;
-
-                        const pushPage = (nextHard: boolean, nextSub?: string) => {
-                          if (curItems.length > 0) {
-                            pages.push({
-                              pageNumber: pages.length + 1,
-                              subtitle: curSubtitle,
-                              isHardBreak: curHard,
-                              items: curItems,
-                            });
+                    <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+                      <div className="text-[13.5px] leading-8 text-slate-800 whitespace-pre-wrap break-words font-sans">
+                        {segments.map((seg, idx) => {
+                          if (seg.type === 'text' || !seg.issue) {
+                            return <React.Fragment key={`txt-${idx}`}>{seg.text}</React.Fragment>;
                           }
-                          curItems = [];
-                          curLines = 0;
-                          curHard = nextHard;
-                          curSubtitle = nextSub;
-                        };
-
-                        const detectHeadingSub = (line: string): string | undefined => {
-                          const t = line.trim();
-                          if (/^BẢNG\s+THAM\s+CHIẾU\b/i.test(t)) return 'Bảng Tham Chiếu';
-                          if (/^PHỤ\s+LỤC(\s+HỢP\s+ĐỒNG|\s+SỐ|\s+\d|\s*[:.-]|$)/i.test(t)) {
-                            return 'Phụ lục Hợp đồng';
-                          }
-                          if (/^BIÊN\s+BẢN\s+NGHIỆM\s+THU\b/i.test(t)) return 'Biên bản Nghiệm thu';
-                          if (/^BIÊN\s+BẢN\s+THANH\s+LÝ\b/i.test(t)) return 'Biên bản Thanh lý';
-                          return undefined;
-                        };
-
-                        const isSigLine = (line: string): boolean => {
-                          const u = line.toUpperCase();
-                          return (
-                            (u.includes('ĐẠI DIỆN BÊN A') && u.includes('BÊN B')) ||
-                            (u.includes('CHỦ ĐẦU TƯ') && u.includes('NHÀ THẦU')) ||
-                            u.includes('TRANG KÝ KẾT')
-                          );
-                        };
-
-                        segments.forEach((seg) => {
-                          if (seg.type !== 'text' || seg.issue) {
-                            curItems.push(seg);
-                            curLines += Math.max(0.4, Math.ceil((seg.text?.length || 1) / 86) * 0.5);
-                            return;
-                          }
-                          const rawLines = seg.text.split('\n');
-                          let buf = '';
-                          const flushBuf = () => {
-                            if (buf.length > 0) {
-                              curItems.push({ type: 'text', text: buf });
-                              buf = '';
-                            }
-                          };
-
-                          rawLines.forEach((line, lIdx) => {
-                            const withNl = lIdx < rawLines.length - 1 ? `${line}\n` : line;
-                            const trimmed = line.trim();
-                            const sub = detectHeadingSub(trimmed);
-
-                            if (afterSignature && trimmed.length > 0) {
-                              const looksLikeSigner =
-                                trimmed.length <= 75 &&
-                                !sub &&
-                                (/(\(Ký|đóng dấu|Giám đốc|Họ tên|Ông |Bà )/i.test(trimmed) ||
-                                  /^[A-ZÀ-Ỹ\s.]{3,42}$/.test(trimmed));
-                              if (!looksLikeSigner) {
-                                flushBuf();
-                                pushPage(true, sub);
-                                afterSignature = false;
-                              }
-                            }
-
-                            if (sub && curLines >= 5) {
-                              flushBuf();
-                              pushPage(true, sub);
-                            } else if (sub && !curSubtitle && curLines < 5) {
-                              curSubtitle = sub;
-                            }
-
-                            const lineWeight = trimmed.length === 0 ? 0.65 : Math.max(1, Math.ceil(trimmed.length / 82));
-                            if (curLines + lineWeight > MAX_LINES && (curItems.length > 0 || buf.length > 0) && !afterSignature) {
-                              flushBuf();
-                              pushPage(false, undefined);
-                            }
-
-                            buf += withNl;
-                            curLines += lineWeight;
-                            if (isSigLine(trimmed)) {
-                              afterSignature = true;
-                            }
-                          });
-                          flushBuf();
-                        });
-
-                        if (curItems.length > 0 || pages.length === 0) {
-                          pages.push({
-                            pageNumber: pages.length + 1,
-                            subtitle: curSubtitle,
-                            isHardBreak: curHard,
-                            items: curItems,
-                          });
-                        }
-
-                        return (
-                          <div className="min-w-[660px] mx-auto">
-                            {pages.map((page) => (
-                              <WordA4Sheet
-                                key={`stage-page-${page.pageNumber}`}
-                                pageNumber={page.pageNumber}
-                                subtitle={page.subtitle}
-                                hardPageBreakBefore={page.isHardBreak}
-                              >
-                                <div className="text-[13.5px] leading-8 text-slate-800 whitespace-pre-wrap break-words font-serif">
-                                  {page.items.map((seg, idx) => {
-                                    if (seg.type === 'text' || !seg.issue) {
-                                      return (
-                                        <React.Fragment key={`txt-${page.pageNumber}-${idx}`}>
-                                          {seg.text}
-                                        </React.Fragment>
-                                      );
-                                    }
 
                           const issue = seg.issue;
                           const issueId = issue.id || `seg-${idx}`;
@@ -2970,17 +2722,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                               )}
                             </span>
                           );
-                                  })}
-                                </div>
-                              </WordA4Sheet>
-                            ))}
-                          </div>
-                        );
-                      })()}
+                        })}
+                      </div>
 
-                      {/* Các điểm AI lưu ý bổ sung không khớp nguyên văn chuỗi (neo ngay dưới tờ giấy cuối) */}
+                      {/* Các điểm AI lưu ý bổ sung không khớp nguyên văn chuỗi (neo ngay chân tờ giấy) */}
                       {unmatchedIssues.length > 0 && (
-                        <div className="w-[210mm] max-w-full mx-auto mt-2 rounded-xl border border-slate-300 bg-white p-4 sm:p-5 shadow-xs space-y-2.5">
+                        <div className="mt-5 pt-4 border-t border-slate-200 space-y-2.5">
                           <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                             Các điểm AI cần kiểm tra / bổ sung thêm ({unmatchedIssues.length})
                           </div>
