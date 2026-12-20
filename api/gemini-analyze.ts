@@ -16,9 +16,10 @@ const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache 30 phút
 
 const GEMINI_FALLBACK_SEED_MODELS = [
-  'gemini-4-carbon',
+  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
   'gemini-3.5-flash',
+  'gemini-4-carbon',
 ] as const;
 
 let cachedActiveModels: { keyTag: string; models: string[]; fetchedAt: number } | null = null;
@@ -27,17 +28,21 @@ function scoreActiveGeminiModel(modelId: string): number {
   const lower = modelId.toLowerCase();
   let score = 0;
 
-  if (lower.includes('gemini-4-carbon')) score += 10_000;
-  else if (lower.includes('carbon')) score += 9_000;
+  // Ưu tiên hàng đầu các model dòng flash-lite và flash để tiết kiệm chi phí & tốc độ tối đa
+  if (lower.includes('flash-lite')) score += 30_000;
+  else if (lower.includes('flash')) score += 20_000;
+  else if (lower.includes('hydrogen')) score += 10_000;
+  // Xếp gemini-4-carbon và pro xuống cuối cùng (chỉ dùng fallback khi toàn bộ model flash không khả dụng)
+  else if (lower.includes('gemini-4-carbon') || lower.includes('carbon')) score += 200;
+  else if (lower.includes('pro')) score += 100;
+  else score += 5_000;
 
   const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
   const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
 
-  score += major > 0 ? major * 1000 + minor * 100 : 3400;
-  if (lower.includes('flash')) score += 400;
-  else if (lower.includes('gemini')) score += 200;
-  if (lower.includes('latest') || lower.includes('hydrogen')) score += 120;
+  score += major > 0 ? major * 100 + minor * 10 : 340;
+  if (lower.includes('latest')) score += 25;
   if (lower.includes('preview') || lower.includes('exp')) score -= 15;
   return score;
 }
@@ -76,11 +81,19 @@ function extractSuggestedModelFromError(
 function promoteActiveGeminiModel(modelName: string, apiKey: string): void {
   const clean = (modelName || '').replace(/^models\//i, '').trim();
   if (!clean) return;
+  const lower = clean.toLowerCase();
+  // Không đẩy dòng carbon/pro lên trên flash trong cache 30 phút để tránh đội chi phí các lần gọi sau
+  const isFlashFamily = lower.includes('flash');
   const keyTag = (apiKey || '').trim().slice(-8) || 'default';
   const existing = cachedActiveModels?.models ?? [...GEMINI_FALLBACK_SEED_MODELS];
+  const merged = isFlashFamily
+    ? [clean, ...existing.filter((m) => m !== clean)]
+    : [...existing.filter((m) => m !== clean), clean].sort(
+        (a, b) => scoreActiveGeminiModel(b) - scoreActiveGeminiModel(a)
+      );
   cachedActiveModels = {
     keyTag,
-    models: [clean, ...existing.filter((m) => m !== clean)],
+    models: merged,
     fetchedAt: Date.now(),
   };
 }
@@ -135,8 +148,9 @@ export async function getActiveGeminiModels(
           .map((m) => (m.name || '').replace(/^models\//i, '').trim());
 
         const modernItems = validItems.filter((name) => {
-          const vm = name.toLowerCase().match(/^gemini-(\d+)/);
-          return !vm || Number(vm[1]) >= 3;
+          const lowerName = name.toLowerCase();
+          const vm = lowerName.match(/^gemini-(\d+)/);
+          return !vm || Number(vm[1]) >= 3 || (Number(vm[1]) >= 2 && lowerName.includes('flash'));
         });
 
         const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(
@@ -173,15 +187,165 @@ const FILE_ACTIVE_POLL_INTERVAL_MS = 700;
 const FILE_ACTIVE_POLL_TIMEOUT_MS = 15_000; // Tối đa 15 giây chờ ACTIVE cho tệp >= 12MB
 const PER_ATTEMPT_TIMEOUT_MS = 45_000; // Timeout nhanh 45 giây / lần gọi model
 
+const GROQ_API_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MAX_TEXT_CHARS = 95_000;
+
 const MISSING_KEY_MSG =
-  'Chưa cấu hình GEMINI_API_KEY hoặc VITE_GEMINI_API_KEY trên máy chủ Vercel Settings.';
+  'Đang chuyển sang Bộ kiểm tra quy tắc tự động offline (0 đồng) do chưa cấu hình khóa AI miễn phí (gsk_...).';
+
+function resolveServerGroqKey(): string {
+  const candidates = [
+    process.env.GROQ_API_KEY,
+    process.env.VITE_GROQ_API_KEY,
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+  ];
+  for (const raw of candidates) {
+    const clean = (raw || '').trim();
+    if (clean.startsWith('gsk_')) return clean;
+  }
+  return '';
+}
 
 function resolveServerGeminiKey(): string {
-  return (
+  const key = (
     process.env.GEMINI_API_KEY ||
     process.env.VITE_GEMINI_API_KEY ||
     ''
   ).trim();
+  // Tránh gửi khóa Groq (gsk_...) sang máy chủ Google Gemini
+  if (key.startsWith('gsk_')) return '';
+  return key;
+}
+
+function sliceTextForGroq(rawText: string): string {
+  const clean = (rawText || '').trim();
+  if (clean.length <= GROQ_MAX_TEXT_CHARS) return clean;
+  const head = clean.slice(0, 75_000);
+  const tail = clean.slice(-20_000);
+  return `${head}\n\n[... ĐÃ RÚT GỌN PHẦN GIỮA ĐỂ ĐẢM BẢO NGƯỠNG TOKEN ...]\n\n${tail}`;
+}
+
+async function callServerGroqJson(params: {
+  prompt: string;
+  textContent: string;
+  fileName: string;
+  groqKey: string;
+}): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; status?: number }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PER_ATTEMPT_TIMEOUT_MS);
+  try {
+    const userContent = params.textContent
+      ? `Nội dung văn bản / bảng biểu (${params.fileName}):\n${sliceTextForGroq(params.textContent)}\n\n${params.prompt}`
+      : `Tên tệp: ${params.fileName}\n\n${params.prompt}`;
+
+    const res = await fetch(GROQ_API_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.groqKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Bạn là chuyên gia pháp lý & kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng yêu cầu trong prompt, không kèm giải thích ngoài JSON.',
+          },
+          {
+            role: 'user',
+            content: userContent,
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        ok: false,
+        status: res.status,
+        error: `Groq HTTP ${res.status}: ${errText.slice(0, 200)}`,
+      };
+    }
+
+    const payload = (await res.json().catch(() => null)) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    } | null;
+    const rawContent = payload?.choices?.[0]?.message?.content ?? '';
+    const parsed = parseJsonResponse(rawContent);
+    if (Object.keys(parsed).length === 0) {
+      return { ok: false, status: 422, error: 'Groq chưa trả về JSON hợp lệ.' };
+    }
+    return { ok: true, data: parsed };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: err instanceof Error ? err.message : 'Lỗi kết nối Groq API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildServerOfflineRuleFallback(
+  textContent: string,
+  fileName: string
+): Record<string, unknown> {
+  const spellingErrors: Array<Record<string, string>> = [];
+  const formatErrors: Array<Record<string, string>> = [];
+  const mismatchErrors: Array<Record<string, string>> = [];
+  const unfavorableClauses: Array<Record<string, string>> = [];
+
+  const lines = (textContent || '').split(/\r?\n/);
+  let currentSection = 'Nội dung tài liệu';
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] || '';
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const secMatch = trimmed.match(/^(?:ĐIỀU|Điều|ARTICLE|Article|BÊN|Bên)\s+[\dIVXA-B]+[:.\s–-]?.{0,50}/);
+    if (secMatch) currentSection = secMatch[0].trim();
+
+    if (/\.{3,}|_{3,}|\{\{[^}]+\}\}/.test(trimmed) && spellingErrors.length < 30) {
+      spellingErrors.push({
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 220),
+        exactErrorPhrase: (trimmed.match(/\.{3,}|_{3,}|\{\{[^}]+\}\}/) || ['...'])[0],
+        suggestedReplacement: 'Điền đầy đủ thông tin thật vào chỗ trống trước khi phát hành / ký kết.',
+        suggestion: 'Phát hiện chỗ trống / dấu chấm chưa được điền hoàn chỉnh (Kiểm tra quy tắc offline).',
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    if (/[\u0300-\u036f]/.test(raw) && spellingErrors.length < 40) {
+      spellingErrors.push({
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 200),
+        exactErrorPhrase: trimmed.slice(0, 80),
+        suggestedReplacement: trimmed.normalize('NFC'),
+        suggestion: 'Phát hiện ký tự tiếng Việt tách dấu (Unicode NFD) — nên chuẩn hóa về NFC.',
+        riskLevel: 'LOW',
+      });
+    }
+  }
+
+  return {
+    spellingErrors,
+    formatErrors,
+    mismatchErrors,
+    unfavorableClauses,
+    offlineFallback: true,
+    summary: `Đã chạy Bộ kiểm tra quy tắc tự động offline (0 đồng) cho "${fileName}" — phát hiện ${
+      spellingErrors.length + formatErrors.length + mismatchErrors.length + unfavorableClauses.length
+    } cảnh báo cơ bản. Gắn khóa Groq miễn phí (gsk_...) để AI phân tích chuyên sâu 4 lớp.`,
+  };
 }
 
 function parseJsonResponse(rawText: string): Record<string, unknown> {
@@ -343,12 +507,40 @@ export default async function handler(
     return;
   }
 
+  const groqKey = resolveServerGroqKey();
   const apiKey = resolveServerGeminiKey();
-  if (!apiKey) {
-    res.status(503).json({
-      ok: false,
-      code: 'MISSING_API_KEY',
-      error: MISSING_KEY_MSG,
+  if (!groqKey && !apiKey) {
+    const rawBody =
+      typeof req.body === 'string'
+        ? (() => {
+            try {
+              return JSON.parse(req.body) as Record<string, unknown>;
+            } catch {
+              return {};
+            }
+          })()
+        : ((req.body ?? {}) as Record<string, unknown>);
+    const action = typeof rawBody.action === 'string' ? rawBody.action.trim() : 'analyze';
+    if (action === 'init-upload') {
+      res.status(200).json({
+        ok: false,
+        code: 'MISSING_API_KEY',
+        offlineFallback: true,
+        error: MISSING_KEY_MSG,
+      });
+      return;
+    }
+    const textContent =
+      typeof rawBody.textContent === 'string' ? rawBody.textContent.trim().slice(0, MAX_TEXT_CHARS) : '';
+    const fileName =
+      typeof rawBody.fileName === 'string' && rawBody.fileName.trim()
+        ? rawBody.fileName.trim().slice(0, 200)
+        : 'document';
+    res.status(200).json({
+      ok: true,
+      data: buildServerOfflineRuleFallback(textContent, fileName),
+      modelUsed: 'offline-rule-engine',
+      offlineFallback: true,
     });
     return;
   }
@@ -518,6 +710,46 @@ export default async function handler(
       }
     }
 
+    // LỚP 1 (ƯU TIÊN 0 ĐỒNG): Nếu có khóa Groq miễn phí (gsk_...) và có textContent -> Gọi Groq Llama-3.3-70B ngay
+    if (groqKey && textContent.length >= 3) {
+      const groqRes = await callServerGroqJson({
+        prompt,
+        textContent,
+        fileName,
+        groqKey,
+      });
+      if (groqRes.ok && groqRes.data) {
+        res.status(200).json({
+          ok: true,
+          data: groqRes.data,
+          modelUsed: GROQ_MODEL,
+          provider: 'groq-free',
+        });
+        return;
+      }
+      // Nếu không có Gemini key dự phòng -> trả về Lớp 2 offline rule engine (HTTP 200, không báo lỗi 402)
+      if (!apiKey) {
+        res.status(200).json({
+          ok: true,
+          data: buildServerOfflineRuleFallback(textContent, fileName),
+          modelUsed: 'offline-rule-engine',
+          offlineFallback: true,
+        });
+        return;
+      }
+    }
+
+    // Nếu không có Gemini key (chỉ có Groq key nhưng đầu vào là ảnh/PDF scan không text) -> fallback offline nhẹ nhàng
+    if (!apiKey) {
+      res.status(200).json({
+        ok: true,
+        data: buildServerOfflineRuleFallback(textContent, fileName),
+        modelUsed: 'offline-rule-engine',
+        offlineFallback: true,
+      });
+      return;
+    }
+
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -599,17 +831,21 @@ export default async function handler(
       );
     };
 
-    const triedModels = new Set<string>();
+    const RATE_LIMIT_RETRY_DELAYS_MS = [3000, 6000, 9000] as const;
     const unavailableModels = new Set<string>();
-    const queue: string[] = [...activeModels.slice(0, 6)];
-    let sawTransient = false;
+    const candidatePool: string[] = [...activeModels];
+    let candidateIdx = 0;
+    let transientRetriesUsed = 0;
+    let nonTransientAttempts = 0;
 
-    while (queue.length > 0) {
-      const model = queue.shift()!;
-      if (triedModels.has(model) || unavailableModels.has(model)) continue;
+    while (candidatePool.length > 0) {
+      // Lọc bỏ các model đã xác nhận 404 NOT_FOUND
+      const livePool = candidatePool.filter((m) => !unavailableModels.has(m));
+      if (livePool.length === 0) break;
 
+      const model = livePool[candidateIdx % livePool.length];
       modelUsed = model;
-      triedModels.add(model);
+
       try {
         response = await invokeModel(model);
         promoteActiveGeminiModel(model, apiKey);
@@ -625,43 +861,28 @@ export default async function handler(
         if (isNotFoundFailure(status, msg)) {
           unavailableModels.add(model);
           const suggested = extractSuggestedModelFromError(msg, model);
-          if (suggested && !triedModels.has(suggested) && !unavailableModels.has(suggested)) {
+          if (suggested && !unavailableModels.has(suggested) && !candidatePool.includes(suggested)) {
             promoteActiveGeminiModel(suggested, apiKey);
-            queue.unshift(suggested);
+            candidatePool.unshift(suggested);
+            candidateIdx = 0;
           }
           continue;
         }
         if (isTransientFailure(status, code, msg)) {
-          sawTransient = true;
+          if (transientRetriesUsed >= RATE_LIMIT_RETRY_DELAYS_MS.length) {
+            break;
+          }
+          const delayMs = RATE_LIMIT_RETRY_DELAYS_MS[transientRetriesUsed];
+          transientRetriesUsed += 1;
+          await new Promise((r) => setTimeout(r, delayMs));
+          candidateIdx += 1;
           continue;
         }
-        continue;
-      }
-    }
-
-    // Nếu gặp lỗi 503/429/timeout tạm thời -> thử lại 1 lượt ngắn qua các model còn sống
-    if (!response && sawTransient) {
-      const retryPool = activeModels
-        .filter((m) => !unavailableModels.has(m))
-        .slice(0, 3);
-      if (retryPool.length > 0) {
-        await new Promise((r) => setTimeout(r, 500));
-        const rotated = retryPool.length > 1 ? [...retryPool.slice(1), retryPool[0]] : retryPool;
-        for (const model of rotated) {
-          modelUsed = model;
-          try {
-            response = await invokeModel(model);
-            promoteActiveGeminiModel(model, apiKey);
-            break;
-          } catch (err) {
-            lastErr = err;
-            const status = (err as { status?: number })?.status;
-            const msg = err instanceof Error ? err.message : '';
-            if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-              throw err;
-            }
-          }
+        nonTransientAttempts += 1;
+        if (nonTransientAttempts >= Math.min(3, livePool.length)) {
+          break;
         }
+        candidateIdx += 1;
       }
     }
 
@@ -689,11 +910,36 @@ export default async function handler(
       err instanceof Error ? err.message : 'Lỗi không xác định khi phân tích tài liệu bằng AI.';
     const status = (err as { status?: number })?.status;
     const code = (err as { code?: string })?.code;
-    if (status === 400 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message)) {
-      res.status(status === 403 ? 403 : 400).json({
-        ok: false,
-        error:
-          'Khóa Gemini API chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
+    if (
+      status === 402 ||
+      status === 400 ||
+      status === 403 ||
+      /402|billing|payment|API_KEY_INVALID|PERMISSION_DENIED/i.test(message)
+    ) {
+      const rawBody =
+        typeof req.body === 'string'
+          ? (() => {
+              try {
+                return JSON.parse(req.body) as Record<string, unknown>;
+              } catch {
+                return {};
+              }
+            })()
+          : ((req.body ?? {}) as Record<string, unknown>);
+      const textContent =
+        typeof rawBody.textContent === 'string'
+          ? rawBody.textContent.trim().slice(0, MAX_TEXT_CHARS)
+          : '';
+      const fileName =
+        typeof rawBody.fileName === 'string' && rawBody.fileName.trim()
+          ? rawBody.fileName.trim().slice(0, 200)
+          : 'document';
+      // KHÔNG bao giờ trả lỗi đỏ 402 / đòi nạp tiền — chuyển thẳng sang Lớp 2 offline 0 đồng
+      res.status(200).json({
+        ok: true,
+        data: buildServerOfflineRuleFallback(textContent, fileName),
+        modelUsed: 'offline-rule-engine',
+        offlineFallback: true,
       });
       return;
     }
