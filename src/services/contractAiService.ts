@@ -8044,6 +8044,191 @@ export function exportAuditReportPdfLight(params: {
   iframe.srcdoc = html;
 }
 
+// ============================================================
+// TRA CỨU MÃ SỐ THUẾ DOANH NGHIỆP MIỄN PHÍ (VietQR Business API)
+// & CHẶN GÁN MST CỦA NIKKOH (0107745076) CHO CHỦ ĐẦU TƯ
+// ============================================================
 
+export const NIKKOH_TAX_CODE = '0107745076';
 
+/** Kiểm tra xem chuỗi MST có phải là MST của Nikkoh (0107745076 hoặc chi nhánh) hay không */
+export function isNikkohTaxCode(raw?: string): boolean {
+  if (!raw) return false;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return false;
+  return digits === NIKKOH_TAX_CODE || digits.startsWith(NIKKOH_TAX_CODE);
+}
 
+/** Làm sạch MST của Chủ đầu tư: trả về chuỗi rỗng nếu trùng MST của Nikkoh */
+export function sanitizeClientTaxCode(raw?: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (isNikkohTaxCode(trimmed)) return '';
+  return trimmed;
+}
+
+export interface VietQrBusinessLookupResult {
+  ok: boolean;
+  isNikkohBlocked?: boolean;
+  error?: string;
+  data?: {
+    taxCode: string;
+    name: string;
+    internationalName?: string;
+    shortName?: string;
+    address: string;
+    status: string;
+    isActive?: boolean;
+  };
+}
+
+function classifyBusinessActiveStatus(statusText: string): boolean | undefined {
+  const normalized = (statusText || '').normalize('NFC').toLowerCase().trim();
+  if (!normalized) return undefined;
+  const inactiveKeywords = [
+    'ngừng hoạt động',
+    'ngưng hoạt động',
+    'không hoạt động',
+    'đã đóng',
+    'đóng mst',
+    'tạm nghỉ',
+    'tạm ngừng',
+    'giải thể',
+    'thu hồi',
+    'bỏ trốn',
+    'phá sản',
+    'chấm dứt',
+  ];
+  if (inactiveKeywords.some((kw) => normalized.includes(kw))) {
+    return false;
+  }
+  if (normalized.includes('đang hoạt động')) {
+    return true;
+  }
+  return undefined;
+}
+
+function normalizeVietQrTaxCodeQuery(raw: string): { formatted: string; digits: string } {
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 13) {
+    return {
+      formatted: `${digits.slice(0, 10)}-${digits.slice(10)}`,
+      digits,
+    };
+  }
+  return { formatted: digits, digits };
+}
+
+/**
+ * Tra cứu thông tin doanh nghiệp công khai miễn phí qua VietQR Business API v2.
+ * Tự động chặn MST của Nikkoh (0107745076) để tránh gán nhầm cho Chủ đầu tư.
+ */
+export async function lookupBusinessByTaxCode(
+  rawTaxCode: string
+): Promise<VietQrBusinessLookupResult> {
+  const { formatted, digits } = normalizeVietQrTaxCodeQuery(rawTaxCode);
+
+  if (!digits) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Mã số thuế (10 hoặc 13 chữ số) trước khi tra cứu.',
+    };
+  }
+
+  if (isNikkohTaxCode(digits)) {
+    return {
+      ok: false,
+      isNikkohBlocked: true,
+      error: `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`,
+    };
+  }
+
+  if (digits.length !== 10 && digits.length !== 13) {
+    return {
+      ok: false,
+      error: 'Mã số thuế không hợp lệ (cần đúng 10 hoặc 13 chữ số, VD: 0302032998 hoặc 0302032998-001).',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const endpoint = `https://api.vietqr.io/v2/business/${encodeURIComponent(formatted)}`;
+    const response = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: `Máy chủ VietQR phản hồi lỗi (${response.status}). Vui lòng thử lại sau.`,
+      };
+    }
+
+    const payload = (await response.json()) as {
+      code?: string;
+      desc?: string;
+      data?: {
+        id?: string;
+        name?: string;
+        internationalName?: string;
+        shortName?: string;
+        address?: string;
+        status?: string;
+      } | null;
+    };
+
+    if (payload.code !== '00' || !payload.data) {
+      return {
+        ok: false,
+        error:
+          payload.desc ||
+          `Không tìm thấy doanh nghiệp với MST ${formatted}. Vui lòng kiểm tra lại.`,
+      };
+    }
+
+    const apiData = payload.data;
+    const returnedTaxCode = (apiData.id || formatted).trim();
+
+    if (isNikkohTaxCode(returnedTaxCode)) {
+      return {
+        ok: false,
+        isNikkohBlocked: true,
+        error: `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`,
+      };
+    }
+
+    const rawStatus = (apiData.status || '').trim();
+    const isActive = classifyBusinessActiveStatus(rawStatus);
+
+    return {
+      ok: true,
+      data: {
+        taxCode: returnedTaxCode,
+        name: (apiData.name || '').trim(),
+        internationalName: (apiData.internationalName || '').trim() || undefined,
+        shortName: (apiData.shortName || '').trim() || undefined,
+        address: (apiData.address || '').trim(),
+        status: rawStatus || (isActive === true ? 'NNT đang hoạt động' : 'Chưa rõ trạng thái'),
+        isActive,
+      },
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        ok: false,
+        error: 'Quá thời gian kết nối tới VietQR (12s). Vui lòng thử lại.',
+      };
+    }
+    return {
+      ok: false,
+      error: 'Không thể kết nối VietQR để tra cứu MST. Vui lòng kiểm tra mạng và thử lại.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
