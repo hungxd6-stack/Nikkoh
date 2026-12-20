@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   SearchCheck,
   ShieldAlert,
   Trash2,
@@ -55,7 +56,11 @@ import {
   ContractCheckRowItem,
   exportAuditReportPdfLight,
   ingestHistoricalClientReferenceDocsWithAi,
+  isNikkohTaxCode,
+  lookupBusinessByTaxCode,
+  NIKKOH_TAX_CODE,
   runFourLayerDocumentCheckWithAi,
+  sanitizeClientTaxCode,
 } from '../../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
@@ -367,7 +372,7 @@ function buildStandaloneSyntheticProject(
     contractManagement: {
       status: 'DRAFTING',
       prepSteps: {},
-      clientTaxCode: legalInfo.taxCode || undefined,
+      clientTaxCode: sanitizeClientTaxCode(legalInfo.taxCode) || undefined,
       clientAddress: legalInfo.address || undefined,
       clientRepresentative: legalInfo.representative || undefined,
       clientBankAccount: legalInfo.bankAccount || undefined,
@@ -542,11 +547,19 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
   const [uploadingChangeNotice, setUploadingChangeNotice] = useState(false);
   const [dataNotice, setDataNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [dataProgressMsg, setDataProgressMsg] = useState('');
+  const [lookingUpTax, setLookingUpTax] = useState(false);
+  const [taxLookupStatus, setTaxLookupStatus] = useState<{
+    text: string;
+    isActive?: boolean;
+    tone?: 'ok' | 'warn' | 'err';
+  } | null>(null);
 
   const [legalForm, setLegalForm] = useState<PartnerLegalInfo>({
     companyName: matchedPartner?.partnerLegal?.companyName || initialLegal?.companyName || clientName || '',
     companyNameEn: matchedPartner?.partnerLegal?.companyNameEn || initialLegal?.companyNameEn || '',
-    taxCode: matchedPartner?.partnerLegal?.taxCode || initialLegal?.taxCode || initialTaxCode || '',
+    taxCode: sanitizeClientTaxCode(
+      matchedPartner?.partnerLegal?.taxCode || initialLegal?.taxCode || initialTaxCode || ''
+    ),
     address: matchedPartner?.partnerLegal?.address || initialLegal?.address || '',
     bankAccount: matchedPartner?.partnerLegal?.bankAccount || initialLegal?.bankAccount || '',
     bankName: matchedPartner?.partnerLegal?.bankName || initialLegal?.bankName || '',
@@ -558,7 +571,9 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     setLegalForm({
       companyName: matchedPartner?.partnerLegal?.companyName || initialLegal?.companyName || clientName || '',
       companyNameEn: matchedPartner?.partnerLegal?.companyNameEn || initialLegal?.companyNameEn || '',
-      taxCode: matchedPartner?.partnerLegal?.taxCode || initialLegal?.taxCode || initialTaxCode || '',
+      taxCode: sanitizeClientTaxCode(
+        matchedPartner?.partnerLegal?.taxCode || initialLegal?.taxCode || initialTaxCode || ''
+      ),
       address: matchedPartner?.partnerLegal?.address || initialLegal?.address || '',
       bankAccount: matchedPartner?.partnerLegal?.bankAccount || initialLegal?.bankAccount || '',
       bankName: matchedPartner?.partnerLegal?.bankName || initialLegal?.bankName || '',
@@ -566,6 +581,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       title: matchedPartner?.partnerLegal?.title || initialLegal?.title || '',
     });
     setDataNotice(null);
+    setTaxLookupStatus(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientName, matchedPartner?.id, matchedPartner?.updatedAt, currentProjectId]);
 
@@ -625,8 +641,86 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     };
   };
 
+  const handleLookupTaxCode = async () => {
+    const raw = (legalForm.taxCode ?? '').trim();
+    if (!raw) {
+      setTaxLookupStatus({
+        text: 'Vui lòng nhập Mã số thuế (10 hoặc 13 số) trước khi tra cứu.',
+        tone: 'err',
+      });
+      return;
+    }
+    if (isNikkohTaxCode(raw)) {
+      const msg = `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`;
+      setTaxLookupStatus({ text: msg, isActive: false, tone: 'err' });
+      setDataNotice({ type: 'err', text: msg });
+      setLegalForm((p) => ({ ...p, taxCode: '' }));
+      return;
+    }
+    setLookingUpTax(true);
+    setDataNotice(null);
+    setTaxLookupStatus(null);
+    try {
+      const res = await lookupBusinessByTaxCode(raw);
+      if (!res.ok || !res.data) {
+        const errMsg = res.error || 'Không tìm thấy doanh nghiệp từ Mã số thuế này.';
+        setTaxLookupStatus({ text: errMsg, tone: 'err' });
+        if (res.isNikkohBlocked) {
+          setLegalForm((p) => ({ ...p, taxCode: '' }));
+          setDataNotice({ type: 'err', text: errMsg });
+        }
+        return;
+      }
+
+      const found = res.data;
+      setLegalForm((p) => ({
+        ...p,
+        taxCode: sanitizeClientTaxCode(found.taxCode),
+        companyName: found.name || p.companyName,
+        companyNameEn: found.internationalName || p.companyNameEn,
+        address: found.address || p.address,
+      }));
+
+      if (found.isActive === true) {
+        setTaxLookupStatus({
+          text: `Đang hoạt động (${found.status})`,
+          isActive: true,
+          tone: 'ok',
+        });
+      } else if (found.isActive === false) {
+        setTaxLookupStatus({
+          text: `Cảnh báo: ${found.status}`,
+          isActive: false,
+          tone: 'err',
+        });
+      } else {
+        setTaxLookupStatus({
+          text: found.status,
+          tone: 'warn',
+        });
+      }
+
+      setDataNotice({
+        type: 'ok',
+        text: `Đã tự động điền Tên công ty & Địa chỉ từ VietQR cho MST ${found.taxCode}. Bấm "Lưu thông tin" để lưu vào kho DATA dùng chung.`,
+      });
+    } finally {
+      setLookingUpTax(false);
+    }
+  };
+
   const handleSaveLegalInfo = async (override?: PartnerLegalInfo) => {
-    const targetLegal = override ?? legalForm;
+    const rawTargetLegal = override ?? legalForm;
+    if (isNikkohTaxCode(rawTargetLegal.taxCode)) {
+      const msg = `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư. Vui lòng nhập đúng MST của CĐT.`;
+      setDataNotice({ type: 'err', text: msg });
+      setTaxLookupStatus({ text: msg, isActive: false, tone: 'err' });
+      return;
+    }
+    const targetLegal: PartnerLegalInfo = {
+      ...rawTargetLegal,
+      taxCode: sanitizeClientTaxCode(rawTargetLegal.taxCode),
+    };
     const targetName = targetLegal.companyName?.trim() || clientName;
     if (!targetName) {
       setDataNotice({ type: 'err', text: 'Vui lòng nhập Tên công ty (Chủ đầu tư).' });
@@ -671,10 +765,12 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         onProgress: (p) => setDataProgressMsg(p.message),
       });
       const ext = aiRes.data?.partnerLegal ?? {};
+      const ignoredNikkohTax = isNikkohTaxCode(ext.taxCode);
       const merged: PartnerLegalInfo = {
         companyName: ext.companyName || legalForm.companyName || clientName,
         companyNameEn: ext.companyNameEn || legalForm.companyNameEn || '',
-        taxCode: ext.taxCode || legalForm.taxCode || '',
+        taxCode:
+          sanitizeClientTaxCode(ext.taxCode) || sanitizeClientTaxCode(legalForm.taxCode) || '',
         address: ext.address || legalForm.address || '',
         addressEn: ext.addressEn || legalForm.addressEn || '',
         bankAccount: ext.bankAccount || legalForm.bankAccount || '',
@@ -689,7 +785,11 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       await handleSaveLegalInfo(merged);
       setDataNotice({
         type: 'ok',
-        text: `AI đã trích xuất & lưu thông tin pháp nhân từ "${file.name}" vào kho DATA dùng chung.`,
+        text: `AI đã trích xuất & lưu thông tin pháp nhân từ "${file.name}" vào kho DATA dùng chung.${
+          ignoredNikkohTax
+            ? ` (Đã tự động bỏ qua MST ${NIKKOH_TAX_CODE} vì đây là MST của Nikkoh)`
+            : ''
+        }`,
       });
     } catch (err) {
       setDataNotice({
@@ -781,10 +881,11 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       );
 
       const extLegal = aiRes.data?.partnerLegal ?? {};
+      const safeExtTaxCode = sanitizeClientTaxCode(extLegal.taxCode);
       const nextLegal: PartnerLegalInfo = {
         ...legalForm,
         ...(extLegal.companyName ? { companyName: extLegal.companyName } : {}),
-        ...(extLegal.taxCode ? { taxCode: extLegal.taxCode } : {}),
+        ...(safeExtTaxCode ? { taxCode: safeExtTaxCode } : {}),
         ...(extLegal.address ? { address: extLegal.address } : {}),
         ...(extLegal.bankAccount ? { bankAccount: extLegal.bankAccount } : {}),
         ...(extLegal.bankName ? { bankName: extLegal.bankName } : {}),
@@ -931,13 +1032,65 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
               Mã số thuế (MST)
             </label>
-            <input
-              type="text"
-              value={legalForm.taxCode ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, taxCode: e.target.value }))}
-              placeholder="010xxxxxxx"
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:border-indigo-500 focus:outline-none"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={legalForm.taxCode ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLegalForm((p) => ({ ...p, taxCode: val }));
+                  if (isNikkohTaxCode(val)) {
+                    setTaxLookupStatus({
+                      text: `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`,
+                      isActive: false,
+                      tone: 'err',
+                    });
+                  } else if (taxLookupStatus) {
+                    setTaxLookupStatus(null);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleLookupTaxCode();
+                  }
+                }}
+                placeholder="0302032998"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={lookingUpTax}
+                onClick={() => void handleLookupTaxCode()}
+                title="Tra cứu tự động tên công ty & địa chỉ miễn phí qua VietQR"
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              >
+                {lookingUpTax ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                <span>Tra MST</span>
+              </button>
+            </div>
+            {taxLookupStatus && (
+              <div
+                className={`mt-1.5 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                  taxLookupStatus.tone === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : taxLookupStatus.tone === 'err'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
+              >
+                {taxLookupStatus.tone === 'ok' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{taxLookupStatus.text}</span>
+              </div>
+            )}
           </div>
           <div className="lg:col-span-3">
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
@@ -1384,7 +1537,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       if (!key) continue;
       map.set(key, {
         name,
-        taxCode: p.partnerLegal?.taxCode,
+        taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode) || undefined,
         hasKb: true,
         noticeCount: p.changeNotices?.length ?? 0,
         tplCount: p.templates?.length ?? 0,
@@ -1396,7 +1549,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       if (!key || map.has(key)) continue;
       map.set(key, {
         name,
-        taxCode: proj.contractManagement?.clientTaxCode,
+        taxCode: sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode) || undefined,
         hasKb: false,
         noticeCount: 0,
         tplCount: 0,
@@ -2038,8 +2191,9 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   const hasNewerLegalInData = useMemo(() => {
     const pl = matchedPartner?.partnerLegal;
     if (!pl) return false;
+    const safeTaxCode = sanitizeClientTaxCode(pl.taxCode);
     return Boolean(
-      (pl.taxCode && pl.taxCode.trim() && pl.taxCode.trim() !== (cm.clientTaxCode || '').trim()) ||
+      (safeTaxCode && safeTaxCode !== sanitizeClientTaxCode(cm.clientTaxCode)) ||
         (pl.address && pl.address.trim() && pl.address.trim() !== (cm.clientAddress || '').trim()) ||
         (pl.bankAccount &&
           pl.bankAccount.trim() &&
@@ -2056,14 +2210,15 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   const handleSyncInheritedLegalIntoProject = async () => {
     const pl = matchedPartner?.partnerLegal;
     if (!pl) return;
+    const safeTaxCode = sanitizeClientTaxCode(pl.taxCode);
     const nextCm: ProjectContractManagement = {
       ...cm,
-      clientTaxCode: pl.taxCode?.trim() || cm.clientTaxCode,
+      clientTaxCode: safeTaxCode || sanitizeClientTaxCode(cm.clientTaxCode) || undefined,
       clientAddress: pl.address?.trim() || cm.clientAddress,
       clientBankAccount: pl.bankAccount?.trim() || cm.clientBankAccount,
       clientBankName: pl.bankName?.trim() || cm.clientBankName,
       clientRepresentative: pl.representative?.trim() || cm.clientRepresentative,
-      partnerLegalSnapshot: pl,
+      partnerLegalSnapshot: { ...pl, taxCode: safeTaxCode || undefined },
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
@@ -2660,8 +2815,8 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
               {matchedPartner ? (
                 <span className="text-indigo-900 font-semibold">
                   {matchedPartner.partnerLegal?.companyName || matchedPartner.partnerName}
-                  {matchedPartner.partnerLegal?.taxCode
-                    ? ` · MST ${matchedPartner.partnerLegal.taxCode}`
+                  {sanitizeClientTaxCode(matchedPartner.partnerLegal?.taxCode)
+                    ? ` · MST ${sanitizeClientTaxCode(matchedPartner.partnerLegal?.taxCode)}`
                     : ''}
                   {matchedPartner.partnerLegal?.representative
                     ? ` · ĐD: ${matchedPartner.partnerLegal.representative}`
@@ -2844,14 +2999,15 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           matchedPartner={matchedPartner}
           onKbChanged={() => setKbRefreshTick((v) => v + 1)}
           onAfterSaveLegal={async (_profile, nextLegal) => {
+            const safeTaxCode = sanitizeClientTaxCode(nextLegal.taxCode);
             await safeSaveCm(project.id, {
               ...cm,
-              clientTaxCode: nextLegal.taxCode?.trim() || cm.clientTaxCode,
+              clientTaxCode: safeTaxCode || sanitizeClientTaxCode(cm.clientTaxCode) || undefined,
               clientAddress: nextLegal.address?.trim() || cm.clientAddress,
               clientRepresentative: nextLegal.representative?.trim() || cm.clientRepresentative,
               clientBankAccount: nextLegal.bankAccount?.trim() || cm.clientBankAccount,
               clientBankName: nextLegal.bankName?.trim() || cm.clientBankName,
-              partnerLegalSnapshot: nextLegal,
+              partnerLegalSnapshot: { ...nextLegal, taxCode: safeTaxCode || undefined },
               updatedAt: new Date().toISOString(),
               updatedByName: currentUser.name,
             });
