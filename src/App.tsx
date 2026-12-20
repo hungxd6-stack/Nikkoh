@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Phone } from 'lucide-react';
+import { LogOut, Phone, SearchCheck } from 'lucide-react';
 import {
   AcceptanceRecord,
   AppNotification,
@@ -376,6 +376,7 @@ import { CompanyWarehouseView } from './components/CompanyWarehouseView';
 import { PartnerDirectoryView } from './components/PartnerDirectoryView';
 import { ContractHubPortfolioView } from './components/contracts/ContractHubPortfolioView';
 import { AiTrainingTab } from './components/tabs/AiTrainingTab';
+import { ClientContractHubTab } from './components/tabs/ClientContractHubTab';
 import {
   buildProjectContractArtifactsFromAiTraining,
   fetchAiTrainingProfilesFromSupabase,
@@ -438,6 +439,7 @@ export default function App() {
   const [isClientContractActive, setIsClientContractActive] = useState(false);
   const [showGlobalContractHub, setShowGlobalContractHub] = useState(false);
   const [showAiTraining, setShowAiTraining] = useState(false);
+  const [showStandaloneDocCheck, setShowStandaloneDocCheck] = useState(false);
   const [contractHubProjectId, setContractHubProjectId] = useState<string | null>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
@@ -466,6 +468,7 @@ export default function App() {
     activeGlobalPopup: GlobalHudPopupId;
     showGlobalContractHub: boolean;
     showAiTraining?: boolean;
+    showStandaloneDocCheck?: boolean;
     contractHubProjectId: string | null;
     workspaceStage?: WorkspaceStageId;
     workspaceTab?: DetailTab;
@@ -476,6 +479,7 @@ export default function App() {
     activeGlobalPopup: null,
     showGlobalContractHub: false,
     showAiTraining: false,
+    showStandaloneDocCheck: false,
     contractHubProjectId: null,
   };
   const [navHistory, setNavHistory] = useState<AppNavEntry[]>([INITIAL_NAV_ENTRY]);
@@ -503,6 +507,7 @@ export default function App() {
     a.activeGlobalPopup === b.activeGlobalPopup &&
     a.showGlobalContractHub === b.showGlobalContractHub &&
     Boolean(a.showAiTraining) === Boolean(b.showAiTraining) &&
+    Boolean(a.showStandaloneDocCheck) === Boolean(b.showStandaloneDocCheck) &&
     a.contractHubProjectId === b.contractHubProjectId &&
     (a.workspaceStage ?? 'overview') === (b.workspaceStage ?? 'overview') &&
     (a.workspaceTab ?? 'overview') === (b.workspaceTab ?? 'overview') &&
@@ -524,6 +529,7 @@ export default function App() {
     isApplyingNavHistoryRef.current = true;
     setShowGlobalContractHub(entry.showGlobalContractHub);
     setShowAiTraining(Boolean(entry.showAiTraining));
+    setShowStandaloneDocCheck(Boolean(entry.showStandaloneDocCheck));
     setContractHubProjectId(entry.contractHubProjectId);
     setActiveGlobalPopup(entry.activeGlobalPopup);
     setSelectedProjectId(entry.selectedProjectId);
@@ -10346,6 +10352,7 @@ export default function App() {
         : 'stage2_exec');
     setShowGlobalContractHub(false);
     setShowAiTraining(false);
+    setShowStandaloneDocCheck(false);
     setContractHubProjectId(null);
     setActiveGlobalPopup(null);
     setIsClientContractActive(false);
@@ -10357,6 +10364,7 @@ export default function App() {
       activeGlobalPopup: null,
       showGlobalContractHub: false,
       showAiTraining: false,
+      showStandaloneDocCheck: false,
       contractHubProjectId: null,
       workspaceStage: targetStage,
       workspaceTab: targetTab,
@@ -10365,6 +10373,7 @@ export default function App() {
   };
 
   const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
+    setShowStandaloneDocCheck(false);
     if (id === 'quest') {
       setProjectInitialTab('PENDING');
       setProjectTabNonce((n) => n + 1);
@@ -10373,6 +10382,7 @@ export default function App() {
         selectedProjectId: null,
         activeGlobalPopup: null,
         showGlobalContractHub: false,
+        showStandaloneDocCheck: false,
         contractHubProjectId: null,
       });
       return;
@@ -10383,6 +10393,7 @@ export default function App() {
       selectedProjectId: null,
       activeGlobalPopup: nextPopup,
       showGlobalContractHub: false,
+      showStandaloneDocCheck: false,
       contractHubProjectId: null,
     });
   };
@@ -10409,11 +10420,13 @@ export default function App() {
     setProjectInitialTab('PENDING');
     setProjectTabNonce((n) => n + 1);
     setActiveGlobalPopup(null);
+    setShowStandaloneDocCheck(false);
     setSelectedProjectId(null);
     pushNavEntry({
       selectedProjectId: null,
       activeGlobalPopup: null,
       showGlobalContractHub: false,
+      showStandaloneDocCheck: false,
       contractHubProjectId: null,
     });
   };
@@ -10616,6 +10629,7 @@ export default function App() {
           setSelectedProjectId(null);
           setShowGlobalContractHub(false);
           setShowAiTraining(false);
+          setShowStandaloneDocCheck(false);
           setContractHubProjectId(null);
           setNavHistory([INITIAL_NAV_ENTRY]);
           setNavIndex(0);
@@ -10629,11 +10643,16 @@ export default function App() {
         companyLogoUrl={state.companyLogoUrl}
         pendingApprovalsCount={pendingApprovalsCount}
         isAccountsActive={
-          !selectedProject && !showGlobalContractHub && !showAiTraining && activeGlobalPopup === 'accounts'
+          !selectedProject &&
+          !showGlobalContractHub &&
+          !showAiTraining &&
+          !showStandaloneDocCheck &&
+          activeGlobalPopup === 'accounts'
         }
         onOpenAccountsPopup={() => {
           setShowGlobalContractHub(false);
           setShowAiTraining(false);
+          setShowStandaloneDocCheck(false);
           setContractHubProjectId(null);
           setSelectedProjectId(null);
           setIsClientContractActive(false);
@@ -10645,6 +10664,7 @@ export default function App() {
           setActiveGlobalPopup(null);
           setIsClientContractActive(false);
           setShowGlobalContractHub(false);
+          setShowStandaloneDocCheck(false);
           setContractHubProjectId(null);
           const nextShow = !showAiTraining;
           setShowAiTraining(nextShow);
@@ -10656,6 +10676,7 @@ export default function App() {
             activeGlobalPopup: null,
             showGlobalContractHub: false,
             showAiTraining: nextShow,
+            showStandaloneDocCheck: false,
             contractHubProjectId: null,
             workspaceStage: currentWorkspaceNavRef.current.stage,
             workspaceTab: currentWorkspaceNavRef.current.tab,
@@ -10668,6 +10689,7 @@ export default function App() {
           setActiveGlobalPopup(null);
           setIsClientContractActive(false);
           setShowAiTraining(false);
+          setShowStandaloneDocCheck(false);
           const nextShow = !showGlobalContractHub;
           setShowGlobalContractHub(nextShow);
           setContractHubProjectId(null);
@@ -10676,6 +10698,7 @@ export default function App() {
             activeGlobalPopup: null,
             showGlobalContractHub: nextShow,
             showAiTraining: false,
+            showStandaloneDocCheck: false,
             contractHubProjectId: null,
             workspaceStage: currentWorkspaceNavRef.current.stage,
             workspaceTab: currentWorkspaceNavRef.current.tab,
@@ -10755,6 +10778,27 @@ export default function App() {
                 workspaceTab: currentWorkspaceNavRef.current.tab,
                 workspaceStage2ClientCashflow:
                   currentWorkspaceNavRef.current.stage2ShowClientCashflow,
+              });
+            }}
+          />
+        ) : showStandaloneDocCheck &&
+          (currentUser.role === 'SUPER_ADMIN' ||
+            currentUser.role === 'ACCOUNTANT' ||
+            currentUser.role === 'PM') ? (
+          <ClientContractHubTab
+            standalone
+            allProjects={state.projects.filter((p) => canViewProject(p, currentUser))}
+            currentUser={currentUser}
+            users={state.users}
+            onCloseStandalone={() => {
+              setShowStandaloneDocCheck(false);
+              pushNavEntry({
+                selectedProjectId: null,
+                activeGlobalPopup: null,
+                showGlobalContractHub: false,
+                showAiTraining: false,
+                showStandaloneDocCheck: false,
+                contractHubProjectId: null,
               });
             }}
           />
@@ -11010,6 +11054,36 @@ export default function App() {
           />
         ) : activeGlobalPopup === null ? (
           <div className="w-full max-w-[1220px] mx-auto space-y-4">
+            {(currentUser.role === 'SUPER_ADMIN' ||
+              currentUser.role === 'ACCOUNTANT' ||
+              currentUser.role === 'PM') && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="main-menu-standalone-doc-check-btn"
+                  onClick={() => {
+                    setActiveGlobalPopup(null);
+                    setIsClientContractActive(false);
+                    setShowAiTraining(false);
+                    setShowGlobalContractHub(false);
+                    setContractHubProjectId(null);
+                    setShowStandaloneDocCheck(true);
+                    pushNavEntry({
+                      selectedProjectId: null,
+                      activeGlobalPopup: null,
+                      showGlobalContractHub: false,
+                      showAiTraining: false,
+                      showStandaloneDocCheck: true,
+                      contractHubProjectId: null,
+                    });
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl border-2 border-indigo-200 bg-gradient-to-b from-indigo-500 to-indigo-700 hover:brightness-105 text-white text-xs sm:text-sm font-extrabold shadow-lg transition-all cursor-pointer"
+                >
+                  <SearchCheck className="w-4 h-4 shrink-0" />
+                  <span>🔍 Kiểm tra HĐ &amp; Hồ sơ</span>
+                </button>
+              </div>
+            )}
             <LaunchOrderBanner
               projects={state.projects}
               currentUser={currentUser}
@@ -11146,7 +11220,7 @@ export default function App() {
       </main>
 
       {/* 5. BOTTOM ACTION HUD (+ Tạo mới tinh gọn cho màn hình Tất cả Dự án: chỉ Tạo Dự án mới & Kho KCT) */}
-      {!selectedProject && !showGlobalContractHub && !showAiTraining && (
+      {!selectedProject && !showGlobalContractHub && !showAiTraining && !showStandaloneDocCheck && (
         <HudBottomActionBar
           currentUser={currentUser}
           priorityTasks={globalPriorityTasks}
