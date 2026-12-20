@@ -44,6 +44,7 @@ import {
   canAccessClientContractHub,
   computeContractStageOverviewMetrics,
   DEFAULT_NIKKOH_LEGAL_INFO,
+  deletePartnerKnowledgeProfile,
   findPartnerKnowledgeProfileByName,
   getEffectiveContractManagement,
   loadPartnerKnowledgeBase,
@@ -265,6 +266,207 @@ function normalizeClientKey(name: string): string {
     .replace(/đ/g, 'd')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+const HIDDEN_CLIENTS_STORAGE_KEY = 'nikkoh_hidden_standalone_clients_v1';
+
+function loadHiddenClientKeys(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_CLIENTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+    }
+    return new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveHiddenClientKeys(keys: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HIDDEN_CLIENTS_STORAGE_KEY, JSON.stringify(Array.from(keys)));
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function normalizeTaxDigitsForMerge(raw?: string): string {
+  const safe = sanitizeClientTaxCode(raw);
+  const digits = safe.replace(/\D/g, '');
+  return digits.length >= 10 ? digits : '';
+}
+
+function stripLegalEntityPrefixForMerge(name: string): string {
+  let s = normalizeClientKey(name).replace(/_/g, ' ').trim();
+  const prefixes = [
+    /^tong cong ty\s+/,
+    /^cong ty\s+tnhh\s+mot\s+thanh\s+vien\s+/,
+    /^cong ty\s+tnhh\s+mtv\s+/,
+    /^cong ty\s+tnhh\s+/,
+    /^cong ty\s+co\s+phan\s+/,
+    /^cong ty\s+cp\s+/,
+    /^cty\s+tnhh\s+mtv\s+/,
+    /^cty\s+tnhh\s+/,
+    /^cty\s+co\s+phan\s+/,
+    /^cty\s+cp\s+/,
+    /^ctcp\s+/,
+    /^cong ty\s+/,
+    /^cty\s+/,
+  ];
+  for (const re of prefixes) {
+    s = s.replace(re, '');
+  }
+  return s.trim();
+}
+
+function containsWholeWords(haystack: string, needle: string): boolean {
+  if (!haystack || !needle || needle.length < 6) return false;
+  if (haystack === needle) return true;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(haystack);
+}
+
+function namesLikelySameClient(nameA: string, nameB: string): boolean {
+  const keyA = normalizeClientKey(nameA);
+  const keyB = normalizeClientKey(nameB);
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+
+  const plainA = keyA.replace(/_/g, ' ');
+  const plainB = keyB.replace(/_/g, ' ');
+  if (containsWholeWords(plainA, plainB) || containsWholeWords(plainB, plainA)) {
+    return true;
+  }
+
+  const coreA = stripLegalEntityPrefixForMerge(nameA);
+  const coreB = stripLegalEntityPrefixForMerge(nameB);
+  if (coreA.length >= 6 && coreB.length >= 6) {
+    if (coreA === coreB) return true;
+    if (containsWholeWords(coreA, coreB) || containsWholeWords(coreB, coreA)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreCanonicalClientName(name: string, hasKb: boolean): number {
+  const trimmed = name.trim();
+  const lower = trimmed.toLowerCase();
+  let score = 0;
+  if (/^(công ty|cong ty|tổng công ty|tong cong ty|tập đoàn|tap doan|chi nhánh|chi nhanh)/i.test(trimmed)) {
+    score += 10;
+  }
+  if (/\b(tnhh|cổ phần|co phan|cp|jsc|ltd|llc|mtv)\b/i.test(lower)) {
+    score += 4;
+  }
+  if (/[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i.test(trimmed)) {
+    score += 2;
+  }
+  if (hasKb) score += 2;
+  return score * 1000 + trimmed.length;
+}
+
+function mergePartnerProfilesForView(profiles: PartnerKnowledgeProfile[]): PartnerKnowledgeProfile | null {
+  if (profiles.length === 0) return null;
+  if (profiles.length === 1) return profiles[0];
+
+  const sorted = [...profiles].sort((a, b) => {
+    const scoreDiff =
+      scoreCanonicalClientName(b.partnerLegal?.companyName || b.partnerName, true) -
+      scoreCanonicalClientName(a.partnerLegal?.companyName || a.partnerName, true);
+    if (scoreDiff !== 0) return scoreDiff;
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
+
+  const primary = sorted[0];
+  const tplSeen = new Set<string>();
+  const mergedTemplates: PartnerKnowledgeProfile['templates'] = [];
+  const noticeSeen = new Set<string>();
+  const mergedNotices: PartnerChangeNotice[] = [];
+  const sigSeen = new Set<string>();
+  const mergedSignatories: PartnerKnowledgeProfile['signatories'] = [];
+  const stdSeen = new Set<string>();
+  const mergedStandards: NonNullable<PartnerKnowledgeProfile['referenceStandards']> = [];
+
+  for (const prof of sorted) {
+    for (const tpl of prof.templates ?? []) {
+      const k = tpl.id || `${tpl.title}|${tpl.fileName ?? ''}`;
+      if (!tplSeen.has(k)) {
+        tplSeen.add(k);
+        mergedTemplates.push(tpl);
+      }
+    }
+    for (const notice of prof.changeNotices ?? []) {
+      const k = notice.id || `${notice.title}|${notice.effectiveDate ?? ''}`;
+      if (!noticeSeen.has(k)) {
+        noticeSeen.add(k);
+        mergedNotices.push(notice);
+      }
+    }
+    for (const sig of prof.signatories ?? []) {
+      const k = sig.fullName.trim().toLowerCase();
+      if (k && !sigSeen.has(k)) {
+        sigSeen.add(k);
+        mergedSignatories.push(sig);
+      }
+    }
+    for (const std of prof.referenceStandards ?? []) {
+      const k = std.trim().toLowerCase();
+      if (k && !stdSeen.has(k)) {
+        stdSeen.add(k);
+        mergedStandards.push(std);
+      }
+    }
+  }
+
+  const pickLegalField = (getter: (p: PartnerKnowledgeProfile) => string | undefined): string => {
+    for (const prof of sorted) {
+      const val = (getter(prof) ?? '').trim();
+      if (val) return val;
+    }
+    return '';
+  };
+
+  return {
+    ...primary,
+    partnerLegal: {
+      ...primary.partnerLegal,
+      companyName:
+        pickLegalField((p) => p.partnerLegal?.companyName) || primary.partnerName,
+      companyNameEn: pickLegalField((p) => p.partnerLegal?.companyNameEn) || undefined,
+      taxCode:
+        sanitizeClientTaxCode(pickLegalField((p) => p.partnerLegal?.taxCode)) || undefined,
+      address: pickLegalField((p) => p.partnerLegal?.address) || undefined,
+      addressEn: pickLegalField((p) => p.partnerLegal?.addressEn) || undefined,
+      bankAccount: pickLegalField((p) => p.partnerLegal?.bankAccount) || undefined,
+      bankName: pickLegalField((p) => p.partnerLegal?.bankName) || undefined,
+      representative: pickLegalField((p) => p.partnerLegal?.representative) || undefined,
+      title: pickLegalField((p) => p.partnerLegal?.title) || undefined,
+      titleEn: pickLegalField((p) => p.partnerLegal?.titleEn) || undefined,
+      phone: pickLegalField((p) => p.partnerLegal?.phone) || undefined,
+      email: pickLegalField((p) => p.partnerLegal?.email) || undefined,
+    },
+    templates: mergedTemplates,
+    changeNotices: mergedNotices.sort((a, b) => getNoticeSortTime(b) - getNoticeSortTime(a)),
+    signatories: mergedSignatories,
+    referenceStandards: mergedStandards,
+  };
+}
+
+interface MergedClientDropdownOption {
+  name: string;
+  taxCode?: string;
+  hasKb: boolean;
+  noticeCount: number;
+  tplCount: number;
+  profiles: PartnerKnowledgeProfile[];
+  profileIds: string[];
+  aliasNames: string[];
+  aliasKeys: string[];
 }
 
 function loadExtraCheckReports(projectId: string): Record<string, StoredExtraCheckRecord> {
@@ -1517,6 +1719,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   onCloseStandalone,
 }) => {
   const [kbTick, setKbTick] = useState(0);
+  const [hiddenClientKeys, setHiddenClientKeys] = useState<Set<string>>(() =>
+    loadHiddenClientKeys()
+  );
   const [mode, setMode] = useState<StandaloneMainMode>('CHECK');
   const [showNewClientForm, setShowNewClientForm] = useState(false);
   const [newClientName, setNewClientName] = useState('');
@@ -1527,56 +1732,191 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
   }, []);
 
-  const clientOptions = useMemo(() => {
+  const clientOptions = useMemo<MergedClientDropdownOption[]>(() => {
     const kbProfiles = loadPartnerKnowledgeBase();
-    const map = new Map<string, { name: string; taxCode?: string; hasKb: boolean; noticeCount: number; tplCount: number }>();
+
+    type RawEntry = {
+      name: string;
+      taxCode?: string;
+      taxDigits: string;
+      key: string;
+      profile?: PartnerKnowledgeProfile;
+    };
+
+    const rawEntries: RawEntry[] = [];
 
     for (const p of kbProfiles) {
-      const name = (p.partnerName || p.partnerLegal?.companyName || '').trim();
-      const key = normalizeClientKey(name);
+      const name = (p.partnerLegal?.companyName || p.partnerName || '').trim();
+      const key = normalizeClientKey(name || p.partnerName);
       if (!key) continue;
-      map.set(key, {
-        name,
-        taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode) || undefined,
-        hasKb: true,
-        noticeCount: p.changeNotices?.length ?? 0,
-        tplCount: p.templates?.length ?? 0,
+      if (hiddenClientKeys.has(key)) continue;
+      const altKey = normalizeClientKey(p.partnerName);
+      if (altKey && hiddenClientKeys.has(altKey)) continue;
+      const taxCode = sanitizeClientTaxCode(p.partnerLegal?.taxCode) || undefined;
+      rawEntries.push({
+        name: name || p.partnerName.trim(),
+        taxCode,
+        taxDigits: normalizeTaxDigitsForMerge(taxCode),
+        key,
+        profile: p,
       });
     }
+
     for (const proj of allProjects) {
       const name = (proj.client || '').trim();
       const key = normalizeClientKey(name);
-      if (!key || map.has(key)) continue;
-      map.set(key, {
+      if (!key || hiddenClientKeys.has(key)) continue;
+      const taxCode = sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode) || undefined;
+      rawEntries.push({
         name,
-        taxCode: sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode) || undefined,
-        hasKb: false,
-        noticeCount: 0,
-        tplCount: 0,
+        taxCode,
+        taxDigits: normalizeTaxDigitsForMerge(taxCode),
+        key,
       });
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+
+    // Tự động gộp các bản ghi trùng MST hoặc tên viết tắt nằm gọn trong tên đầy đủ
+    type Cluster = {
+      entries: RawEntry[];
+      taxDigitsSet: Set<string>;
+      names: string[];
+    };
+
+    const clusters: Cluster[] = [];
+
+    for (const entry of rawEntries) {
+      const matchingIndices: number[] = [];
+      for (let i = 0; i < clusters.length; i++) {
+        const cluster = clusters[i];
+        const taxMatch =
+          Boolean(entry.taxDigits) && cluster.taxDigitsSet.has(entry.taxDigits);
+        const nameMatch =
+          !taxMatch && cluster.names.some((n) => namesLikelySameClient(n, entry.name));
+        if (taxMatch || nameMatch) {
+          matchingIndices.push(i);
+        }
+      }
+
+      if (matchingIndices.length === 0) {
+        const taxDigitsSet = new Set<string>();
+        if (entry.taxDigits) taxDigitsSet.add(entry.taxDigits);
+        clusters.push({
+          entries: [entry],
+          taxDigitsSet,
+          names: [entry.name],
+        });
+      } else {
+        const target = clusters[matchingIndices[0]];
+        target.entries.push(entry);
+        target.names.push(entry.name);
+        if (entry.taxDigits) target.taxDigitsSet.add(entry.taxDigits);
+
+        // Nếu mục mới làm cầu nối giữa nhiều cụm, gộp tất cả về cụm đầu tiên
+        for (let k = matchingIndices.length - 1; k >= 1; k--) {
+          const mergeIdx = matchingIndices[k];
+          const src = clusters[mergeIdx];
+          target.entries.push(...src.entries);
+          target.names.push(...src.names);
+          src.taxDigitsSet.forEach((td) => target.taxDigitsSet.add(td));
+          clusters.splice(mergeIdx, 1);
+        }
+      }
+    }
+
+    return clusters
+      .map((cluster): MergedClientDropdownOption => {
+        const sortedEntries = [...cluster.entries].sort((a, b) => {
+          const scoreDiff =
+            scoreCanonicalClientName(b.name, Boolean(b.profile)) -
+            scoreCanonicalClientName(a.name, Boolean(a.profile));
+          return scoreDiff;
+        });
+
+        const canonicalName = sortedEntries[0].name;
+        const taxCode = sortedEntries.find((e) => e.taxCode)?.taxCode;
+        const profiles = cluster.entries
+          .map((e) => e.profile)
+          .filter((p): p is PartnerKnowledgeProfile => Boolean(p));
+        const uniqueProfilesMap = new Map<string, PartnerKnowledgeProfile>();
+        for (const prof of profiles) {
+          if (!uniqueProfilesMap.has(prof.id)) {
+            uniqueProfilesMap.set(prof.id, prof);
+          }
+        }
+        const uniqueProfiles = Array.from(uniqueProfilesMap.values());
+        const mergedProfile = mergePartnerProfilesForView(uniqueProfiles);
+
+        const aliasNames = Array.from(
+          new Set(
+            cluster.entries.flatMap((e) =>
+              e.profile ? [e.name, e.profile.partnerName] : [e.name]
+            )
+          )
+        )
+          .map((n) => n.trim())
+          .filter(Boolean);
+
+        const aliasKeys = Array.from(
+          new Set(aliasNames.map((n) => normalizeClientKey(n)).filter(Boolean))
+        );
+
+        return {
+          name: canonicalName,
+          taxCode,
+          hasKb: uniqueProfiles.length > 0,
+          noticeCount: mergedProfile?.changeNotices?.length ?? 0,
+          tplCount: mergedProfile?.templates?.length ?? 0,
+          profiles: uniqueProfiles,
+          profileIds: uniqueProfiles.map((p) => p.id),
+          aliasNames,
+          aliasKeys,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kbTick, allProjects]);
+  }, [kbTick, allProjects, hiddenClientKeys]);
 
   const [selectedClientName, setSelectedClientName] = useState<string>(
     () => clientOptions[0]?.name ?? ''
   );
 
   useEffect(() => {
-    if (!selectedClientName && clientOptions.length > 0) {
-      setSelectedClientName(clientOptions[0].name);
+    if (clientOptions.length === 0) {
+      if (selectedClientName) setSelectedClientName('');
+      return;
     }
+    if (!selectedClientName) {
+      setSelectedClientName(clientOptions[0].name);
+      return;
+    }
+    const exactMatch = clientOptions.find((o) => o.name === selectedClientName);
+    if (exactMatch) return;
+    const selKey = normalizeClientKey(selectedClientName);
+    const aliasMatch = clientOptions.find(
+      (o) =>
+        o.aliasKeys.includes(selKey) ||
+        o.aliasNames.some((n) => namesLikelySameClient(n, selectedClientName))
+    );
+    setSelectedClientName(aliasMatch ? aliasMatch.name : clientOptions[0].name);
   }, [clientOptions, selectedClientName]);
 
-  const matchedPartner = useMemo(
+  const selectedOption = useMemo(
     () =>
-      selectedClientName
-        ? findPartnerKnowledgeProfileByName(selectedClientName)
-        : null,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedClientName, kbTick]
+      clientOptions.find((o) => o.name === selectedClientName) ??
+      clientOptions.find((o) => o.aliasKeys.includes(normalizeClientKey(selectedClientName))) ??
+      null,
+    [clientOptions, selectedClientName]
   );
+
+  const matchedPartner = useMemo(() => {
+    if (selectedOption && selectedOption.profiles.length > 0) {
+      return mergePartnerProfilesForView(selectedOption.profiles);
+    }
+    return selectedClientName
+      ? findPartnerKnowledgeProfileByName(selectedClientName, selectedOption?.taxCode)
+      : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedOption, selectedClientName, kbTick]);
 
   const clientKey = useMemo(
     () => normalizeClientKey(selectedClientName || matchedPartner?.partnerName || ''),
@@ -1607,6 +1947,16 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   const handleQuickCreateClient = () => {
     const trimmed = newClientName.trim();
     if (!trimmed) return;
+
+    // Nếu tên này từng nằm trong danh sách ẩn thì bỏ ẩn để hiện lại ngay
+    const newKey = normalizeClientKey(trimmed);
+    if (newKey && hiddenClientKeys.has(newKey)) {
+      const nextHidden = new Set(hiddenClientKeys);
+      nextHidden.delete(newKey);
+      saveHiddenClientKeys(nextHidden);
+      setHiddenClientKeys(nextHidden);
+    }
+
     const existing = findPartnerKnowledgeProfileByName(trimmed);
     const nowIso = new Date().toISOString();
     const profile: PartnerKnowledgeProfile = existing ?? {
@@ -1624,9 +1974,51 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     };
     savePartnerKnowledgeProfile(profile, { syncRemote: true });
     setKbTick((t) => t + 1);
-    setSelectedClientName(profile.partnerName);
+    setSelectedClientName(profile.partnerLegal?.companyName || profile.partnerName);
     setNewClientName('');
     setShowNewClientForm(false);
+  };
+
+  const handleDeleteCurrentClient = () => {
+    if (!selectedClientName.trim()) return;
+    const optionToDelete = selectedOption;
+    const displayName = optionToDelete?.name || selectedClientName;
+    const confirmed = window.confirm(
+      `Bạn có chắc chắn muốn xóa Chủ đầu tư "${displayName}" khỏi danh sách?\n\n` +
+        `(Thao tác này chỉ xóa khỏi kho DATA / danh bạ kiểm tra và ẩn tên cũ khỏi dropdown — KHÔNG xóa hay thay đổi dữ liệu dự án gốc.)`
+    );
+    if (!confirmed) return;
+
+    // 1. Xác định CĐT kế tiếp để tự chuyển sau khi xóa
+    const currentIdx = clientOptions.findIndex((o) => o.name === displayName);
+    const remaining = clientOptions.filter((o) => o.name !== displayName);
+    const nextClient =
+      remaining[currentIdx] ?? remaining[currentIdx - 1] ?? remaining[0] ?? null;
+
+    // 2. Xóa toàn bộ bản ghi KB thuộc nhóm CĐT này (nếu có)
+    const idsToDelete = new Set<string>(optionToDelete?.profileIds ?? []);
+    if (matchedPartner?.id) idsToDelete.add(matchedPartner.id);
+    for (const pid of idsToDelete) {
+      deletePartnerKnowledgeProfile(pid, { syncRemote: true });
+    }
+
+    // 3. Lưu các khóa tên vào danh sách ẩn để tên từ dữ liệu dự án cũ không tự hiện lại
+    const nextHidden = new Set(hiddenClientKeys);
+    const keysToHide = new Set<string>(optionToDelete?.aliasKeys ?? []);
+    const selfKey = normalizeClientKey(displayName);
+    if (selfKey) keysToHide.add(selfKey);
+    for (const k of keysToHide) {
+      nextHidden.add(k);
+    }
+    saveHiddenClientKeys(nextHidden);
+    setHiddenClientKeys(nextHidden);
+
+    setKbTick((t) => t + 1);
+    setSelectedClientName(nextClient?.name ?? '');
+    setCheckNotice({
+      type: 'ok',
+      text: `Đã xóa Chủ đầu tư "${displayName}" khỏi kho DATA / danh bạ kiểm tra.`,
+    });
   };
 
   const updateAndPersistSlots = (next: StandaloneCheckSlot[]) => {
@@ -1843,6 +2235,19 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             <Plus className="w-3.5 h-3.5" />
             <span>+ CĐT mới</span>
           </button>
+
+          {selectedClientName && (
+            <button
+              type="button"
+              data-testid="standalone-delete-client-btn"
+              onClick={handleDeleteCurrentClient}
+              title={`Xóa Chủ đầu tư "${selectedClientName}" khỏi kho DATA / danh sách`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa CĐT</span>
+            </button>
+          )}
 
           {matchedPartner && (
             <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
