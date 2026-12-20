@@ -1202,6 +1202,721 @@ QUY TẮC BẮT BUỘC:
   };
 }
 
+const GROQ_API_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MAX_TEXT_CHARS = 95_000;
+const GROQ_CLIENT_STORAGE_KEYS = [
+  'nikkoh_groq_api_key',
+  'groq_api_key',
+  'VITE_GROQ_API_KEY',
+  'nikkoh_gemini_api_key',
+  'gemini_api_key',
+  'VITE_GEMINI_API_KEY',
+] as const;
+
+export function getFreeGroqApiKey(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const envGroq = (env?.VITE_GROQ_API_KEY || '').trim();
+    if (envGroq.startsWith('gsk_')) return envGroq;
+    const envGemini = (env?.VITE_GEMINI_API_KEY || '').trim();
+    if (envGemini.startsWith('gsk_')) return envGemini;
+  } catch {
+    // ignore non-vite runtime
+  }
+  if (typeof window !== 'undefined') {
+    for (const k of GROQ_CLIENT_STORAGE_KEYS) {
+      try {
+        const val = (window.localStorage.getItem(k) || '').trim();
+        if (val.startsWith('gsk_')) return val;
+      } catch {
+        // ignore storage error
+      }
+    }
+  }
+  return '';
+}
+
+export function setFreeGroqApiKey(apiKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = apiKey.trim();
+    if (clean) {
+      window.localStorage.setItem('nikkoh_groq_api_key', clean);
+    } else {
+      window.localStorage.removeItem('nikkoh_groq_api_key');
+    }
+  } catch {
+    // ignore storage error
+  }
+}
+
+function sliceTextForGroq(rawText: string): string {
+  const clean = (rawText || '').trim();
+  if (clean.length <= GROQ_MAX_TEXT_CHARS) return clean;
+  const head = clean.slice(0, 75_000);
+  const tail = clean.slice(-20_000);
+  return `${head}\n\n[... ĐÃ RÚT GỌN PHẦN GIỮA ĐỂ ĐẢM BẢO NGƯỠNG TOKEN ...]\n\n${tail}`;
+}
+
+function parseLooseJsonObject(rawText: string): Record<string, unknown> {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return {};
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) return {};
+    try {
+      const parsed = JSON.parse(match[0]) as unknown;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+}
+
+async function callGroqFreeApi<T>(params: {
+  groqKey: string;
+  prompt: string;
+  documentText: string;
+  fileName?: string;
+  timeoutMs?: number;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{ ok: boolean; data?: T; error?: string; status?: number }> {
+  params.onProgress?.({
+    stage: 'analyzing',
+    message: `Đang phân tích siêu tốc qua Groq Free AI (${GROQ_MODEL}, 0 đồng)...`,
+    percent: 62,
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), Math.min(params.timeoutMs ?? 40_000, 45_000));
+
+  try {
+    const userContent = `Nội dung văn bản / bảng biểu (${params.fileName || 'document'}):\n${sliceTextForGroq(
+      params.documentText
+    )}\n\n${params.prompt}`;
+
+    const res = await fetch(GROQ_API_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.groqKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Bạn là chuyên gia pháp lý & kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng schema được yêu cầu, tiếng Việt chuẩn Unicode NFC.',
+          },
+          {
+            role: 'user',
+            content: userContent,
+          },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return {
+        ok: false,
+        status: res.status,
+        error: `Groq HTTP ${res.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+
+    const payload = (await res.json().catch(() => null)) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    } | null;
+    const rawContent = payload?.choices?.[0]?.message?.content ?? '';
+    const parsed = parseLooseJsonObject(rawContent);
+    if (Object.keys(parsed).length === 0) {
+      return { ok: false, status: 422, error: 'Groq chưa trả về JSON hợp lệ.' };
+    }
+
+    params.onProgress?.({
+      stage: 'done',
+      message: `Hoàn tất phân tích qua Groq Free AI (${GROQ_MODEL}).`,
+      percent: 100,
+    });
+    return { ok: true, data: parsed as T };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Lỗi kết nối Groq API.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function normalizeDigitsOnly(raw: string): string {
+  return (raw || '').replace(/\D/g, '');
+}
+
+function parseVnMoneyToken(raw: string): number {
+  const cleaned = (raw || '').replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+  // Format VN: 1.234.567 hoặc 1,234,567 hoặc 1.234.567,00
+  const onlyDotsAndCommas = cleaned.match(/[.,]/g)?.length ?? 0;
+  let normalized = cleaned;
+  if (onlyDotsAndCommas >= 2) {
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    const decPos = Math.max(lastComma, lastDot);
+    const tailLen = cleaned.length - decPos - 1;
+    if (tailLen === 2) {
+      normalized = cleaned.slice(0, decPos).replace(/[.,]/g, '') + '.' + cleaned.slice(decPos + 1);
+    } else {
+      normalized = cleaned.replace(/[.,]/g, '');
+    }
+  } else if (onlyDotsAndCommas === 1) {
+    const sepPos = Math.max(cleaned.indexOf(','), cleaned.indexOf('.'));
+    const tailLen = cleaned.length - sepPos - 1;
+    normalized = tailLen === 3 ? cleaned.replace(/[.,]/g, '') : cleaned.replace(',', '.');
+  }
+  const num = Number(normalized);
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
+}
+
+function normalizeSimpleCompare(text: string): string {
+  return cleanVietnameseDiacritics(text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * LỚP 2 — Bộ Kiểm Tra Quy Tắc Tự Động Offline Bằng Code Thuần (0 Đồng, Không Cần API Key)
+ * Tự động chạy khi chưa có gsk_ key, ngoại tuyến, hoặc máy chủ gặp lỗi 402 / billing / quota.
+ */
+export function runOfflineRuleBasedDocumentCheck(params: {
+  task: AiDocumentTask;
+  documentText: string;
+  fileName?: string;
+  contractBaseline?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const rawText = params.documentText || '';
+  const fileLabel = params.fileName || 'tài liệu';
+  const baseline = params.contractBaseline ?? {};
+
+  // Các task phụ không phải audit hợp đồng/biểu mẫu
+  if (params.task === 'RECEIPT_OCR') {
+    const dateMatch = rawText.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/);
+    const amountMatch = rawText.match(/(\d{1,3}(?:[.,]\d{3})+)\s*(?:đ|vnđ|vnd)?/i);
+    return {
+      date: dateMatch
+        ? `${dateMatch[3]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[1].padStart(2, '0')}`
+        : '',
+      description: `Hóa đơn/chứng từ (${fileLabel}) — chế độ offline, vui lòng kiểm tra lại số liệu.`,
+      amount: amountMatch ? parseVnMoneyToken(amountMatch[1]) : 0,
+      offlineFallback: true,
+    };
+  }
+  if (params.task === 'SCHEDULE_EXTRACT') {
+    const dates = Array.from(rawText.matchAll(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/g)).map(
+      (m) => `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`
+    );
+    return {
+      prepContractStart: dates[0] || '',
+      prepContractEnd: dates[1] || '',
+      constructionStart: dates[0] || '',
+      constructionEnd: dates[dates.length - 1] || '',
+      milestones: [],
+      offlineFallback: true,
+    };
+  }
+
+  type IssueEntry = {
+    location: string;
+    excerpt: string;
+    exactErrorPhrase: string;
+    suggestedReplacement: string;
+    suggestion: string;
+    riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  };
+
+  const spellingErrors: IssueEntry[] = [];
+  const formatErrors: IssueEntry[] = [];
+  const mismatchErrors: IssueEntry[] = [];
+  const unfavorableClauses: IssueEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (target: IssueEntry[], entry: IssueEntry, limit = 30) => {
+    if (target.length >= limit) return;
+    const key = `${entry.location}|${entry.exactErrorPhrase.slice(0, 60)}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    target.push(entry);
+  };
+
+  const lines = rawText.split(/\r?\n/);
+  let currentSection = 'Phần mở đầu';
+  let inSideA = false;
+  let inSideB = false;
+
+  const clientName = typeof baseline.clientName === 'string' ? baseline.clientName.trim() : '';
+  const clientTax = normalizeDigitsOnly(
+    typeof baseline.clientTaxCode === 'string' ? baseline.clientTaxCode : ''
+  );
+  const clientBank = normalizeDigitsOnly(
+    typeof baseline.clientBankAccount === 'string' ? baseline.clientBankAccount : ''
+  );
+  const clientRep =
+    typeof baseline.clientRepresentative === 'string' ? baseline.clientRepresentative.trim() : '';
+  const nikkohObj =
+    baseline.nikkohLegal && typeof baseline.nikkohLegal === 'object'
+      ? (baseline.nikkohLegal as Record<string, unknown>)
+      : (DEFAULT_NIKKOH_LEGAL_INFO as unknown as Record<string, unknown>);
+  const nikkohTax = normalizeDigitsOnly(String(nikkohObj.taxCode || ''));
+  const nikkohBank = normalizeDigitsOnly(String(nikkohObj.bankAccount || ''));
+  const nikkohRep = String(nikkohObj.representative || '').trim();
+
+  const clauseNumbersSeen = new Map<string, number>();
+  let subtotalFound = 0;
+  let vatFound = 0;
+  let vatRateFound = 0;
+  let totalFound = 0;
+  const installmentPcts: Array<{ label: string; pct: number; line: string; location: string }> = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i] || '';
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Theo dõi khu vực Điều khoản / Bên A / Bên B
+    const headingMatch = trimmed.match(/^(?:ĐIỀU|Điều|ARTICLE|Article)\s+(\d+(?:\.\d+)?)/i);
+    if (headingMatch) {
+      currentSection = trimmed.slice(0, 68);
+      if (/^\d+$/.test(headingMatch[1])) {
+        const numKey = headingMatch[1];
+        const count = (clauseNumbersSeen.get(numKey) ?? 0) + 1;
+        clauseNumbersSeen.set(numKey, count);
+        if (count >= 2 && !/tham chiếu|theo điều|căn cứ điều/i.test(trimmed)) {
+          pushUnique(formatErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: `Điều ${numKey}`,
+            suggestedReplacement: `Đánh lại số thứ tự điều khoản liên tục (tránh trùng Điều ${numKey}).`,
+            suggestion: `Phát hiện khả năng trùng lặp số hiệu "Điều ${numKey}" trong văn bản.`,
+            riskLevel: 'LOW',
+          });
+        }
+      }
+    }
+
+    if (/\b(?:BÊN\s*A|PARTY\s*A|CHỦ\s*ĐẦU\s*TƯ)\b/i.test(trimmed) && trimmed.length < 140) {
+      inSideA = true;
+      inSideB = false;
+      currentSection = trimmed.slice(0, 60);
+    } else if (
+      /\b(?:BÊN\s*B|PARTY\s*B|NHÀ\s*THẦU|CONTRACTOR)\b/i.test(trimmed) &&
+      trimmed.length < 140
+    ) {
+      inSideB = true;
+      inSideA = false;
+      currentSection = trimmed.slice(0, 60);
+    }
+
+    // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...]
+    const blankMatch = trimmed.match(
+      /\.{3,}|_{3,}|\{\{[^}]+\}\}|\[(?:tên|ngày|tháng|năm|số|địa chỉ|điền|mst|stk|chức vụ|insert|date|amount|name)[^\]]*\]/i
+    );
+    if (blankMatch) {
+      const phrase = blankMatch[0];
+      pushUnique(spellingErrors, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 240),
+        exactErrorPhrase: phrase,
+        suggestedReplacement: trimmed.replace(phrase, '[ĐIỀN THÔNG TIN ĐẦY ĐỦ]').slice(0, 240),
+        suggestion: `Phát hiện chỗ trống / dấu chấm "${phrase}" chưa điền hoàn chỉnh trước khi in hoặc ký kết.`,
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    // Số HĐ hoặc Ngày ký để trống
+    if (/Số\s*:\s*(?:\/|\s*$)/i.test(trimmed) || /Ngày\s+\.{1,}\s+tháng\s+\.{1,}\s+năm/i.test(trimmed)) {
+      pushUnique(spellingErrors, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 200),
+        exactErrorPhrase: trimmed.slice(0, 80),
+        suggestedReplacement: 'Điền đầy đủ Số hợp đồng / Ngày ký chính thức trước khi phát hành.',
+        suggestion: 'Số hiệu văn bản hoặc ngày ký đang bị bỏ trống.',
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    // 2. Lỗi tách dấu tiếng Việt (Unicode NFD hoặc dấu huyền/sắc rời)
+    const hasNfdMarks = /[\u0300-\u036f]/.test(rawLine);
+    const brokenAccentMatch = rawLine.match(/[A-Za-zÀ-ỹ][`´^~][a-zA-ZÀ-ỹ]/);
+    if (hasNfdMarks || brokenAccentMatch) {
+      const fixedNfc = cleanVietnameseDiacritics(trimmed).normalize('NFC');
+      pushUnique(spellingErrors, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 220),
+        exactErrorPhrase: brokenAccentMatch ? brokenAccentMatch[0] : trimmed.slice(0, 60),
+        suggestedReplacement: fixedNfc.slice(0, 240),
+        suggestion: 'Phát hiện lỗi tách dấu tiếng Việt (Unicode NFD) có thể gây lỗi font khi in ấn / gửi CĐT.',
+        riskLevel: 'LOW',
+      });
+    }
+
+    // 3. Đối chiếu pháp nhân (MST, STK, Người đại diện, Tên Nikkoh)
+    if (inSideA || inSideB) {
+      const taxMatch = trimmed.match(/(?:MST|Mã\s*số\s*thuế|Tax\s*code)[^0-9]{0,18}(\d[\d\s-]{8,16}\d)/i);
+      if (taxMatch) {
+        const docTax = normalizeDigitsOnly(taxMatch[1]);
+        if (inSideA && clientTax.length >= 9 && docTax.length >= 9 && docTax !== clientTax) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: taxMatch[1],
+            suggestedReplacement: trimmed.replace(taxMatch[1], String(baseline.clientTaxCode || clientTax)),
+            suggestion: `MST Chủ đầu tư trong file (${docTax}) khác với kho DATA CĐT (${clientTax}).`,
+            riskLevel: 'HIGH',
+          });
+        }
+        if (inSideB && nikkohTax.length >= 9 && docTax.length >= 9 && docTax !== nikkohTax) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: taxMatch[1],
+            suggestedReplacement: trimmed.replace(taxMatch[1], String(nikkohObj.taxCode || nikkohTax)),
+            suggestion: `MST Nikkoh (Bên B) trong file (${docTax}) khác với pháp nhân chuẩn Nikkoh (${nikkohTax}).`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+
+      const bankMatch = trimmed.match(
+        /(?:STK|Số\s*tài\s*khoản|Tài\s*khoản\s*số|Account\s*No\.?)[^0-9]{0,22}(\d[\d\s-]{6,22}\d)/i
+      );
+      if (bankMatch) {
+        const docBank = normalizeDigitsOnly(bankMatch[1]);
+        if (inSideA && clientBank.length >= 7 && docBank.length >= 7 && docBank !== clientBank) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: bankMatch[1],
+            suggestedReplacement: trimmed.replace(
+              bankMatch[1],
+              String(baseline.clientBankAccount || clientBank)
+            ),
+            suggestion: `STK Chủ đầu tư trong file (${docBank}) khác với kho DATA CĐT (${clientBank}).`,
+            riskLevel: 'HIGH',
+          });
+        }
+        if (inSideB && nikkohBank.length >= 7 && docBank.length >= 7 && docBank !== nikkohBank) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: bankMatch[1],
+            suggestedReplacement: trimmed.replace(
+              bankMatch[1],
+              String(nikkohObj.bankAccount || nikkohBank)
+            ),
+            suggestion: `STK Nikkoh (Bên B) trong file (${docBank}) khác với pháp nhân chuẩn Nikkoh (${nikkohBank}).`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+
+      const repMatch = trimmed.match(
+        /(?:Người\s*đại\s*diện|Đại\s*diện(?:\s*bởi)?|Representative)[\s:–-]+(?:Ông|Bà|Mr\.?|Ms\.?|Mrs\.?)?\s*([A-ZÀ-ỴĐ][^\n,|;]{2,45})/i
+      );
+      if (repMatch) {
+        const docRepRaw = repMatch[1].replace(/\s+(?:Chức\s*vụ|Position|Title).*$/i, '').trim();
+        const docRepNorm = normalizeSimpleCompare(docRepRaw);
+        if (inSideA && clientRep) {
+          const baseRepNorm = normalizeSimpleCompare(clientRep);
+          if (
+            docRepNorm.length >= 4 &&
+            baseRepNorm.length >= 4 &&
+            !docRepNorm.includes(baseRepNorm) &&
+            !baseRepNorm.includes(docRepNorm)
+          ) {
+            pushUnique(mismatchErrors, {
+              location: `${currentSection} (Dòng ${i + 1})`,
+              excerpt: trimmed.slice(0, 220),
+              exactErrorPhrase: docRepRaw,
+              suggestedReplacement: trimmed.replace(docRepRaw, clientRep),
+              suggestion: `Người đại diện CĐT trong file ("${docRepRaw}") khác với kho DATA / công văn mới nhất ("${clientRep}").`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+        if (inSideB && nikkohRep) {
+          const baseNikkohRepNorm = normalizeSimpleCompare(nikkohRep);
+          if (
+            docRepNorm.length >= 4 &&
+            baseNikkohRepNorm.length >= 4 &&
+            !docRepNorm.includes(baseNikkohRepNorm) &&
+            !baseNikkohRepNorm.includes(docRepNorm)
+          ) {
+            pushUnique(mismatchErrors, {
+              location: `${currentSection} (Dòng ${i + 1})`,
+              excerpt: trimmed.slice(0, 220),
+              exactErrorPhrase: docRepRaw,
+              suggestedReplacement: trimmed.replace(docRepRaw, nikkohRep),
+              suggestion: `Người đại diện Nikkoh (Bên B) trong file ("${docRepRaw}") khác với pháp nhân chuẩn ("${nikkohRep}").`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
+    }
+
+    // Lỗi gõ sai tên thương hiệu Nikkoh
+    const badNikkoh = trimmed.match(/\b(?:Nikoh|Nikko|Niko|Nikkkoh)\b/i);
+    if (badNikkoh) {
+      pushUnique(spellingErrors, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 200),
+        exactErrorPhrase: badNikkoh[0],
+        suggestedReplacement: trimmed.replace(badNikkoh[0], 'Nikkoh'),
+        suggestion: `Phát hiện gõ sai tên thương hiệu "${badNikkoh[0]}" (tên chuẩn: "Nikkoh").`,
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    // 4. Bóc tách & đối chiếu số tiền (Trước thuế / VAT / Sau thuế)
+    const moneyMatches = trimmed.match(/(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)/g);
+    if (moneyMatches && moneyMatches.length > 0) {
+      const val = parseVnMoneyToken(moneyMatches[moneyMatches.length - 1]);
+      if (val >= 100_000) {
+        if (/trước\s*thuế|chưa\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|subtotal|before\s*vat/i.test(trimmed)) {
+          if (!subtotalFound) subtotalFound = val;
+        } else if (/(?:thuế\s*(?:gtgt|vat)|vat)\s*(?:\(?\s*(\d{1,2})\s*%\s*\)?)?/i.test(trimmed)) {
+          const rm = trimmed.match(/(\d{1,2})\s*%/);
+          if (rm) vatRateFound = Number(rm[1]);
+          if (!vatFound && val < (subtotalFound || val + 1)) vatFound = val;
+        } else if (
+          /tổng\s*(?:giá\s*trị|cộng|tiền|thanh\s*toán)|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|grand\s*total|total\s*(?:amount|including)/i.test(
+            trimmed
+          )
+        ) {
+          if (!totalFound || val > totalFound) totalFound = val;
+        }
+      }
+    }
+
+    // Theo dõi tỷ lệ % các đợt thanh toán
+    const pctMatch = trimmed.match(/(?:đợt\s*(\d)|tạm\s*ứng|quyết\s*toán|lần\s*(\d))[^%\n]{0,45}?(\d{1,3})\s*%/i);
+    if (pctMatch && !/bảo\s*hành|phạt|vat|gtgt/i.test(trimmed)) {
+      const pct = Number(pctMatch[3]);
+      if (pct > 0 && pct <= 100) {
+        installmentPcts.push({
+          label: pctMatch[0].slice(0, 40),
+          pct,
+          line: trimmed.slice(0, 200),
+          location: `${currentSection} (Dòng ${i + 1})`,
+        });
+      }
+    }
+
+    // 5. Điều khoản rủi ro cơ bản cho Nikkoh
+    const penaltyMatch = trimmed.match(/phạt[^%\n]{0,50}?(\d{1,2}(?:[.,]\d+)?)\s*%/i);
+    if (penaltyMatch) {
+      const pRate = Number(penaltyMatch[1].replace(',', '.'));
+      if (pRate > 8) {
+        pushUnique(unfavorableClauses, {
+          location: `${currentSection} (Dòng ${i + 1})`,
+          excerpt: trimmed.slice(0, 240),
+          exactErrorPhrase: penaltyMatch[0],
+          suggestedReplacement: trimmed.replace(penaltyMatch[1], '8'),
+          suggestion: `Mức phạt ${pRate}% vượt trần 8% giá trị phần nghĩa vụ vi phạm (theo Luật Thương mại VN) — bất lợi cho Nikkoh.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+
+    const warrantyPctMatch = trimmed.match(/bảo\s*hành[^%\n]{0,45}?(\d{1,2})\s*%/i);
+    if (warrantyPctMatch && Number(warrantyPctMatch[1]) > 5) {
+      pushUnique(unfavorableClauses, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 240),
+        exactErrorPhrase: warrantyPctMatch[0],
+        suggestedReplacement: trimmed.replace(warrantyPctMatch[1], '5'),
+        suggestion: `Tỷ lệ giữ lại bảo hành ${warrantyPctMatch[1]}% cao hơn mức chuẩn thông lệ 5%.`,
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    const warrantyMonthsMatch = trimmed.match(/bảo\s*hành[^\n]{0,40}?(\d{2,3})\s*tháng/i);
+    if (warrantyMonthsMatch && Number(warrantyMonthsMatch[1]) > 12) {
+      pushUnique(unfavorableClauses, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 240),
+        exactErrorPhrase: warrantyMonthsMatch[0],
+        suggestedReplacement: trimmed.replace(warrantyMonthsMatch[1], '12'),
+        suggestion: `Thời hạn bảo hành ${warrantyMonthsMatch[1]} tháng dài hơn mức chuẩn 12 tháng.`,
+        riskLevel: 'MEDIUM',
+      });
+    }
+
+    const payDaysMatch = trimmed.match(/thanh\s*toán\s*trong\s*vòng\s*(\d{2,3})\s*ngày/i);
+    if (payDaysMatch && Number(payDaysMatch[1]) > 45) {
+      pushUnique(unfavorableClauses, {
+        location: `${currentSection} (Dòng ${i + 1})`,
+        excerpt: trimmed.slice(0, 240),
+        exactErrorPhrase: payDaysMatch[0],
+        suggestedReplacement: trimmed.replace(payDaysMatch[1], '30'),
+        suggestion: `Thời hạn thanh toán ${payDaysMatch[1]} ngày kéo dài gây áp lực dòng tiền cho Nikkoh.`,
+        riskLevel: 'MEDIUM',
+      });
+    }
+  }
+
+  // Kiểm tra cộng trừ Trước thuế + VAT = Sau thuế
+  if (subtotalFound > 0 && vatFound > 0 && totalFound > 0) {
+    const expectedTotal = subtotalFound + vatFound;
+    if (Math.abs(expectedTotal - totalFound) > 1000) {
+      pushUnique(mismatchErrors, {
+        location: 'Bảng Giá trị Hợp đồng / Tổng tiền',
+        excerpt: `Trước thuế: ${subtotalFound.toLocaleString('vi-VN')} + VAT: ${vatFound.toLocaleString('vi-VN')} = ${expectedTotal.toLocaleString('vi-VN')} ≠ Tổng ghi: ${totalFound.toLocaleString('vi-VN')}`,
+        exactErrorPhrase: `${totalFound.toLocaleString('vi-VN')}`,
+        suggestedReplacement: `Cập nhật Tổng thanh toán chuẩn: ${expectedTotal.toLocaleString('vi-VN')} VNĐ (hoặc rà soát lại dòng VAT / Trước thuế).`,
+        suggestion: `Tổng giá trị sau thuế chênh lệch ${Math.abs(expectedTotal - totalFound).toLocaleString('vi-VN')} VNĐ so với phép cộng Trước thuế + VAT.`,
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+  if (subtotalFound > 0 && vatFound > 0 && vatRateFound > 0 && vatRateFound <= 20) {
+    const expectedVat = Math.round((subtotalFound * vatRateFound) / 100);
+    if (Math.abs(expectedVat - vatFound) > 1000) {
+      pushUnique(mismatchErrors, {
+        location: `Dòng Thuế GTGT / VAT (${vatRateFound}%)`,
+        excerpt: `VAT ghi nhận: ${vatFound.toLocaleString('vi-VN')} ≠ ${vatRateFound}% × ${subtotalFound.toLocaleString('vi-VN')} = ${expectedVat.toLocaleString('vi-VN')}`,
+        exactErrorPhrase: `${vatFound.toLocaleString('vi-VN')}`,
+        suggestedReplacement: `${expectedVat.toLocaleString('vi-VN')} VNĐ`,
+        suggestion: `Tiền thuế VAT (${vatRateFound}%) chênh lệch ${Math.abs(expectedVat - vatFound).toLocaleString('vi-VN')} VNĐ so với công thức.`,
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  // Đối chiếu tổng giá trị với dữ liệu dự án / BOQ (nếu > 0)
+  const baselineTotal = Number(baseline.winningAfterVatVND || baseline.amount || 0);
+  if (baselineTotal > 100_000 && totalFound > 100_000 && Math.abs(baselineTotal - totalFound) > 1000) {
+    pushUnique(mismatchErrors, {
+      location: 'Đối chiếu Tổng giá trị với BOQ / Dự án',
+      excerpt: `Giá trị trong file: ${totalFound.toLocaleString('vi-VN')} VNĐ ≠ Giá trị tham chiếu: ${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
+      exactErrorPhrase: `${totalFound.toLocaleString('vi-VN')}`,
+      suggestedReplacement: `${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
+      suggestion: `Chênh lệch ${Math.abs(baselineTotal - totalFound).toLocaleString('vi-VN')} VNĐ so với BOQ trúng thầu / dữ liệu dự án.`,
+      riskLevel: 'HIGH',
+    });
+  }
+
+  // Đối chiếu tổng % các đợt thanh toán
+  if (installmentPcts.length >= 2) {
+    const pctSum = installmentPcts.reduce((acc, it) => acc + it.pct, 0);
+    if (pctSum !== 100 && pctSum >= 50 && pctSum <= 150) {
+      pushUnique(mismatchErrors, {
+        location: 'Điều khoản Thanh toán (Tổng %)',
+        excerpt: `Các đợt phát hiện: ${installmentPcts.map((x) => `${x.pct}%`).join(' + ')} = ${pctSum}%`,
+        exactErrorPhrase: `${pctSum}%`,
+        suggestedReplacement: 'Điều chỉnh tỷ lệ % các đợt thanh toán sao cho tổng bằng đúng 100%.',
+        suggestion: `Tổng tỷ lệ % các đợt thanh toán đang bằng ${pctSum}% (khác 100%).`,
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  // Kiểm tra tên CĐT xuất hiện không khớp (cảnh báo nhẹ khi có DATA CĐT rõ ràng)
+  if (clientName && rawText.length > 50) {
+    const normClient = normalizeSimpleCompare(clientName);
+    const normDoc = normalizeSimpleCompare(rawText);
+    const clientTokens = normClient.split(' ').filter((w) => w.length >= 3 && !/^(cong|ty|tnhh|co|phan|viet|nam|ltd|jsc)$/.test(w));
+    if (clientTokens.length > 0 && !clientTokens.some((tok) => normDoc.includes(tok))) {
+      pushUnique(mismatchErrors, {
+        location: 'Thông tin Chủ đầu tư (Bên A)',
+        excerpt: `Không tìm thấy tên CĐT "${clientName}" trong nội dung hồ sơ "${fileLabel}".`,
+        exactErrorPhrase: fileLabel,
+        suggestedReplacement: `Kiểm tra lại tên pháp nhân Bên A đúng với kho DATA: ${clientName}.`,
+        suggestion: 'Hồ sơ có thể đang nhầm tên Chủ đầu tư cũ hoặc sai khác so với kho DATA CĐT.',
+        riskLevel: 'MEDIUM',
+      });
+    }
+  }
+
+  // Kiểm tra khối chữ ký 2 bên với tài liệu Hợp đồng
+  if (
+    params.task === 'CONTRACT_AUDIT' &&
+    rawText.length > 300 &&
+    !/đại\s*diện\s*bên\s*b|chữ\s*ký|signature/i.test(rawText)
+  ) {
+    pushUnique(formatErrors, {
+      location: 'Cuối văn bản (Khối chữ ký)',
+      excerpt: 'Không phát hiện khu vực ký tên & đóng dấu của Đại diện hai bên.',
+      exactErrorPhrase: 'Khối chữ ký',
+      suggestedReplacement: 'Bổ sung đầy đủ khối ký tên, họ tên, chức vụ và đóng dấu cho ĐẠI DIỆN BÊN A và ĐẠI DIỆN BÊN B.',
+      suggestion: 'Hợp đồng thiếu phần chữ ký xác nhận pháp lý của hai bên.',
+      riskLevel: 'MEDIUM',
+    });
+  }
+
+  const totalFoundIssues =
+    spellingErrors.length +
+    formatErrors.length +
+    mismatchErrors.length +
+    unfavorableClauses.length;
+
+  const contractNoMatch = rawText.match(/(?:Số|No\.?)\s*:\s*([A-Z0-9][A-Z0-9/_-]{3,35})/i);
+  const signedDateMatch = rawText.match(/Ngày\s*(\d{1,2})\s*tháng\s*(\d{1,2})\s*năm\s*(20\d{2})/i);
+
+  return {
+    spellingErrors,
+    formatErrors,
+    mismatchErrors,
+    unfavorableClauses,
+    contractNumber: contractNoMatch?.[1]?.trim() || '',
+    signedDate: signedDateMatch
+      ? `${signedDateMatch[3]}-${signedDateMatch[2].padStart(2, '0')}-${signedDateMatch[1].padStart(2, '0')}`
+      : '',
+    contractValue: totalFound || subtotalFound || 0,
+    offlineFallback: true,
+    summary:
+      rawText.trim().length < 5
+        ? `Chưa đọc được văn bản từ "${fileLabel}" ở chế độ offline (tệp ảnh/PDF scan cần khóa AI miễn phí gsk_... để OCR).`
+        : totalFoundIssues === 0
+        ? `Đã rà soát tự động bằng Bộ kiểm tra quy tắc offline (0 đồng) — không phát hiện chỗ trống, lỗi tách dấu NFD hay sai lệch pháp nhân/số liệu cơ bản. (Cấu hình VITE_GROQ_API_KEY miễn phí để AI đọc hiểu sâu 4 lớp).`
+        : `Đã rà soát tự động bằng Bộ kiểm tra quy tắc offline (0 đồng) — phát hiện ${totalFoundIssues} cảnh báo (Số liệu/Pháp nhân: ${mismatchErrors.length}, Rủi ro: ${unfavorableClauses.length}, Chỗ trống/NFD/Format: ${
+            spellingErrors.length + formatErrors.length
+          }). (Cấu hình VITE_GROQ_API_KEY miễn phí để AI phân tích chuyên sâu 1–2s).`,
+  };
+}
+
+function isBillingOrMissingKeyError(errMsg: string): boolean {
+  return /402|billing|payment|nạp tiền|chưa cấu hình|api[_\s]?key|permission[_\s]?denied|resource[_\s]?exhausted|429|503|504|timeout|failed to fetch|network/i.test(
+    errMsg || ''
+  );
+}
+
+/**
+ * Lõi phân tích tài liệu trung tâm (Kiến trúc Miễn Phí 0 Đồng 2 Lớp):
+ * - Lớp 1: Groq Free API (`llama-3.3-70b-versatile`) khi có khóa `gsk_...`.
+ * - Lớp 2: Bộ kiểm tra quy tắc JavaScript thuần offline tại chỗ (0 đồng, không bao giờ lỗi 402).
+ */
 async function callAnalyzeDocumentApi<T>(payload: {
   task: AiDocumentTask;
   filePayload?: { mimeType: string; data: string };
@@ -1220,6 +1935,23 @@ async function callAnalyzeDocumentApi<T>(payload: {
     payload.contractBaseline
   );
 
+  // LỚP 1 — Ưu tiên tuyệt đối Groq Free API (llama-3.3-70b-versatile, 0 đồng, 1–2 giây)
+  const groqKey = getFreeGroqApiKey();
+  if (groqKey && payload.documentText && payload.documentText.trim().length >= 3) {
+    const groqRes = await callGroqFreeApi<T>({
+      groqKey,
+      prompt,
+      documentText: payload.documentText,
+      fileName: payload.fileName,
+      timeoutMs: payload.timeoutMs,
+      onProgress: payload.onProgress,
+    });
+    if (groqRes.ok && groqRes.data) {
+      return { ok: true, data: groqRes.data };
+    }
+  }
+
+  // Fallback qua backend proxy /api/gemini-analyze (server cũng ưu tiên Groq gsk_ trước & không bao giờ trả 402)
   const isBinaryPdf =
     Boolean(payload.isScannedPdf) ||
     Boolean(payload.useGeminiFileApi) ||
@@ -1231,27 +1963,89 @@ async function callAnalyzeDocumentApi<T>(payload: {
       payload.rawFile.size >= INLINE_DATA_MAX_BYTES
   );
 
-  const result = await analyzeAnyDocumentSmart<T>({
-    file: shouldUseFileApi ? payload.rawFile : !payload.filePayload && !payload.documentText ? payload.rawFile : undefined,
-    fileName: payload.fileName,
-    documentText: payload.documentText,
-    filePayload: shouldUseFileApi ? undefined : payload.filePayload,
-    prompt,
-    responseSchema,
-    fastMode: payload.fastMode,
-    timeoutMs:
-      payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS),
-    onProgress: payload.onProgress,
-  });
+  try {
+    const result = await analyzeAnyDocumentSmart<T>({
+      file: shouldUseFileApi
+        ? payload.rawFile
+        : !payload.filePayload && !payload.documentText
+        ? payload.rawFile
+        : undefined,
+      fileName: payload.fileName,
+      documentText: payload.documentText,
+      filePayload: shouldUseFileApi ? undefined : payload.filePayload,
+      prompt,
+      responseSchema,
+      fastMode: payload.fastMode,
+      timeoutMs:
+        payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS),
+      onProgress: payload.onProgress,
+    });
 
-  if (!result.ok || !result.data) {
+    if (result.ok && result.data) {
+      const asObj = result.data as unknown as Record<string, unknown>;
+      // Nếu server đã báo offlineFallback -> chạy Bộ kiểm tra quy tắc client giàu dữ liệu hơn (đủ DATA CĐT & Nikkoh)
+      if (asObj.offlineFallback === true) {
+        payload.onProgress?.({
+          stage: 'done',
+          message: 'Đang hoàn tất kiểm tra quy tắc tự động offline (0 đồng)...',
+          percent: 100,
+        });
+        return {
+          ok: true,
+          data: runOfflineRuleBasedDocumentCheck({
+            task: payload.task,
+            documentText: payload.documentText || '',
+            fileName: payload.fileName,
+            contractBaseline: payload.contractBaseline,
+          }) as T,
+        };
+      }
+      return { ok: true, data: result.data };
+    }
+
+    // LỚP 2 — Nếu thiếu key, lỗi 402/billing, ngoại tuyến, 429/503 -> CHẠY OFFLINE 0 ĐỒNG, KHÔNG BÁO LỖI ĐỎ
+    if (isBillingOrMissingKeyError(result.error || '') || !groqKey) {
+      payload.onProgress?.({
+        stage: 'done',
+        message: 'Hoàn tất kiểm tra bằng Bộ quy tắc tự động offline (0 đồng).',
+        percent: 100,
+      });
+      return {
+        ok: true,
+        data: runOfflineRuleBasedDocumentCheck({
+          task: payload.task,
+          documentText: payload.documentText || '',
+          fileName: payload.fileName,
+          contractBaseline: payload.contractBaseline,
+        }) as T,
+      };
+    }
+
+    // Mọi lỗi khác vẫn ưu tiên trả kết quả kiểm tra quy tắc offline để không chặn luồng nghiệp vụ
     return {
-      ok: false,
-      error: result.error || 'Không thể phân tích tài liệu bằng AI lúc này.',
+      ok: true,
+      data: runOfflineRuleBasedDocumentCheck({
+        task: payload.task,
+        documentText: payload.documentText || '',
+        fileName: payload.fileName,
+        contractBaseline: payload.contractBaseline,
+      }) as T,
+    };
+  } catch {
+    return {
+      ok: true,
+      data: runOfflineRuleBasedDocumentCheck({
+        task: payload.task,
+        documentText: payload.documentText || '',
+        fileName: payload.fileName,
+        contractBaseline: payload.contractBaseline,
+      }) as T,
     };
   }
-  return { ok: true, data: result.data };
 }
+
+/** Alias chuẩn hóa cho callCentralGeminiAI (đồng bộ Kiến trúc Miễn Phí 0 Đồng 2 Lớp) */
+export const callCentralGeminiAI = callAnalyzeDocumentApi;
 
 export interface ReceiptOcrResult {
   date: string;
