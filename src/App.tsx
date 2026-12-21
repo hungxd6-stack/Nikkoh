@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { LogOut, Phone, SearchCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  FolderOpen,
+  Loader2,
+  LogOut,
+  Phone,
+  SearchCheck,
+} from 'lucide-react';
 import {
   AcceptanceRecord,
   AppNotification,
@@ -30,6 +41,7 @@ import {
   PurchaseOrder,
   RoleId,
   SampleApprovalStatus,
+  SampleHeaderInfo,
   SampleItem,
   ScheduleTask,
   UserAccount,
@@ -426,6 +438,276 @@ import {
 } from './utils/kt02ExcelImporter';
 import type { Kt02ImportConfirmPayload } from './components/Kt02ExcelImportModal';
 
+interface ScheduleChangeAckEntry {
+  userId: string;
+  userName: string;
+  role: RoleId;
+  acknowledgedAt: string;
+}
+
+interface ScheduleChangeAlertPayload {
+  id: string;
+  oldStartDate: string;
+  newStartDate: string;
+  oldEndDate: string;
+  newEndDate: string;
+  deltaDays: number;
+  shiftedTasksCount: number;
+  updatedBy: string;
+  updatedById?: string;
+  updatedAt: string;
+  acknowledgedBy: ScheduleChangeAckEntry[];
+}
+
+type SampleHeaderWithScheduleAlert = SampleHeaderInfo & {
+  scheduleChangeAlert?: ScheduleChangeAlertPayload;
+};
+
+const SCHEDULE_CHANGE_ACK_EVENT = 'nikkoh:ack-schedule-change-alert';
+
+function parseIsoDateToUtcDay(iso?: string): number | null {
+  if (!iso) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+function formatUtcDayToIso(dayIndex: number): string {
+  const dt = new Date(dayIndex * 86_400_000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function shiftSingleIsoDate(iso: string | undefined, deltaDays: number): string | undefined {
+  if (!iso) return iso;
+  const day = parseIsoDateToUtcDay(iso);
+  if (day === null) return iso;
+  return formatUtcDayToIso(day + deltaDays);
+}
+
+function shiftDateRangeIntoNewWindow(
+  itemStartIso: string,
+  itemEndIso: string,
+  oldStartDay: number,
+  oldEndDay: number,
+  newStartDay: number,
+  newEndDay: number
+): { start: string; end: string } {
+  const safeNewEnd = Math.max(newStartDay, newEndDay);
+  const sDay = parseIsoDateToUtcDay(itemStartIso);
+  const eDay = parseIsoDateToUtcDay(itemEndIso);
+  if (sDay === null || eDay === null) {
+    return {
+      start: formatUtcDayToIso(newStartDay),
+      end: formatUtcDayToIso(safeNewEnd),
+    };
+  }
+  const normalizedEnd = Math.max(sDay, eDay);
+  const deltaDays = newStartDay - oldStartDay;
+  const oldSpan = Math.max(0, oldEndDay - oldStartDay);
+  const newSpan = Math.max(0, safeNewEnd - newStartDay);
+
+  let nextStart: number;
+  let nextEnd: number;
+
+  if (oldSpan > 0 && newSpan < oldSpan) {
+    // Khung thời gian mới ngắn hơn: thu phóng tỉ lệ thuận để mọi đầu việc nằm gọn trong [newStart, newEnd]
+    const relStart = Math.max(0, Math.min(1, (sDay - oldStartDay) / oldSpan));
+    const relEnd = Math.max(relStart, Math.min(1, (normalizedEnd - oldStartDay) / oldSpan));
+    nextStart = newStartDay + Math.round(relStart * newSpan);
+    nextEnd = newStartDay + Math.round(relEnd * newSpan);
+  } else {
+    // Tịnh tiến theo độ lệch ngày (deltaDays) và kẹp gọn trong khung [newStart, newEnd]
+    const duration = normalizedEnd - sDay;
+    nextStart = sDay + deltaDays;
+    nextEnd = normalizedEnd + deltaDays;
+    if (nextStart < newStartDay) {
+      nextStart = newStartDay;
+      nextEnd = Math.min(safeNewEnd, nextStart + duration);
+    }
+    if (nextEnd > safeNewEnd) {
+      nextEnd = safeNewEnd;
+      nextStart = Math.max(newStartDay, nextEnd - duration);
+    }
+  }
+
+  nextStart = Math.max(newStartDay, Math.min(safeNewEnd, nextStart));
+  nextEnd = Math.max(nextStart, Math.min(safeNewEnd, nextEnd));
+
+  return {
+    start: formatUtcDayToIso(nextStart),
+    end: formatUtcDayToIso(nextEnd),
+  };
+}
+
+function shiftScheduleTasksForNewWindow(
+  tasks: ScheduleTask[],
+  oldStartIso: string,
+  oldEndIso: string,
+  newStartIso: string,
+  newEndIso: string
+): ScheduleTask[] {
+  if (!Array.isArray(tasks) || tasks.length === 0) return tasks ?? [];
+  const newStartDay = parseIsoDateToUtcDay(newStartIso);
+  const newEndDay = parseIsoDateToUtcDay(newEndIso);
+  if (newStartDay === null || newEndDay === null) return tasks;
+
+  const taskDays = tasks
+    .flatMap((t) => [parseIsoDateToUtcDay(t.plannedStart), parseIsoDateToUtcDay(t.plannedEnd)])
+    .filter((d): d is number => d !== null);
+  const fallbackOldStart = taskDays.length > 0 ? Math.min(...taskDays) : newStartDay;
+  const fallbackOldEnd = taskDays.length > 0 ? Math.max(...taskDays) : newEndDay;
+
+  const oldStartDay = parseIsoDateToUtcDay(oldStartIso) ?? fallbackOldStart;
+  const oldEndDay = Math.max(oldStartDay, parseIsoDateToUtcDay(oldEndIso) ?? fallbackOldEnd);
+
+  return tasks.map((task) => {
+    const shifted = shiftDateRangeIntoNewWindow(
+      task.plannedStart,
+      task.plannedEnd,
+      oldStartDay,
+      oldEndDay,
+      newStartDay,
+      newEndDay
+    );
+    return {
+      ...task,
+      plannedStart: shifted.start,
+      plannedEnd: shifted.end,
+    };
+  });
+}
+
+function shiftPreliminaryScheduleForNewWindow(
+  prelim: PreliminaryScheduleData | undefined,
+  oldStartIso: string,
+  oldEndIso: string,
+  newStartIso: string,
+  newEndIso: string,
+  options?: { keepUserEditedPrep?: boolean; actorName?: string }
+): PreliminaryScheduleData | undefined {
+  const newStartDay = parseIsoDateToUtcDay(newStartIso);
+  const newEndDay = parseIsoDateToUtcDay(newEndIso);
+  if (newStartDay === null || newEndDay === null) return prelim;
+
+  const oldStartDay = parseIsoDateToUtcDay(oldStartIso) ?? newStartDay;
+  const oldEndDay = Math.max(oldStartDay, parseIsoDateToUtcDay(oldEndIso) ?? newEndDay);
+  const deltaDays = newStartDay - oldStartDay;
+  const safeNewEnd = Math.max(newStartDay, newEndDay);
+
+  const base: PreliminaryScheduleData = prelim ? { ...prelim } : {};
+  const shiftedMilestones = Array.isArray(base.milestones)
+    ? base.milestones.map((m) => {
+        if (!m.startDate && !m.endDate) return m;
+        if (m.category === 'CONSTRUCTION') {
+          const shifted = shiftDateRangeIntoNewWindow(
+            m.startDate || oldStartIso,
+            m.endDate || m.startDate || oldEndIso,
+            oldStartDay,
+            oldEndDay,
+            newStartDay,
+            safeNewEnd
+          );
+          return {
+            ...m,
+            startDate: m.startDate ? shifted.start : undefined,
+            endDate: m.endDate ? shifted.end : undefined,
+          };
+        }
+        if (options?.keepUserEditedPrep) return m;
+        const shiftedStart = shiftSingleIsoDate(m.startDate, deltaDays);
+        let shiftedEnd = shiftSingleIsoDate(m.endDate, deltaDays);
+        const endDay = parseIsoDateToUtcDay(shiftedEnd);
+        if (endDay !== null && endDay > safeNewEnd) {
+          shiftedEnd = formatUtcDayToIso(safeNewEnd);
+        }
+        return {
+          ...m,
+          startDate: shiftedStart,
+          endDate: shiftedEnd,
+        };
+      })
+    : undefined;
+
+  return {
+    ...base,
+    ...(options?.keepUserEditedPrep
+      ? {}
+      : {
+          prepContractStart: shiftSingleIsoDate(base.prepContractStart, deltaDays),
+          prepContractEnd: shiftSingleIsoDate(base.prepContractEnd, deltaDays),
+          shopDrawingStart: shiftSingleIsoDate(base.shopDrawingStart, deltaDays),
+          shopDrawingEnd: shiftSingleIsoDate(base.shopDrawingEnd, deltaDays),
+          registrationStart: shiftSingleIsoDate(base.registrationStart, deltaDays),
+          registrationEnd: shiftSingleIsoDate(base.registrationEnd, deltaDays),
+        }),
+    constructionStart: newStartIso,
+    constructionEnd: newEndIso,
+    ...(shiftedMilestones ? { milestones: shiftedMilestones } : {}),
+    updatedAt: new Date().toISOString(),
+    updatedByName: options?.actorName || base.updatedByName,
+  };
+}
+
+function getProjectScheduleChangeAlert(project: Project): ScheduleChangeAlertPayload | null {
+  const header = project.sampleHeader as SampleHeaderWithScheduleAlert | undefined;
+  const alert = header?.scheduleChangeAlert;
+  if (!alert || typeof alert !== 'object' || !alert.newStartDate || !alert.newEndDate) {
+    return null;
+  }
+  return {
+    ...alert,
+    acknowledgedBy: Array.isArray(alert.acknowledgedBy) ? alert.acknowledgedBy : [],
+  };
+}
+
+function withProjectScheduleChangeAlert(
+  project: Project,
+  alert: ScheduleChangeAlertPayload
+): SampleHeaderInfo {
+  return {
+    ...(project.sampleHeader ?? {}),
+    scheduleChangeAlert: alert,
+  } as SampleHeaderInfo;
+}
+
+function shouldUserAcknowledgeScheduleChangeAlert(
+  user: UserAccount,
+  project: Project
+): boolean {
+  const alert = getProjectScheduleChangeAlert(project);
+  if (!alert) return false;
+  if (alert.updatedById && alert.updatedById === user.id) return false;
+  if (user.role !== 'PM' && user.role !== 'SITE_SUPERVISOR') return false;
+  const alreadyAck = alert.acknowledgedBy.some((entry) => entry.userId === user.id);
+  if (alreadyAck) return false;
+  const isAssigned =
+    project.leadPmId === user.id ||
+    (project.teamMemberIds ?? []).includes(user.id) ||
+    (project.questSlots ?? []).some((slot) => (slot.claimedUserIds ?? []).includes(user.id)) ||
+    project.createdById === user.id ||
+    canViewProject(project, user);
+  return isAssigned;
+}
+
+function formatDateTimeShortVN(iso?: string): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return formatDateVN(iso);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mo = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = dt.getFullYear();
+  return `${hh}:${mm} · ${dd}/${mo}/${yyyy}`;
+}
+
 export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
@@ -460,6 +742,9 @@ export default function App() {
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
   const [isRefreshingHud, setIsRefreshingHud] = useState(false);
+  const [ackingScheduleAlertProjectId, setAckingScheduleAlertProjectId] = useState<string | null>(
+    null
+  );
   const [workspaceExternalNav, setWorkspaceExternalNav] =
     useState<WorkspaceExternalNavCommand | null>(null);
 
@@ -607,6 +892,8 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!target || !target.recentChangeSummary) return;
+    // Không tự tắt cảnh báo nếu PM / Giám sát chưa bấm xác nhận thay đổi Ngày khởi công / Tiến độ
+    if (shouldUserAcknowledgeScheduleChangeAlert(actor, target)) return;
     const seenIds = target.seenByUserIds ?? [];
     if (seenIds.includes(actor.id)) return;
     const updatedProject: Project = {
@@ -3075,12 +3362,69 @@ export default function App() {
 
     const rawUpdated = applyProjectInfoBudgetUpdate(target, safeUpdates);
     const changeSummary = buildProjectChangeSummary(target, rawUpdated);
+    const isLeadershipEditor =
+      currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'PROJECT_DIRECTOR';
+    const datesChanged =
+      Boolean(rawUpdated.startDate && rawUpdated.endDate) &&
+      (rawUpdated.startDate !== target.startDate || rawUpdated.endDate !== target.endDate);
+    const nowIso = new Date().toISOString();
+
+    let nextScheduleTasks = rawUpdated.scheduleTasks;
+    let nextPreliminarySchedule = rawUpdated.preliminarySchedule;
+    let nextSampleHeader = rawUpdated.sampleHeader;
+
+    if (datesChanged && isLeadershipEditor) {
+      const oldStartDay = parseIsoDateToUtcDay(target.startDate);
+      const newStartDay = parseIsoDateToUtcDay(rawUpdated.startDate);
+      const deltaDays =
+        oldStartDay !== null && newStartDay !== null ? newStartDay - oldStartDay : 0;
+
+      nextScheduleTasks = shiftScheduleTasksForNewWindow(
+        rawUpdated.scheduleTasks,
+        target.startDate,
+        target.endDate,
+        rawUpdated.startDate,
+        rawUpdated.endDate
+      );
+      nextPreliminarySchedule = shiftPreliminaryScheduleForNewWindow(
+        rawUpdated.preliminarySchedule,
+        target.startDate,
+        target.endDate,
+        rawUpdated.startDate,
+        rawUpdated.endDate,
+        { actorName: currentUser.name }
+      );
+
+      const scheduleChangeAlert: ScheduleChangeAlertPayload = {
+        id: `sca-${projectId}-${Date.now()}`,
+        oldStartDate: target.startDate,
+        newStartDate: rawUpdated.startDate,
+        oldEndDate: target.endDate,
+        newEndDate: rawUpdated.endDate,
+        deltaDays,
+        shiftedTasksCount: nextScheduleTasks.length,
+        updatedBy: currentUser.name,
+        updatedById: currentUser.id,
+        updatedAt: nowIso,
+        acknowledgedBy: [],
+      };
+      nextSampleHeader = withProjectScheduleChangeAlert(rawUpdated, scheduleChangeAlert);
+    }
+
+    const effectiveChangeSummary =
+      datesChanged && isLeadershipEditor
+        ? `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ: ${formatDateVN(rawUpdated.startDate)} – ${formatDateVN(rawUpdated.endDate)}`
+        : changeSummary;
+
     const updatedProject: Project = {
       ...rawUpdated,
-      ...(changeSummary
+      scheduleTasks: nextScheduleTasks,
+      preliminarySchedule: nextPreliminarySchedule,
+      sampleHeader: nextSampleHeader,
+      ...(effectiveChangeSummary
         ? {
-            recentChangeSummary: changeSummary,
-            recentChangeAt: new Date().toISOString(),
+            recentChangeSummary: effectiveChangeSummary,
+            recentChangeAt: nowIso,
             recentChangeBy: currentUser.name,
             seenByUserIds: [currentUser.id],
           }
@@ -3110,12 +3454,31 @@ export default function App() {
     }));
     dispatchAppNotification({
       id: `n-edit-proj-${projectId}-${Date.now()}`,
-      title: `Cập nhật thông số & dự toán — ${updatedProject.code}`,
-      message: `${currentUser.name} đã cập nhật thông số hợp đồng & dự toán ban đầu (${formatVND(updatedProject.contractValue)}).`,
-      type: 'info',
-      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT', 'QS'],
+      title:
+        datesChanged && isLeadershipEditor
+          ? `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — ${updatedProject.code}`
+          : `Cập nhật thông số & dự toán — ${updatedProject.code}`,
+      message:
+        datesChanged && isLeadershipEditor
+          ? `${currentUser.name} đã điều chỉnh tiến độ từ ${formatDateVN(target.startDate)} – ${formatDateVN(target.endDate)} sang ${formatDateVN(updatedProject.startDate)} – ${formatDateVN(updatedProject.endDate)}. Toàn bộ bảng tiến độ đã tự động tịnh tiến — PM/Giám sát cần mở dự án xác nhận.`
+          : `${currentUser.name} đã cập nhật thông số hợp đồng & dự toán ban đầu (${formatVND(updatedProject.contractValue)}).`,
+      type: datesChanged && isLeadershipEditor ? 'warning' : 'info',
+      targetRoles:
+        datesChanged && isLeadershipEditor
+          ? ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR', 'ACCOUNTANT', 'PURCHASING', 'QS']
+          : ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT', 'QS'],
+      targetUserIds:
+        datesChanged && isLeadershipEditor
+          ? Array.from(
+              new Set(
+                [updatedProject.leadPmId, ...(updatedProject.teamMemberIds ?? [])].filter(
+                  (id): id is string => Boolean(id)
+                )
+              )
+            )
+          : undefined,
       projectId,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       read: false,
     });
 
@@ -9460,15 +9823,66 @@ export default function App() {
     const nextStart = schedule.constructionStart || target.startDate;
     const nextEnd = schedule.constructionEnd || target.endDate;
     const scheduleDateChanged = nextStart !== target.startDate || nextEnd !== target.endDate;
+    const isLeadershipEditor =
+      currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'PROJECT_DIRECTOR';
+    const nowIso = new Date().toISOString();
+
+    let nextScheduleTasks = target.scheduleTasks;
+    let nextPrelim: PreliminaryScheduleData = schedule;
+    let nextSampleHeader = target.sampleHeader;
+
+    if (scheduleDateChanged && isLeadershipEditor) {
+      const oldStartDay = parseIsoDateToUtcDay(target.startDate);
+      const newStartDay = parseIsoDateToUtcDay(nextStart);
+      const deltaDays =
+        oldStartDay !== null && newStartDay !== null ? newStartDay - oldStartDay : 0;
+
+      nextScheduleTasks = shiftScheduleTasksForNewWindow(
+        target.scheduleTasks,
+        target.startDate,
+        target.endDate,
+        nextStart,
+        nextEnd
+      );
+      nextPrelim =
+        shiftPreliminaryScheduleForNewWindow(
+          schedule,
+          target.startDate,
+          target.endDate,
+          nextStart,
+          nextEnd,
+          { keepUserEditedPrep: true, actorName: currentUser.name }
+        ) ?? schedule;
+
+      const scheduleChangeAlert: ScheduleChangeAlertPayload = {
+        id: `sca-${projectId}-${Date.now()}`,
+        oldStartDate: target.startDate,
+        newStartDate: nextStart,
+        oldEndDate: target.endDate,
+        newEndDate: nextEnd,
+        deltaDays,
+        shiftedTasksCount: nextScheduleTasks.length,
+        updatedBy: currentUser.name,
+        updatedById: currentUser.id,
+        updatedAt: nowIso,
+        acknowledgedBy: [],
+      };
+      nextSampleHeader = withProjectScheduleChangeAlert(target, scheduleChangeAlert);
+    }
+
     const updatedProj: Project = {
       ...target,
-      preliminarySchedule: schedule,
+      preliminarySchedule: nextPrelim,
+      scheduleTasks: nextScheduleTasks,
+      sampleHeader: nextSampleHeader,
       startDate: nextStart,
       endDate: nextEnd,
       ...(scheduleDateChanged
         ? {
-            recentChangeSummary: `Tiến độ ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}`,
-            recentChangeAt: new Date().toISOString(),
+            recentChangeSummary: isLeadershipEditor
+              ? `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ: ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}`
+              : `Tiến độ ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}`,
+            recentChangeAt: nowIso,
             recentChangeBy: currentUser.name,
             seenByUserIds: [currentUser.id],
           }
@@ -9488,13 +9902,15 @@ export default function App() {
     if (scheduleDateChanged) {
       dispatchAppNotification({
         id: `n-sched-change-${projectId}-${Date.now()}`,
-        title: `Cập nhật mốc tiến độ — ${updatedProj.code}`,
-        message: `${currentUser.name} đã cập nhật thời gian thi công: ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}.`,
+        title: isLeadershipEditor
+          ? `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — ${updatedProj.code}`
+          : `Cập nhật mốc tiến độ — ${updatedProj.code}`,
+        message: `${currentUser.name} đã cập nhật thời gian thi công: ${formatDateVN(target.startDate)} – ${formatDateVN(target.endDate)} → ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}. Toàn bộ bảng tiến độ đã tự động cập nhật.`,
         type: 'warning',
         targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR', 'PURCHASING', 'ACCOUNTANT'],
         targetUserIds: updatedProj.teamMemberIds,
         projectId,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         read: false,
       });
     }
@@ -9588,6 +10004,73 @@ export default function App() {
     }));
     return { ok: true };
   };
+
+  const handleAcknowledgeScheduleChangeAlert = async (
+    projectId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const actor = currentUserRef.current ?? currentUser;
+    if (!actor) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const existingAlert = getProjectScheduleChangeAlert(target);
+    if (!existingAlert) return { ok: true };
+
+    setAckingScheduleAlertProjectId(projectId);
+    try {
+      const nowIso = new Date().toISOString();
+      const nextAckList: ScheduleChangeAckEntry[] = [
+        ...existingAlert.acknowledgedBy.filter((entry) => entry.userId !== actor.id),
+        {
+          userId: actor.id,
+          userName: actor.name,
+          role: actor.role,
+          acknowledgedAt: nowIso,
+        },
+      ];
+      const nextAlert: ScheduleChangeAlertPayload = {
+        ...existingAlert,
+        acknowledgedBy: nextAckList,
+      };
+      const updatedProj: Project = {
+        ...target,
+        sampleHeader: withProjectScheduleChangeAlert(target, nextAlert),
+        seenByUserIds: Array.from(new Set([...(target.seenByUserIds ?? []), actor.id])),
+      };
+
+      const dbRes = await updateDuAnDirect(updatedProj);
+      if (!dbRes.ok) {
+        return {
+          ok: false,
+          error: dbRes.error || 'Không thể lưu xác nhận thay đổi tiến độ lên Supabase.',
+        };
+      }
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+      return { ok: true };
+    } finally {
+      setAckingScheduleAlertProjectId(null);
+    }
+  };
+
+  const handleAckScheduleAlertRef = useRef(handleAcknowledgeScheduleChangeAlert);
+  handleAckScheduleAlertRef.current = handleAcknowledgeScheduleChangeAlert;
+
+  useEffect(() => {
+    const onAckEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ projectId?: string }>;
+      const pid = customEv.detail?.projectId;
+      if (pid) {
+        void handleAckScheduleAlertRef.current(pid);
+      }
+    };
+    window.addEventListener(SCHEDULE_CHANGE_ACK_EVENT, onAckEvent);
+    return () => window.removeEventListener(SCHEDULE_CHANGE_ACK_EVENT, onAckEvent);
+  }, []);
 
   const handleSaveContractManagement = async (
     projectId: string,
@@ -10841,6 +11324,63 @@ export default function App() {
             onNotifyFormAssigned={handleNotifyFormAssigned}
           />
         ) : selectedProject ? (
+          <div className="space-y-3">
+            {shouldUserAcknowledgeScheduleChangeAlert(currentUser, selectedProject) &&
+              (() => {
+                const activeAlert = getProjectScheduleChangeAlert(selectedProject);
+                if (!activeAlert) return null;
+                const isSavingAck = ackingScheduleAlertProjectId === selectedProject.id;
+                return (
+                  <div
+                    data-testid={`project-top-schedule-alert-${selectedProject.id}`}
+                    className="w-full max-w-[1220px] mx-auto rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 text-white shadow-xl shadow-rose-500/35 px-4 py-3.5 sm:px-5 no-print"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/40 flex items-center justify-center shrink-0 animate-pulse">
+                          <AlertTriangle className="w-6 h-6 text-yellow-200" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-yellow-300 text-rose-950 text-[11px] font-black uppercase tracking-wide animate-pulse">
+                              Khẩn cấp · Cần PM xác nhận
+                            </span>
+                            <span className="text-sm sm:text-base font-black tracking-tight">
+                              🚨 THÔNG BÁO THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ
+                            </span>
+                          </div>
+                          <p className="text-xs sm:text-sm font-bold text-rose-50">
+                            Lịch cũ:{' '}
+                            <span className="line-through opacity-85 font-mono-tabular">
+                              {formatDateVN(activeAlert.oldStartDate)} – {formatDateVN(activeAlert.oldEndDate)}
+                            </span>{' '}
+                            → Lịch mới:{' '}
+                            <span className="px-1.5 py-0.5 rounded bg-white text-rose-700 font-black font-mono-tabular">
+                              {formatDateVN(activeAlert.newStartDate)} – {formatDateVN(activeAlert.newEndDate)}
+                            </span>{' '}
+                            · Người điều chỉnh: <span className="underline">{activeAlert.updatedBy}</span> (
+                            {formatDateTimeShortVN(activeAlert.updatedAt)})
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSavingAck}
+                        data-testid={`project-top-schedule-ack-btn-${selectedProject.id}`}
+                        onClick={() => void handleAcknowledgeScheduleChangeAlert(selectedProject.id)}
+                        className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-white text-xs sm:text-sm font-black shadow-lg border border-white/30 cursor-pointer whitespace-nowrap transition-all"
+                      >
+                        {isSavingAck ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4" />
+                        )}
+                        <span>✅ Xác nhận đã nắm thông tin</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
           <ProjectDetailWorkspace
             project={selectedProject}
             allProjects={state.projects}
@@ -11052,6 +11592,7 @@ export default function App() {
               });
             }}
           />
+          </div>
         ) : activeGlobalPopup === null ? (
           <div className="w-full max-w-[1220px] mx-auto space-y-4">
             {(currentUser.role === 'SUPER_ADMIN' ||
@@ -11084,6 +11625,83 @@ export default function App() {
                 </button>
               </div>
             )}
+            {(() => {
+              const pendingScheduleProjects = state.projects.filter((p) =>
+                shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)
+              );
+              if (pendingScheduleProjects.length === 0) return null;
+              return (
+                <div
+                  className="space-y-2.5 no-print"
+                  data-testid="schedule-change-urgent-banner-stack"
+                >
+                  {pendingScheduleProjects.map((p) => {
+                    const alert = getProjectScheduleChangeAlert(p);
+                    if (!alert) return null;
+                    const isSavingAck = ackingScheduleAlertProjectId === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        data-testid={`schedule-change-list-banner-${p.id}`}
+                        className="rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 text-white shadow-lg shadow-rose-500/30 px-4 py-3.5"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/40 flex items-center justify-center shrink-0 animate-pulse">
+                              <AlertTriangle className="w-5 h-5 text-yellow-200" />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2 py-0.5 rounded bg-yellow-300 text-rose-950 text-[10px] font-black uppercase tracking-wider animate-pulse">
+                                  🚨 Thay đổi ngày khởi công / tiến độ
+                                </span>
+                                <span className="text-sm font-black truncate">
+                                  {p.name} ({p.code})
+                                </span>
+                              </div>
+                              <p className="text-xs font-bold text-rose-50">
+                                Ngày cũ:{' '}
+                                <span className="line-through opacity-85 font-mono-tabular">
+                                  {formatDateVN(alert.oldStartDate)} – {formatDateVN(alert.oldEndDate)}
+                                </span>{' '}
+                                → Ngày mới:{' '}
+                                <span className="px-1.5 py-0.5 rounded bg-white text-rose-700 font-black font-mono-tabular">
+                                  {formatDateVN(alert.newStartDate)} – {formatDateVN(alert.newEndDate)}
+                                </span>{' '}
+                                · Bởi {alert.updatedBy} ({formatDateTimeShortVN(alert.updatedAt)})
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openProjectById(p.id, { initialTab: 'schedule' })}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/40 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                              <span>Mở tiến độ</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSavingAck}
+                              onClick={() => void handleAcknowledgeScheduleChangeAlert(p.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-white text-xs font-black shadow-md border border-white/30 cursor-pointer whitespace-nowrap"
+                            >
+                              {isSavingAck ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>✅ Xác nhận đã nắm thông tin</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
             <LaunchOrderBanner
               projects={state.projects}
               currentUser={currentUser}
@@ -11095,7 +11713,18 @@ export default function App() {
             <ProjectListView
               currentUser={currentUser}
               users={state.users}
-              projects={state.projects}
+              projects={state.projects.map((p) => {
+                if (!shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)) return p;
+                const alert = getProjectScheduleChangeAlert(p);
+                if (!alert) return p;
+                return {
+                  ...p,
+                  recentChangeSummary: `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ: ${formatDateVN(alert.oldStartDate)}–${formatDateVN(alert.oldEndDate)} → ${formatDateVN(alert.newStartDate)}–${formatDateVN(alert.newEndDate)} (Chưa xác nhận)`,
+                  recentChangeBy: alert.updatedBy,
+                  recentChangeAt: alert.updatedAt,
+                  seenByUserIds: (p.seenByUserIds ?? []).filter((id) => id !== currentUser.id),
+                };
+              })}
               acceptanceRecords={state.acceptanceRecords}
               initialTab={projectInitialTab}
               tabSwitchNonce={projectTabNonce}
@@ -11291,6 +11920,119 @@ export default function App() {
           onSaveSignature={handleUpdateUserSignature}
         />
       )}
+
+      {/* Mandatory Urgent Pop-up: PM / Giám sát phải xác nhận khi Giám đốc / GĐDA đổi Ngày khởi công / Tiến độ */}
+      {selectedProject &&
+        shouldUserAcknowledgeScheduleChangeAlert(currentUser, selectedProject) &&
+        (() => {
+          const alert = getProjectScheduleChangeAlert(selectedProject);
+          if (!alert) return null;
+          const isSavingAck = ackingScheduleAlertProjectId === selectedProject.id;
+          const deltaLabel =
+            alert.deltaDays > 0
+              ? `Dời trễ +${alert.deltaDays} ngày`
+              : alert.deltaDays < 0
+              ? `Đẩy sớm ${Math.abs(alert.deltaDays)} ngày`
+              : 'Thay đổi thời hạn thi công';
+          return (
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-label="Thông báo thay đổi ngày khởi công / tiến độ"
+              data-testid={`schedule-change-mandatory-modal-${selectedProject.id}`}
+              className="fixed inset-0 z-[120] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+            >
+              <div className="w-full max-w-xl rounded-3xl bg-white border-4 border-rose-500 shadow-2xl shadow-rose-600/45 overflow-hidden">
+                {/* Header đỏ nhấp nháy nổi bật */}
+                <div className="bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 px-6 py-5 text-white animate-pulse">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-white/20 border-2 border-white/50 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-7 h-7 text-yellow-200" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-black uppercase tracking-widest text-yellow-200">
+                        Cảnh báo khẩn cấp · Bắt buộc xác nhận
+                      </div>
+                      <h2 className="text-lg sm:text-xl font-black leading-tight mt-0.5">
+                        🚨 THÔNG BÁO THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ
+                      </h2>
+                      <p className="text-xs sm:text-sm font-bold text-rose-100 mt-1 truncate">
+                        Dự án: {selectedProject.name} ({selectedProject.code})
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Nội dung chi tiết Ngày cũ -> Ngày mới */}
+                <div className="p-6 space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-3">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Lịch cũ
+                      </div>
+                      <div className="mt-1.5 text-sm sm:text-base font-extrabold text-slate-500 line-through font-mono-tabular">
+                        {formatDateVN(alert.oldStartDate)} – {formatDateVN(alert.oldEndDate)}
+                      </div>
+                    </div>
+
+                    <div className="hidden sm:flex items-center justify-center w-9 h-9 rounded-full bg-rose-100 text-rose-600">
+                      <ArrowRight className="w-5 h-5" />
+                    </div>
+
+                    <div className="rounded-2xl border-2 border-rose-500 bg-rose-50/80 p-4 text-center shadow-xs">
+                      <div className="text-[11px] font-black uppercase tracking-wider text-rose-700">
+                        Lịch mới áp dụng
+                      </div>
+                      <div className="mt-1.5 text-base sm:text-lg font-black text-rose-700 font-mono-tabular">
+                        {formatDateVN(alert.newStartDate)} – {formatDateVN(alert.newEndDate)}
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">
+                        <Calendar className="w-3 h-3" />
+                        <span>{deltaLabel}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+                    <div>
+                      <span className="font-semibold text-slate-500">Người điều chỉnh: </span>
+                      <strong className="text-slate-900">{alert.updatedBy}</strong>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 font-mono-tabular">
+                      <Clock className="w-3.5 h-3.5 text-slate-500" />
+                      <span className="font-semibold text-slate-800">
+                        {formatDateTimeShortVN(alert.updatedAt)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900 leading-relaxed">
+                    Toàn bộ bảng <strong>Tiến độ sơ bộ</strong> &amp; <strong>Tiến độ thi công</strong>
+                    {alert.shiftedTasksCount > 0
+                      ? ` (${alert.shiftedTasksCount} hạng mục)`
+                      : ''}{' '}
+                    đã tự động cập nhật tịnh tiến theo mốc thời gian mới. Vui lòng kiểm tra lại kế hoạch triển khai và bấm xác nhận bên dưới.
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSavingAck}
+                    data-testid={`schedule-change-modal-confirm-btn-${selectedProject.id}`}
+                    onClick={() => void handleAcknowledgeScheduleChangeAlert(selectedProject.id)}
+                    className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 disabled:opacity-60 text-white text-sm sm:text-base font-black shadow-lg shadow-emerald-600/30 cursor-pointer transition-all"
+                  >
+                    {isSavingAck ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-5 h-5" />
+                    )}
+                    <span>✅ Xác nhận đã nắm thông tin</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }
