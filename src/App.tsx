@@ -677,23 +677,90 @@ function withProjectScheduleChangeAlert(
   } as SampleHeaderInfo;
 }
 
+function normalizeSchedulePersonName(name?: string | null): string {
+  return (name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 function shouldUserAcknowledgeScheduleChangeAlert(
   user: UserAccount,
   project: Project
 ): boolean {
+  if (isExternalPartner(user)) return false;
   const alert = getProjectScheduleChangeAlert(project);
   if (!alert) return false;
+  const userNormName = normalizeSchedulePersonName(user.name);
   if (alert.updatedById && alert.updatedById === user.id) return false;
-  if (user.role !== 'PM' && user.role !== 'SITE_SUPERVISOR') return false;
-  const alreadyAck = alert.acknowledgedBy.some((entry) => entry.userId === user.id);
+  if (
+    !alert.updatedById &&
+    alert.updatedBy &&
+    userNormName.length > 0 &&
+    normalizeSchedulePersonName(alert.updatedBy) === userNormName
+  ) {
+    return false;
+  }
+
+  const alreadyAck = (
+    alert.acknowledgedBy as Array<ScheduleChangeAckEntry | string>
+  ).some((entry) => {
+    if (typeof entry === 'string') {
+      return (
+        entry === user.id ||
+        (userNormName.length > 0 && normalizeSchedulePersonName(entry) === userNormName)
+      );
+    }
+    return (
+      entry.userId === user.id ||
+      (!entry.userId &&
+        userNormName.length > 0 &&
+        normalizeSchedulePersonName(entry.userName) === userNormName)
+    );
+  });
   if (alreadyAck) return false;
-  const isAssigned =
+
+  const projAny = project as unknown as Record<string, unknown>;
+  const rawPmId = typeof projAny.pmId === 'string' ? projAny.pmId : undefined;
+  const rawPmName = typeof projAny.pmName === 'string' ? projAny.pmName : undefined;
+  const rawLeadPmName = typeof projAny.leadPmName === 'string' ? projAny.leadPmName : undefined;
+  const rawSupervisorId =
+    typeof projAny.supervisorId === 'string' ? projAny.supervisorId : undefined;
+  const rawSupervisorName =
+    typeof projAny.supervisorName === 'string' ? projAny.supervisorName : undefined;
+
+  const isDirectlyNamedPmOrSupervisor =
     project.leadPmId === user.id ||
-    (project.teamMemberIds ?? []).includes(user.id) ||
-    (project.questSlots ?? []).some((slot) => (slot.claimedUserIds ?? []).includes(user.id)) ||
+    rawPmId === user.id ||
+    rawSupervisorId === user.id ||
+    (userNormName.length > 0 &&
+      [rawPmName, rawLeadPmName, rawSupervisorName].some(
+        (n) => n && normalizeSchedulePersonName(n) === userNormName
+      ));
+
+  const isAssignedToProject =
+    isDirectlyNamedPmOrSupervisor ||
+    project.directorId === user.id ||
     project.createdById === user.id ||
-    canViewProject(project, user);
-  return isAssigned;
+    (project.teamMemberIds ?? []).includes(user.id) ||
+    (project.questSlots ?? []).some((slot) => (slot.claimedUserIds ?? []).includes(user.id));
+
+  if (user.role === 'SUPER_ADMIN') {
+    return isDirectlyNamedPmOrSupervisor;
+  }
+
+  if (isAssignedToProject) return true;
+
+  const roleStr = String(user.role);
+  const isProjectOperationalRole =
+    roleStr === 'PM' ||
+    roleStr === 'PROJECT_MANAGER' ||
+    roleStr === 'SITE_SUPERVISOR' ||
+    roleStr === 'PURCHASING' ||
+    roleStr === 'QS';
+
+  if (isProjectOperationalRole && canViewProject(project, user)) {
+    return true;
+  }
+
+  return false;
 }
 
 function formatDateTimeShortVN(iso?: string): string {
@@ -745,6 +812,10 @@ export default function App() {
   const [ackingScheduleAlertProjectId, setAckingScheduleAlertProjectId] = useState<string | null>(
     null
   );
+  const [scheduleAlertAckError, setScheduleAlertAckError] = useState<string | null>(null);
+  const [dismissedLoginSchedulePopupKey, setDismissedLoginSchedulePopupKey] = useState<
+    string | null
+  >(null);
   const [workspaceExternalNav, setWorkspaceExternalNav] =
     useState<WorkspaceExternalNavCommand | null>(null);
 
@@ -10018,11 +10089,21 @@ export default function App() {
     const existingAlert = getProjectScheduleChangeAlert(target);
     if (!existingAlert) return { ok: true };
 
+    setScheduleAlertAckError(null);
     setAckingScheduleAlertProjectId(projectId);
     try {
       const nowIso = new Date().toISOString();
+      const actorNormName = normalizeSchedulePersonName(actor.name);
       const nextAckList: ScheduleChangeAckEntry[] = [
-        ...existingAlert.acknowledgedBy.filter((entry) => entry.userId !== actor.id),
+        ...existingAlert.acknowledgedBy.filter((entry) => {
+          if (typeof entry === 'string') {
+            return (
+              entry !== actor.id &&
+              normalizeSchedulePersonName(entry) !== actorNormName
+            );
+          }
+          return entry.userId !== actor.id;
+        }),
         {
           userId: actor.id,
           userName: actor.name,
@@ -10042,9 +10123,11 @@ export default function App() {
 
       const dbRes = await updateDuAnDirect(updatedProj);
       if (!dbRes.ok) {
+        const errMsg = dbRes.error || 'Không thể lưu xác nhận thay đổi tiến độ lên Supabase.';
+        setScheduleAlertAckError(errMsg);
         return {
           ok: false,
-          error: dbRes.error || 'Không thể lưu xác nhận thay đổi tiến độ lên Supabase.',
+          error: errMsg,
         };
       }
       updateState((prev) => ({
@@ -11343,7 +11426,7 @@ export default function App() {
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-yellow-300 text-rose-950 text-[11px] font-black uppercase tracking-wide animate-pulse">
-                              Khẩn cấp · Cần PM xác nhận
+                              Khẩn cấp · Chưa xác nhận
                             </span>
                             <span className="text-sm sm:text-base font-black tracking-tight">
                               🚨 THÔNG BÁO THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ
@@ -11375,7 +11458,7 @@ export default function App() {
                         ) : (
                           <CheckCircle2 className="w-4 h-4" />
                         )}
-                        <span>✅ Xác nhận đã nắm thông tin</span>
+                        <span>✅ Tôi đã nắm thông tin &amp; Xác nhận</span>
                       </button>
                     </div>
                   </div>
@@ -11638,28 +11721,39 @@ export default function App() {
                   {pendingScheduleProjects.map((p) => {
                     const alert = getProjectScheduleChangeAlert(p);
                     if (!alert) return null;
-                    const isSavingAck = ackingScheduleAlertProjectId === p.id;
                     return (
                       <div
                         key={p.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openProjectById(p.id, { initialTab: 'overview' })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openProjectById(p.id, { initialTab: 'overview' });
+                          }
+                        }}
                         data-testid={`schedule-change-list-banner-${p.id}`}
-                        className="rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 text-white shadow-lg shadow-rose-500/30 px-4 py-3.5"
+                        className="rounded-2xl border-4 border-rose-500 bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 text-white shadow-xl shadow-rose-500/40 px-4 py-4 cursor-pointer hover:brightness-105 transition-all"
                       >
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="flex items-start gap-3 min-w-0">
-                            <div className="w-10 h-10 rounded-xl bg-white/20 border border-white/40 flex items-center justify-center shrink-0 animate-pulse">
-                              <AlertTriangle className="w-5 h-5 text-yellow-200" />
+                            <div className="w-11 h-11 rounded-xl bg-white/20 border-2 border-yellow-300 flex items-center justify-center shrink-0 animate-pulse">
+                              <AlertTriangle className="w-6 h-6 text-yellow-200" />
                             </div>
                             <div className="min-w-0 space-y-1">
+                              <div className="text-sm sm:text-base font-black tracking-tight text-yellow-200 animate-pulse leading-snug">
+                                🚨 DỰ ÁN VỪA ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — BẤM VÀO DỰ ÁN ĐỂ XÁC NHẬN
+                              </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="px-2 py-0.5 rounded bg-yellow-300 text-rose-950 text-[10px] font-black uppercase tracking-wider animate-pulse">
-                                  🚨 Thay đổi ngày khởi công / tiến độ
-                                </span>
-                                <span className="text-sm font-black truncate">
+                                <span className="text-sm sm:text-base font-black text-white">
                                   {p.name} ({p.code})
                                 </span>
+                                <span className="px-2 py-0.5 rounded bg-black/25 text-[11px] font-bold text-rose-100">
+                                  Chưa xác nhận
+                                </span>
                               </div>
-                              <p className="text-xs font-bold text-rose-50">
+                              <p className="text-xs sm:text-sm font-bold text-rose-50">
                                 Ngày cũ:{' '}
                                 <span className="line-through opacity-85 font-mono-tabular">
                                   {formatDateVN(alert.oldStartDate)} – {formatDateVN(alert.oldEndDate)}
@@ -11675,24 +11769,15 @@ export default function App() {
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => openProjectById(p.id, { initialTab: 'schedule' })}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/40 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openProjectById(p.id, { initialTab: 'overview' });
+                              }}
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-yellow-300 hover:bg-yellow-200 text-rose-950 text-xs sm:text-sm font-black shadow-lg cursor-pointer whitespace-nowrap transition-all"
                             >
-                              <FolderOpen className="w-3.5 h-3.5" />
-                              <span>Mở tiến độ</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isSavingAck}
-                              onClick={() => void handleAcknowledgeScheduleChangeAlert(p.id)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-white text-xs font-black shadow-md border border-white/30 cursor-pointer whitespace-nowrap"
-                            >
-                              {isSavingAck ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              )}
-                              <span>✅ Xác nhận đã nắm thông tin</span>
+                              <FolderOpen className="w-4 h-4" />
+                              <span>Vào dự án để xác nhận</span>
+                              <ArrowRight className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -11719,7 +11804,7 @@ export default function App() {
                 if (!alert) return p;
                 return {
                   ...p,
-                  recentChangeSummary: `🚨 THAY ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ: ${formatDateVN(alert.oldStartDate)}–${formatDateVN(alert.oldEndDate)} → ${formatDateVN(alert.newStartDate)}–${formatDateVN(alert.newEndDate)} (Chưa xác nhận)`,
+                  recentChangeSummary: `🚨 DỰ ÁN VỪA ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — BẤM VÀO DỰ ÁN ĐỂ XÁC NHẬN (${formatDateVN(alert.oldStartDate)}–${formatDateVN(alert.oldEndDate)} → ${formatDateVN(alert.newStartDate)}–${formatDateVN(alert.newEndDate)})`,
                   recentChangeBy: alert.updatedBy,
                   recentChangeAt: alert.updatedAt,
                   seenByUserIds: (p.seenByUserIds ?? []).filter((id) => id !== currentUser.id),
@@ -11921,7 +12006,112 @@ export default function App() {
         />
       )}
 
-      {/* Mandatory Urgent Pop-up: PM / Giám sát phải xác nhận khi Giám đốc / GĐDA đổi Ngày khởi công / Tiến độ */}
+      {/* Pop-up cảnh báo tổng hợp ngay khi đăng nhập (Màn hình Danh sách dự án) */}
+      {!selectedProject &&
+        !currentUser.isFirstLogin &&
+        (() => {
+          const pendingLoginProjects = state.projects.filter((p) =>
+            shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)
+          );
+          if (pendingLoginProjects.length === 0) return null;
+          const popupSignature = `${currentUser.id}::${pendingLoginProjects
+            .map((p) => `${p.id}:${getProjectScheduleChangeAlert(p)?.id ?? ''}`)
+            .join('|')}`;
+          if (dismissedLoginSchedulePopupKey === popupSignature) return null;
+
+          return (
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-label="Cảnh báo tổng hợp thay đổi ngày khởi công / tiến độ"
+              data-testid="schedule-change-login-summary-modal"
+              className="fixed inset-0 z-[115] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+            >
+              <div className="w-full max-w-2xl rounded-3xl bg-white border-4 border-rose-500 shadow-2xl shadow-rose-600/45 overflow-hidden max-h-[90vh] flex flex-col">
+                <div className="bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 px-6 py-5 text-white animate-pulse shrink-0">
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-white/20 border-2 border-yellow-300 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-7 h-7 text-yellow-200" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-black uppercase tracking-widest text-yellow-200">
+                        Cảnh báo khẩn cấp · {pendingLoginProjects.length} dự án chưa xác nhận
+                      </div>
+                      <h2 className="text-lg sm:text-xl font-black leading-tight mt-0.5">
+                        🚨 DỰ ÁN VỪA ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ
+                      </h2>
+                      <p className="text-xs sm:text-sm font-bold text-rose-100 mt-1">
+                        Vui lòng bấm vào từng dự án bên dưới để xem chi tiết lịch mới và bấm xác nhận. Cảnh báo sẽ giữ nguyên cho tới khi bạn xác nhận trong dự án.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-5 space-y-3 overflow-y-auto flex-1">
+                  {pendingLoginProjects.map((p) => {
+                    const alert = getProjectScheduleChangeAlert(p);
+                    if (!alert) return null;
+                    return (
+                      <div
+                        key={p.id}
+                        className="rounded-2xl border-2 border-rose-300 bg-rose-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-sm sm:text-base font-black text-slate-900">
+                            {p.name}{' '}
+                            <span className="text-xs font-extrabold text-rose-700">({p.code})</span>
+                          </div>
+                          <div className="text-xs sm:text-sm font-bold text-slate-700">
+                            Lịch cũ:{' '}
+                            <span className="line-through text-slate-500 font-mono-tabular">
+                              {formatDateVN(alert.oldStartDate)} – {formatDateVN(alert.oldEndDate)}
+                            </span>{' '}
+                            → Lịch mới:{' '}
+                            <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black font-mono-tabular">
+                              {formatDateVN(alert.newStartDate)} – {formatDateVN(alert.newEndDate)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            Điều chỉnh bởi <strong className="text-slate-800">{alert.updatedBy}</strong> ·{' '}
+                            {formatDateTimeShortVN(alert.updatedAt)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`login-schedule-modal-open-${p.id}`}
+                          onClick={() => {
+                            setActiveGlobalPopup(null);
+                            setShowGlobalContractHub(false);
+                            setShowAiTraining(false);
+                            setShowStandaloneDocCheck(false);
+                            openProjectById(p.id, { initialTab: 'overview' });
+                          }}
+                          className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-orange-600 hover:brightness-105 text-white text-xs sm:text-sm font-black shadow-md cursor-pointer whitespace-nowrap"
+                        >
+                          <FolderOpen className="w-4 h-4" />
+                          <span>Vào dự án để xác nhận</span>
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setDismissedLoginSchedulePopupKey(popupSignature)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Tạm ẩn để xem danh sách (cảnh báo vẫn nổi bật ngoài thẻ dự án)
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* Mandatory Urgent Pop-up: Nhân sự liên quan dự án phải xác nhận khi Giám đốc / GĐDA đổi Ngày khởi công / Tiến độ */}
       {selectedProject &&
         shouldUserAcknowledgeScheduleChangeAlert(currentUser, selectedProject) &&
         (() => {
@@ -12014,6 +12204,12 @@ export default function App() {
                     đã tự động cập nhật tịnh tiến theo mốc thời gian mới. Vui lòng kiểm tra lại kế hoạch triển khai và bấm xác nhận bên dưới.
                   </div>
 
+                  {scheduleAlertAckError && (
+                    <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                      ⚠️ {scheduleAlertAckError} — Vui lòng thử bấm xác nhận lại.
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     disabled={isSavingAck}
@@ -12026,7 +12222,7 @@ export default function App() {
                     ) : (
                       <CheckCircle2 className="w-5 h-5" />
                     )}
-                    <span>✅ Xác nhận đã nắm thông tin</span>
+                    <span>✅ Tôi đã nắm thông tin &amp; Xác nhận</span>
                   </button>
                 </div>
               </div>
