@@ -294,6 +294,85 @@ function saveHiddenClientKeys(keys: Set<string>): void {
   }
 }
 
+const CLIENT_BRANCHES_STORAGE_KEY = 'nikkoh_client_legal_branches_v1';
+const CLIENT_BRANCHES_UPDATED_EVENT = 'nikkoh:client-branches-updated';
+const PRIMARY_ENTITY_ID = '__primary__';
+
+interface ClientLegalBranchRecord {
+  id: string;
+  label: string;
+  companyName: string;
+  companyNameEn?: string;
+  taxCode: string;
+  address: string;
+  bankAccount: string;
+  bankName: string;
+  representative: string;
+  title: string;
+}
+
+function loadClientBranchesMap(): Record<string, ClientLegalBranchRecord[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(CLIENT_BRANCHES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, ClientLegalBranchRecord[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveClientBranchesMap(map: Record<string, ClientLegalBranchRecord[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CLIENT_BRANCHES_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent(CLIENT_BRANCHES_UPDATED_EVENT));
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function loadClientBranches(clientKey: string): ClientLegalBranchRecord[] {
+  if (!clientKey) return [];
+  const map = loadClientBranchesMap();
+  const list = map[clientKey];
+  if (!Array.isArray(list)) return [];
+  return list.map((b) => ({
+    ...b,
+    taxCode: sanitizeClientTaxCode(b.taxCode),
+  }));
+}
+
+function saveClientBranches(clientKey: string, branches: ClientLegalBranchRecord[]): void {
+  if (!clientKey) return;
+  const map = loadClientBranchesMap();
+  if (branches.length === 0) {
+    delete map[clientKey];
+  } else {
+    map[clientKey] = branches.map((b) => ({
+      ...b,
+      taxCode: sanitizeClientTaxCode(b.taxCode),
+    }));
+  }
+  saveClientBranchesMap(map);
+}
+
+function branchToPartnerLegal(branch: ClientLegalBranchRecord, fallbackName: string): PartnerLegalInfo {
+  return {
+    companyName: (branch.companyName || branch.label || fallbackName).trim(),
+    companyNameEn: branch.companyNameEn?.trim() || undefined,
+    taxCode: sanitizeClientTaxCode(branch.taxCode) || undefined,
+    address: branch.address?.trim() || undefined,
+    bankAccount: branch.bankAccount?.trim() || undefined,
+    bankName: branch.bankName?.trim() || undefined,
+    representative: branch.representative?.trim() || undefined,
+    title: branch.title?.trim() || undefined,
+  };
+}
+
 function normalizeTaxDigitsForMerge(raw?: string): string {
   const safe = sanitizeClientTaxCode(raw);
   const digits = safe.replace(/\D/g, '');
@@ -756,6 +835,29 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     tone?: 'ok' | 'warn' | 'err';
   } | null>(null);
 
+  const entityStorageKey = useMemo(
+    () => normalizeClientKey(matchedPartner?.partnerName || clientName || ''),
+    [matchedPartner?.partnerName, clientName]
+  );
+
+  const [branches, setBranches] = useState<ClientLegalBranchRecord[]>(() =>
+    loadClientBranches(entityStorageKey)
+  );
+  const [activeEntityId, setActiveEntityId] = useState<string>(PRIMARY_ENTITY_ID);
+
+  useEffect(() => {
+    setBranches(loadClientBranches(entityStorageKey));
+    setActiveEntityId(PRIMARY_ENTITY_ID);
+  }, [entityStorageKey]);
+
+  const activeBranch = useMemo(
+    () =>
+      activeEntityId === PRIMARY_ENTITY_ID
+        ? null
+        : branches.find((b) => b.id === activeEntityId) ?? null,
+    [activeEntityId, branches]
+  );
+
   const [legalForm, setLegalForm] = useState<PartnerLegalInfo>({
     companyName: matchedPartner?.partnerLegal?.companyName || initialLegal?.companyName || clientName || '',
     companyNameEn: matchedPartner?.partnerLegal?.companyNameEn || initialLegal?.companyNameEn || '',
@@ -786,6 +888,57 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     setTaxLookupStatus(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientName, matchedPartner?.id, matchedPartner?.updatedAt, currentProjectId]);
+
+  const updateActiveBranchField = (patch: Partial<ClientLegalBranchRecord>) => {
+    if (!activeBranch) return;
+    setBranches((prev) =>
+      prev.map((b) => (b.id === activeBranch.id ? { ...b, ...patch } : b))
+    );
+  };
+
+  const handleAddBranch = () => {
+    const newBranch: ClientLegalBranchRecord = {
+      id: `branch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label: `Chi nhánh ${branches.length + 1}`,
+      companyName: '',
+      companyNameEn: '',
+      taxCode: '',
+      address: '',
+      bankAccount: '',
+      bankName: '',
+      representative: '',
+      title: '',
+    };
+    const next = [...branches, newBranch];
+    setBranches(next);
+    saveClientBranches(entityStorageKey, next);
+    setActiveEntityId(newBranch.id);
+    setTaxLookupStatus(null);
+    setDataNotice({
+      type: 'ok',
+      text: `Đã tạo thẻ "${newBranch.label}". Nhập MST & bấm "Tra MST" hoặc điền thủ công rồi bấm "Lưu thông tin".`,
+    });
+  };
+
+  const handleDeleteBranch = (branchId: string) => {
+    const target = branches.find((b) => b.id === branchId);
+    if (!target) return;
+    const confirmed = window.confirm(
+      `Xóa chủ thể / chi nhánh "${target.label || target.companyName}" khỏi Chủ đầu tư "${
+        legalForm.companyName || clientName
+      }"?`
+    );
+    if (!confirmed) return;
+    const next = branches.filter((b) => b.id !== branchId);
+    setBranches(next);
+    saveClientBranches(entityStorageKey, next);
+    setActiveEntityId(PRIMARY_ENTITY_ID);
+    setTaxLookupStatus(null);
+    setDataNotice({
+      type: 'ok',
+      text: `Đã xóa chủ thể / chi nhánh "${target.label || target.companyName}".`,
+    });
+  };
 
   const sortedChangeNotices = useMemo(
     () =>
@@ -844,7 +997,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
   };
 
   const handleLookupTaxCode = async () => {
-    const raw = (legalForm.taxCode ?? '').trim();
+    const raw = ((activeBranch ? activeBranch.taxCode : legalForm.taxCode) ?? '').trim();
     if (!raw) {
       setTaxLookupStatus({
         text: 'Vui lòng nhập Mã số thuế (10 hoặc 13 số) trước khi tra cứu.',
@@ -856,7 +1009,11 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       const msg = `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`;
       setTaxLookupStatus({ text: msg, isActive: false, tone: 'err' });
       setDataNotice({ type: 'err', text: msg });
-      setLegalForm((p) => ({ ...p, taxCode: '' }));
+      if (activeBranch) {
+        updateActiveBranchField({ taxCode: '' });
+      } else {
+        setLegalForm((p) => ({ ...p, taxCode: '' }));
+      }
       return;
     }
     setLookingUpTax(true);
@@ -868,20 +1025,42 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         const errMsg = res.error || 'Không tìm thấy doanh nghiệp từ Mã số thuế này.';
         setTaxLookupStatus({ text: errMsg, tone: 'err' });
         if (res.isNikkohBlocked) {
-          setLegalForm((p) => ({ ...p, taxCode: '' }));
+          if (activeBranch) {
+            updateActiveBranchField({ taxCode: '' });
+          } else {
+            setLegalForm((p) => ({ ...p, taxCode: '' }));
+          }
           setDataNotice({ type: 'err', text: errMsg });
         }
         return;
       }
 
       const found = res.data;
-      setLegalForm((p) => ({
-        ...p,
-        taxCode: sanitizeClientTaxCode(found.taxCode),
-        companyName: found.name || p.companyName,
-        companyNameEn: found.internationalName || p.companyNameEn,
-        address: found.address || p.address,
-      }));
+      if (activeBranch) {
+        const isPlaceholderLabel = /^chi nhánh \d+$/i.test(activeBranch.label.trim());
+        const nextBranches = branches.map((b) =>
+          b.id === activeBranch.id
+            ? {
+                ...b,
+                taxCode: sanitizeClientTaxCode(found.taxCode),
+                companyName: found.name || b.companyName,
+                companyNameEn: found.internationalName || b.companyNameEn,
+                address: found.address || b.address,
+                label: isPlaceholderLabel && found.name ? found.name : b.label,
+              }
+            : b
+        );
+        setBranches(nextBranches);
+        saveClientBranches(entityStorageKey, nextBranches);
+      } else {
+        setLegalForm((p) => ({
+          ...p,
+          taxCode: sanitizeClientTaxCode(found.taxCode),
+          companyName: found.name || p.companyName,
+          companyNameEn: found.internationalName || p.companyNameEn,
+          address: found.address || p.address,
+        }));
+      }
 
       if (found.isActive === true) {
         setTaxLookupStatus({
@@ -912,6 +1091,44 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
   };
 
   const handleSaveLegalInfo = async (override?: PartnerLegalInfo) => {
+    if (!override && activeBranch) {
+      if (isNikkohTaxCode(activeBranch.taxCode)) {
+        const msg = `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư / Chi nhánh.`;
+        setDataNotice({ type: 'err', text: msg });
+        setTaxLookupStatus({ text: msg, isActive: false, tone: 'err' });
+        return;
+      }
+      const labelTrim = activeBranch.label.trim() || activeBranch.companyName.trim();
+      if (!labelTrim && !activeBranch.companyName.trim()) {
+        setDataNotice({ type: 'err', text: 'Vui lòng nhập Tên chủ thể / Chi nhánh.' });
+        return;
+      }
+      setSavingLegal(true);
+      setDataNotice(null);
+      try {
+        const sanitizedBranch: ClientLegalBranchRecord = {
+          ...activeBranch,
+          label: labelTrim || activeBranch.companyName.trim(),
+          companyName: activeBranch.companyName.trim() || labelTrim,
+          taxCode: sanitizeClientTaxCode(activeBranch.taxCode),
+        };
+        const nextBranches = branches.map((b) =>
+          b.id === activeBranch.id ? sanitizedBranch : b
+        );
+        setBranches(nextBranches);
+        saveClientBranches(entityStorageKey, nextBranches);
+        setDataNotice({
+          type: 'ok',
+          text: `Đã lưu chủ thể / chi nhánh "${sanitizedBranch.label}" (dùng chung kho biểu mẫu & công văn của CĐT "${
+            legalForm.companyName || clientName
+          }").`,
+        });
+      } finally {
+        setSavingLegal(false);
+      }
+      return;
+    }
+
     const rawTargetLegal = override ?? legalForm;
     if (isNikkohTaxCode(rawTargetLegal.taxCode)) {
       const msg = `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư. Vui lòng nhập đúng MST của CĐT.`;
@@ -936,6 +1153,10 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         partnerLegal: { ...targetLegal, companyName: targetName },
       });
       savePartnerKnowledgeProfile(nextProfile, { syncRemote: true });
+      const nextStorageKey = normalizeClientKey(nextProfile.partnerName);
+      if (entityStorageKey && nextStorageKey && nextStorageKey !== entityStorageKey && branches.length > 0) {
+        saveClientBranches(nextStorageKey, branches);
+      }
       onKbChanged();
       if (onClientRenamed && targetName !== clientName) {
         onClientRenamed(targetName);
@@ -968,31 +1189,63 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       });
       const ext = aiRes.data?.partnerLegal ?? {};
       const ignoredNikkohTax = isNikkohTaxCode(ext.taxCode);
-      const merged: PartnerLegalInfo = {
-        companyName: ext.companyName || legalForm.companyName || clientName,
-        companyNameEn: ext.companyNameEn || legalForm.companyNameEn || '',
-        taxCode:
-          sanitizeClientTaxCode(ext.taxCode) || sanitizeClientTaxCode(legalForm.taxCode) || '',
-        address: ext.address || legalForm.address || '',
-        addressEn: ext.addressEn || legalForm.addressEn || '',
-        bankAccount: ext.bankAccount || legalForm.bankAccount || '',
-        bankName: ext.bankName || legalForm.bankName || '',
-        representative: ext.representative || legalForm.representative || '',
-        title: ext.title || legalForm.title || '',
-        titleEn: ext.titleEn || legalForm.titleEn || '',
-        phone: ext.phone || legalForm.phone || '',
-        email: ext.email || legalForm.email || '',
-      };
-      setLegalForm(merged);
-      await handleSaveLegalInfo(merged);
-      setDataNotice({
-        type: 'ok',
-        text: `AI đã trích xuất & lưu thông tin pháp nhân từ "${file.name}" vào kho DATA dùng chung.${
-          ignoredNikkohTax
-            ? ` (Đã tự động bỏ qua MST ${NIKKOH_TAX_CODE} vì đây là MST của Nikkoh)`
-            : ''
-        }`,
-      });
+      if (activeBranch) {
+        const updatedBranch: ClientLegalBranchRecord = {
+          ...activeBranch,
+          label:
+            /^chi nhánh \d+$/i.test(activeBranch.label.trim()) && ext.companyName
+              ? ext.companyName
+              : activeBranch.label,
+          companyName: ext.companyName || activeBranch.companyName,
+          companyNameEn: ext.companyNameEn || activeBranch.companyNameEn,
+          taxCode:
+            sanitizeClientTaxCode(ext.taxCode) || sanitizeClientTaxCode(activeBranch.taxCode) || '',
+          address: ext.address || activeBranch.address,
+          bankAccount: ext.bankAccount || activeBranch.bankAccount,
+          bankName: ext.bankName || activeBranch.bankName,
+          representative: ext.representative || activeBranch.representative,
+          title: ext.title || activeBranch.title,
+        };
+        const nextBranches = branches.map((b) =>
+          b.id === activeBranch.id ? updatedBranch : b
+        );
+        setBranches(nextBranches);
+        saveClientBranches(entityStorageKey, nextBranches);
+        setDataNotice({
+          type: 'ok',
+          text: `AI đã trích xuất & lưu thông tin chủ thể "${updatedBranch.label}" từ "${file.name}".${
+            ignoredNikkohTax
+              ? ` (Đã tự động bỏ qua MST ${NIKKOH_TAX_CODE} vì đây là MST của Nikkoh)`
+              : ''
+          }`,
+        });
+      } else {
+        const merged: PartnerLegalInfo = {
+          companyName: ext.companyName || legalForm.companyName || clientName,
+          companyNameEn: ext.companyNameEn || legalForm.companyNameEn || '',
+          taxCode:
+            sanitizeClientTaxCode(ext.taxCode) || sanitizeClientTaxCode(legalForm.taxCode) || '',
+          address: ext.address || legalForm.address || '',
+          addressEn: ext.addressEn || legalForm.addressEn || '',
+          bankAccount: ext.bankAccount || legalForm.bankAccount || '',
+          bankName: ext.bankName || legalForm.bankName || '',
+          representative: ext.representative || legalForm.representative || '',
+          title: ext.title || legalForm.title || '',
+          titleEn: ext.titleEn || legalForm.titleEn || '',
+          phone: ext.phone || legalForm.phone || '',
+          email: ext.email || legalForm.email || '',
+        };
+        setLegalForm(merged);
+        await handleSaveLegalInfo(merged);
+        setDataNotice({
+          type: 'ok',
+          text: `AI đã trích xuất & lưu thông tin pháp nhân từ "${file.name}" vào kho DATA dùng chung.${
+            ignoredNikkohTax
+              ? ` (Đã tự động bỏ qua MST ${NIKKOH_TAX_CODE} vì đây là MST của Nikkoh)`
+              : ''
+          }`,
+        });
+      }
     } catch (err) {
       setDataNotice({
         type: 'err',
@@ -1217,16 +1470,114 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           </div>
         </div>
 
+        {/* Thanh chọn Chủ thể / Chi nhánh + nút + Thêm chủ thể / Chi nhánh */}
+        <div className="px-5 py-2.5 border-b border-slate-200 bg-indigo-50/40 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="entity-tab-primary"
+            onClick={() => {
+              setActiveEntityId(PRIMARY_ENTITY_ID);
+              setTaxLookupStatus(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold border transition-colors cursor-pointer ${
+              activeEntityId === PRIMARY_ENTITY_ID
+                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <span>Công ty Mẹ</span>
+            {sanitizeClientTaxCode(legalForm.taxCode) && (
+              <span className="font-mono-tabular opacity-75">
+                · {sanitizeClientTaxCode(legalForm.taxCode)}
+              </span>
+            )}
+          </button>
+
+          {branches.map((branch) => {
+            const isActive = activeEntityId === branch.id;
+            const branchTax = sanitizeClientTaxCode(branch.taxCode);
+            return (
+              <button
+                key={branch.id}
+                type="button"
+                data-testid={`entity-tab-${branch.id}`}
+                onClick={() => {
+                  setActiveEntityId(branch.id);
+                  setTaxLookupStatus(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold border transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-300 hover:bg-indigo-50'
+                }`}
+              >
+                <span className="truncate max-w-[180px]">
+                  {branch.label || branch.companyName || 'Chi nhánh'}
+                </span>
+                {branchTax && <span className="font-mono-tabular opacity-75">· {branchTax}</span>}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            data-testid="add-entity-branch-btn"
+            onClick={handleAddBranch}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-dashed border-indigo-400 bg-white hover:bg-indigo-50 text-indigo-700 text-[11px] font-extrabold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Thêm chủ thể / Chi nhánh</span>
+          </button>
+
+          {activeBranch && (
+            <button
+              type="button"
+              data-testid="delete-entity-branch-btn"
+              onClick={() => handleDeleteBranch(activeBranch.id)}
+              className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa chủ thể</span>
+            </button>
+          )}
+        </div>
+
         <div className="p-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+          {activeBranch && (
+            <div className="lg:col-span-3">
+              <label className="block text-[11px] font-bold text-indigo-700 mb-1">
+                Tên gợi nhớ (hiển thị trên tab / dropdown chọn nhanh)
+              </label>
+              <input
+                type="text"
+                value={activeBranch.label}
+                onChange={(e) => updateActiveBranchField({ label: e.target.value })}
+                placeholder="VD: Chi nhánh Hà Nội, Chi nhánh Đà Nẵng, Chi nhánh Hải Phòng..."
+                className="w-full px-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50/30 font-semibold focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </div>
+          )}
+
           <div className="lg:col-span-2">
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Tên công ty (Chủ đầu tư)
+              {activeBranch ? 'Tên chủ thể / Chi nhánh (trên HĐ)' : 'Tên công ty (Chủ đầu tư)'}
             </label>
             <input
               type="text"
-              value={legalForm.companyName ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, companyName: e.target.value }))}
-              placeholder="VD: Công ty TNHH ..."
+              value={(activeBranch ? activeBranch.companyName : legalForm.companyName) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ companyName: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, companyName: val }));
+                }
+              }}
+              placeholder={
+                activeBranch
+                  ? 'VD: Chi nhánh Hà Nội — Công ty TNHH ...'
+                  : 'VD: Công ty TNHH ...'
+              }
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
@@ -1237,10 +1588,14 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             <div className="flex items-center gap-1.5">
               <input
                 type="text"
-                value={legalForm.taxCode ?? ''}
+                value={(activeBranch ? activeBranch.taxCode : legalForm.taxCode) ?? ''}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setLegalForm((p) => ({ ...p, taxCode: val }));
+                  if (activeBranch) {
+                    updateActiveBranchField({ taxCode: val });
+                  } else {
+                    setLegalForm((p) => ({ ...p, taxCode: val }));
+                  }
                   if (isNikkohTaxCode(val)) {
                     setTaxLookupStatus({
                       text: `${NIKKOH_TAX_CODE} là MST của Nikkoh — không thể gán cho Chủ đầu tư.`,
@@ -1257,7 +1612,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
                     void handleLookupTaxCode();
                   }
                 }}
-                placeholder="0302032998"
+                placeholder={activeBranch ? '0302032998-001' : '0302032998'}
                 className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:border-indigo-500 focus:outline-none"
               />
               <button
@@ -1300,8 +1655,15 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             </label>
             <input
               type="text"
-              value={legalForm.address ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, address: e.target.value }))}
+              value={(activeBranch ? activeBranch.address : legalForm.address) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ address: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, address: val }));
+                }
+              }}
               placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none"
             />
@@ -1312,8 +1674,15 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             </label>
             <input
               type="text"
-              value={legalForm.bankAccount ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, bankAccount: e.target.value }))}
+              value={(activeBranch ? activeBranch.bankAccount : legalForm.bankAccount) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ bankAccount: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, bankAccount: val }));
+                }
+              }}
               placeholder="Số tài khoản ngân hàng"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:border-indigo-500 focus:outline-none"
             />
@@ -1324,8 +1693,15 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             </label>
             <input
               type="text"
-              value={legalForm.bankName ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, bankName: e.target.value }))}
+              value={(activeBranch ? activeBranch.bankName : legalForm.bankName) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ bankName: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, bankName: val }));
+                }
+              }}
               placeholder="VD: Vietcombank — Chi nhánh ..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none"
             />
@@ -1336,8 +1712,15 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             </label>
             <input
               type="text"
-              value={legalForm.representative ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, representative: e.target.value }))}
+              value={(activeBranch ? activeBranch.representative : legalForm.representative) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ representative: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, representative: val }));
+                }
+              }}
               placeholder="Ông / Bà ..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none"
             />
@@ -1346,8 +1729,15 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             <label className="block text-[11px] font-bold text-slate-600 mb-1">Chức vụ</label>
             <input
               type="text"
-              value={legalForm.title ?? ''}
-              onChange={(e) => setLegalForm((p) => ({ ...p, title: e.target.value }))}
+              value={(activeBranch ? activeBranch.title : legalForm.title) ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (activeBranch) {
+                  updateActiveBranchField({ title: val });
+                } else {
+                  setLegalForm((p) => ({ ...p, title: val }));
+                }
+              }}
               placeholder="Tổng Giám đốc / Giám đốc..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:border-indigo-500 focus:outline-none"
             />
@@ -2009,6 +2399,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     if (selfKey) keysToHide.add(selfKey);
     for (const k of keysToHide) {
       nextHidden.add(k);
+      saveClientBranches(k, []);
     }
     saveHiddenClientKeys(nextHidden);
     setHiddenClientKeys(nextHidden);
@@ -2049,27 +2440,86 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     }
   };
 
+  const [branchesTick, setBranchesTick] = useState(0);
+  useEffect(() => {
+    const onBranchesUpdated = () => setBranchesTick((v) => v + 1);
+    window.addEventListener(CLIENT_BRANCHES_UPDATED_EVENT, onBranchesUpdated);
+    return () => window.removeEventListener(CLIENT_BRANCHES_UPDATED_EVENT, onBranchesUpdated);
+  }, []);
+
+  const entityStorageKey = useMemo(
+    () => normalizeClientKey(matchedPartner?.partnerName || selectedClientName || ''),
+    [matchedPartner?.partnerName, selectedClientName]
+  );
+
+  const clientBranches = useMemo(
+    () => {
+      void branchesTick;
+      return loadClientBranches(entityStorageKey);
+    },
+    [entityStorageKey, branchesTick]
+  );
+
+  const [selectedEntityId, setSelectedEntityId] = useState<string>(PRIMARY_ENTITY_ID);
+
+  useEffect(() => {
+    setSelectedEntityId(PRIMARY_ENTITY_ID);
+  }, [entityStorageKey]);
+
+  const selectedBranchForCheck = useMemo(
+    () =>
+      selectedEntityId === PRIMARY_ENTITY_ID
+        ? null
+        : clientBranches.find((b) => b.id === selectedEntityId) ?? null,
+    [selectedEntityId, clientBranches]
+  );
+
+  const activeCheckLegal: PartnerLegalInfo = useMemo(() => {
+    if (selectedBranchForCheck) {
+      return branchToPartnerLegal(selectedBranchForCheck, selectedClientName);
+    }
+    return matchedPartner?.partnerLegal ?? { companyName: selectedClientName };
+  }, [selectedBranchForCheck, matchedPartner?.partnerLegal, selectedClientName]);
+
+  const activeCheckPartnerProfile: PartnerKnowledgeProfile | null = useMemo(() => {
+    if (!matchedPartner) return null;
+    if (!selectedBranchForCheck) return matchedPartner;
+    return {
+      ...matchedPartner,
+      partnerName: activeCheckLegal.companyName || matchedPartner.partnerName,
+      partnerLegal: activeCheckLegal,
+    };
+  }, [matchedPartner, selectedBranchForCheck, activeCheckLegal]);
+
+  const activeEntityDisplayLabel = useMemo(() => {
+    if (selectedBranchForCheck) {
+      return selectedBranchForCheck.label || selectedBranchForCheck.companyName || selectedClientName;
+    }
+    return selectedClientName;
+  }, [selectedBranchForCheck, selectedClientName]);
+
   const handleStandaloneUpload = async (slot: StandaloneCheckSlot, file?: File) => {
     if (!file) return;
     if (!selectedClientName.trim()) {
       setCheckNotice({
         type: 'err',
-        text: 'Vui lòng chọn hoặc bấm "+ CĐT mới" trước khi kiểm tra hồ sơ.',
+        text: 'Vui lòng chuyển sang tab DATA để chọn hoặc tạo Chủ đầu tư trước khi kiểm tra hồ sơ.',
       });
       return;
     }
     setSelectedSlotId(slot.id);
     setCheckingSlotId(slot.id);
     setCheckNotice(null);
-    setCheckProgressMsg(`Đang đọc 100% nội dung "${file.name}" (liền dấu NFC, trọn bảng biểu)...`);
+    setCheckProgressMsg(
+      `Đang đọc 100% nội dung "${file.name}" (liền dấu NFC, trọn bảng biểu)${
+        selectedBranchForCheck ? ` — đối chiếu "${activeEntityDisplayLabel}"` : ''
+      }...`
+    );
     try {
       const meta = STANDALONE_CATEGORY_META[slot.category];
-      const syntheticLegal: PartnerLegalInfo = matchedPartner?.partnerLegal ?? {
-        companyName: selectedClientName,
-      };
       const syntheticProject = buildStandaloneSyntheticProject(
-        selectedClientName,
-        syntheticLegal,
+        activeCheckLegal.companyName || selectedClientName,
+        activeCheckLegal,
         currentUser
       );
       const aiRes = await runFourLayerDocumentCheckWithAi({
@@ -2079,7 +2529,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
         stageLabel: meta.stageLabel,
         project: syntheticProject,
         allProjects,
-        partnerProfile: matchedPartner,
+        partnerProfile: activeCheckPartnerProfile,
         users,
         onProgress: (p) => setCheckProgressMsg(p.message),
       });
@@ -2124,11 +2574,12 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
 
   const handleDownloadPdf = () => {
     if (!selectedSlot) return;
-    const syntheticLegal: PartnerLegalInfo = matchedPartner?.partnerLegal ?? {
-      companyName: selectedClientName || 'Chủ đầu tư',
+    const syntheticLegal: PartnerLegalInfo = {
+      ...activeCheckLegal,
+      companyName: activeCheckLegal.companyName || selectedClientName || 'Chủ đầu tư',
     };
     const syntheticProject = buildStandaloneSyntheticProject(
-      selectedClientName || 'Chủ đầu tư',
+      syntheticLegal.companyName || 'Chủ đầu tư',
       syntheticLegal,
       currentUser
     );
@@ -2190,7 +2641,10 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             <button
               type="button"
               data-testid="standalone-mode-check-btn"
-              onClick={() => setMode('CHECK')}
+              onClick={() => {
+                setMode('CHECK');
+                setShowNewClientForm(false);
+              }}
               className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-extrabold transition-all cursor-pointer ${
                 mode === 'CHECK'
                   ? 'bg-indigo-600 text-white shadow-sm'
@@ -2203,7 +2657,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           </div>
         </div>
 
-        {/* Bộ chọn nhanh Chủ đầu tư & + CĐT mới */}
+        {/* Bộ chọn nhanh Chủ đầu tư (CHECK: gọn, ẩn nút tạo/xóa + chọn Chủ thể ký / Chi nhánh) */}
         <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-100">
           <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700 shrink-0">
             <Building2 className="w-4 h-4 text-indigo-600" />
@@ -2226,27 +2680,61 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             ))}
           </select>
 
-          <button
-            type="button"
-            data-testid="standalone-new-client-btn"
-            onClick={() => setShowNewClientForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>+ CĐT mới</span>
-          </button>
+          {mode === 'CHECK' && clientBranches.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-indigo-800 shrink-0">
+                Chủ thể ký / Chi nhánh:
+              </span>
+              <select
+                data-testid="standalone-entity-select"
+                value={selectedEntityId}
+                onChange={(e) => setSelectedEntityId(e.target.value)}
+                className="min-w-[200px] max-w-[300px] px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50/70 focus:bg-white text-xs font-bold text-indigo-950 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value={PRIMARY_ENTITY_ID}>
+                  Công ty Mẹ
+                  {sanitizeClientTaxCode(matchedPartner?.partnerLegal?.taxCode)
+                    ? ` · MST ${sanitizeClientTaxCode(matchedPartner?.partnerLegal?.taxCode)}`
+                    : ''}
+                </option>
+                {clientBranches.map((b) => {
+                  const bTax = sanitizeClientTaxCode(b.taxCode);
+                  return (
+                    <option key={b.id} value={b.id}>
+                      {b.label || b.companyName || 'Chi nhánh'}
+                      {bTax ? ` · MST ${bTax}` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
 
-          {selectedClientName && (
-            <button
-              type="button"
-              data-testid="standalone-delete-client-btn"
-              onClick={handleDeleteCurrentClient}
-              title={`Xóa Chủ đầu tư "${selectedClientName}" khỏi kho DATA / danh sách`}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Xóa CĐT</span>
-            </button>
+          {mode === 'DATA' && (
+            <>
+              <button
+                type="button"
+                data-testid="standalone-new-client-btn"
+                onClick={() => setShowNewClientForm((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ CĐT mới</span>
+              </button>
+
+              {selectedClientName && (
+                <button
+                  type="button"
+                  data-testid="standalone-delete-client-btn"
+                  onClick={handleDeleteCurrentClient}
+                  title={`Xóa Chủ đầu tư "${selectedClientName}" khỏi kho DATA / danh sách`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa CĐT</span>
+                </button>
+              )}
+            </>
           )}
 
           {matchedPartner && (
@@ -2256,7 +2744,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           )}
         </div>
 
-        {showNewClientForm && (
+        {mode === 'DATA' && showNewClientForm && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
             <input
               type="text"
@@ -2479,7 +2967,11 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
                 summary={selectedSlot.summary}
                 items={selectedSlot.items}
                 changeNoticesCount={activeChangeNoticesCount}
-                emptyHint={`Upload bất kỳ file ${STANDALONE_CATEGORY_META[selectedSlot.category].label} (.docx, .xlsx, .pdf, ảnh) của "${selectedClientName}". AI sẽ đọc 100% nội dung (liền dấu NFC, trọn bảng biểu), đối chiếu với kho DATA CĐT + kiểm định 4 lớp và hiển thị bảng lỗi 4 cột tại đây.`}
+                emptyHint={`Upload bất kỳ file ${STANDALONE_CATEGORY_META[selectedSlot.category].label} (.docx, .xlsx, .pdf, ảnh) của "${activeEntityDisplayLabel}"${
+                  sanitizeClientTaxCode(activeCheckLegal.taxCode)
+                    ? ` (MST ${sanitizeClientTaxCode(activeCheckLegal.taxCode)})`
+                    : ''
+                }. AI sẽ đọc 100% nội dung (liền dấu NFC, trọn bảng biểu), đối chiếu đúng pháp nhân chủ thể đã chọn + kho DATA chung của CĐT và hiển thị bảng lỗi 4 cột tại đây.`}
                 onDownloadPdf={handleDownloadPdf}
               />
             )}
