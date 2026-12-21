@@ -55,6 +55,9 @@ import {
   analyzePartnerSingleDocumentWithAi,
   ContractCheckCategory,
   ContractCheckRowItem,
+  CrossAuditDocRole,
+  CrossAuditDocSnapshot,
+  CrossAuditReferenceBundle,
   exportAuditReportPdfLight,
   ingestHistoricalClientReferenceDocsWithAi,
   isNikkohTaxCode,
@@ -108,6 +111,7 @@ interface StoredExtraCheckRecord {
   errorCount: number;
   summary: string;
   items: ContractCheckRowItem[];
+  auditSnapshot?: CrossAuditDocSnapshot;
 }
 
 interface StandaloneCheckSlot {
@@ -122,6 +126,41 @@ interface StandaloneCheckSlot {
   errorCount?: number;
   summary?: string;
   items: ContractCheckRowItem[];
+  auditSnapshot?: CrossAuditDocSnapshot;
+}
+
+function formatSnapshotCompactSummary(snap?: CrossAuditDocSnapshot): string {
+  if (!snap) return '';
+  const parts: string[] = [];
+  if (snap.totalAfterVat && snap.totalAfterVat > 0) {
+    parts.push(`${snap.totalAfterVat.toLocaleString('vi-VN')} đ`);
+  } else if (snap.subtotal && snap.subtotal > 0) {
+    parts.push(`${snap.subtotal.toLocaleString('vi-VN')} đ (trước VAT)`);
+  }
+  if (snap.lineItems && snap.lineItems.length > 0) {
+    parts.push(`${snap.lineItems.length} mục`);
+  }
+  if (snap.docNumber) {
+    parts.push(`Số ${snap.docNumber}`);
+  }
+  return parts.join(' · ');
+}
+
+function inferCrossAuditRoleFromRow(
+  kind: CheckRowKind,
+  title: string,
+  subLabel?: string
+): CrossAuditDocRole {
+  if (kind === 'BOQ') return 'BOQ';
+  if (kind === 'CONTRACT') return 'CONTRACT';
+  if (kind === 'APPENDIX') return 'APPENDIX';
+  if (kind === 'SETTLEMENT') return 'SETTLEMENT';
+  const combined = `${title} ${subLabel || ''}`;
+  if (/nghiệm\s*thu|acceptance/i.test(combined)) return 'ACCEPTANCE';
+  if (/quyết\s*toán|thanh\s*lý|settlement/i.test(combined)) return 'SETTLEMENT';
+  if (/boq|báo\s*giá/i.test(combined)) return 'BOQ';
+  if (/phụ\s*lục|appendix/i.test(combined)) return 'APPENDIX';
+  return 'DNTT';
 }
 
 interface ClientContractHubTabProps {
@@ -2522,10 +2561,27 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
         activeCheckLegal,
         currentUser
       );
+      // Tập hợp dữ liệu gốc đã upload từ các hồ sơ còn lại để Đối chiếu chéo 3 chiều
+      const otherSlots = slots.filter((s) => s.id !== slot.id && s.auditSnapshot);
+      const crossAuditReferences: CrossAuditReferenceBundle = {
+        boq: otherSlots.find((s) => s.category === 'BOQ')?.auditSnapshot ?? null,
+        contract: otherSlots.find((s) => s.category === 'CONTRACT')?.auditSnapshot ?? null,
+        settlement: otherSlots.find((s) => s.category === 'SETTLEMENT')?.auditSnapshot ?? null,
+        acceptance: otherSlots.find((s) => s.category === 'ACCEPTANCE')?.auditSnapshot ?? null,
+        appendices: otherSlots
+          .filter((s) => s.category === 'APPENDIX' && s.auditSnapshot)
+          .map((s) => s.auditSnapshot!),
+        priorDntts: otherSlots
+          .filter((s) => s.category === 'DNTT' && s.auditSnapshot)
+          .map((s) => s.auditSnapshot!),
+      };
+
       const aiRes = await runFourLayerDocumentCheckWithAi({
         file,
         docLabel: slot.title,
         docGroup: meta.docGroup,
+        docRole: slot.category,
+        crossAuditReferences,
         stageLabel: meta.stageLabel,
         project: syntheticProject,
         allProjects,
@@ -2551,6 +2607,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
               errorCount: res.totalErrors,
               summary: res.summary,
               items: res.items,
+              auditSnapshot: res.extractedSnapshot ?? s.auditSnapshot,
             }
           : s
       );
@@ -2822,6 +2879,35 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             </div>
           )}
 
+          {/* Dải trạng thái Gốc đối chiếu chéo 3 chiều */}
+          {(() => {
+            const refBoq = slots.find((s) => s.category === 'BOQ' && s.auditSnapshot)?.auditSnapshot;
+            const refContract = slots.find((s) => s.category === 'CONTRACT' && s.auditSnapshot)?.auditSnapshot;
+            const refAccept = slots.find((s) => s.category === 'ACCEPTANCE' && s.auditSnapshot)?.auditSnapshot;
+            const refSett = slots.find((s) => s.category === 'SETTLEMENT' && s.auditSnapshot)?.auditSnapshot;
+            const refItems = [
+              { label: 'BOQ gốc', snap: refBoq },
+              { label: 'Hợp đồng', snap: refContract },
+              { label: 'Nghiệm thu', snap: refAccept },
+              { label: 'Quyết toán', snap: refSett },
+            ];
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                <span className="font-bold text-slate-700">Đối chiếu chéo 3 chiều:</span>
+                {refItems.map((rf) => (
+                  <span
+                    key={rf.label}
+                    className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
+                  >
+                    {rf.snap ? '✓ ' : '○ '}
+                    {rf.label}
+                    {rf.snap ? ` (${formatSnapshotCompactSummary(rf.snap) || rf.snap.fileName})` : ''}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Cột trái: Danh sách đầu mục hồ sơ kiểm tra độc lập */}
             <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
@@ -2912,6 +2998,11 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
                             <span className="font-medium text-slate-400">Chưa nộp</span>
                           )}
                         </div>
+                        {slot.auditSnapshot && formatSnapshotCompactSummary(slot.auditSnapshot) && (
+                          <div className="mt-0.5 text-[10px] text-slate-500 truncate">
+                            Gốc lưu: {formatSnapshotCompactSummary(slot.auditSnapshot)}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -3274,6 +3365,35 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
         // Tiếp tục kiểm tra AI ngay cả khi storage tạm lỗi
       }
 
+      // Tập hợp gốc đối chiếu chéo 3 chiều từ các hồ sơ đã kiểm tra trong dự án
+      const currentRole = inferCrossAuditRoleFromRow(row.kind, row.title, row.subLabel);
+      const otherRecords = Object.entries(extraReports).filter(
+        ([k, rec]) => k !== row.id && rec?.auditSnapshot
+      );
+      const crossAuditReferences: CrossAuditReferenceBundle = {
+        boq:
+          extraReports[BOQ_ROW_ID]?.auditSnapshot && row.id !== BOQ_ROW_ID
+            ? extraReports[BOQ_ROW_ID].auditSnapshot
+            : null,
+        contract:
+          extraReports[MAIN_CONTRACT_ROW_ID]?.auditSnapshot && row.id !== MAIN_CONTRACT_ROW_ID
+            ? extraReports[MAIN_CONTRACT_ROW_ID].auditSnapshot
+            : null,
+        settlement:
+          extraReports[SETTLEMENT_ROW_ID]?.auditSnapshot && row.id !== SETTLEMENT_ROW_ID
+            ? extraReports[SETTLEMENT_ROW_ID].auditSnapshot
+            : null,
+        acceptance:
+          otherRecords.find(([, rec]) => rec.auditSnapshot?.role === 'ACCEPTANCE')?.[1]
+            .auditSnapshot ?? null,
+        appendices: otherRecords
+          .filter(([, rec]) => rec.auditSnapshot?.role === 'APPENDIX' && rec.auditSnapshot)
+          .map(([, rec]) => rec.auditSnapshot!),
+        priorDntts: otherRecords
+          .filter(([, rec]) => rec.auditSnapshot?.role === 'DNTT' && rec.auditSnapshot)
+          .map(([, rec]) => rec.auditSnapshot!),
+      };
+
       const aiRes = await runFourLayerDocumentCheckWithAi({
         file,
         docLabel: row.title,
@@ -3283,6 +3403,8 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
             : row.kind === 'BOQ' || row.kind === 'SETTLEMENT'
             ? 'SOURCE'
             : 'STAGE_FORM',
+        docRole: currentRole,
+        crossAuditReferences,
         stageLabel: row.subLabel,
         expectedAmount: row.expectedAmount,
         project,
@@ -3376,6 +3498,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           errorCount: result.totalErrors,
           summary: result.summary,
           items: result.items,
+          auditSnapshot: result.extractedSnapshot,
         });
         if (addedForms.length > 0) {
           setCheckNotice({
@@ -3384,6 +3507,16 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           });
         }
       } else if (row.kind === 'STAGE_FORM' && row.stageFormRef) {
+        persistExtraRecord(row.id, {
+          fileName: file.name,
+          fileUrl,
+          checkedAt: nowIso,
+          passed: result.passed,
+          errorCount: result.totalErrors,
+          summary: result.summary,
+          items: result.items,
+          auditSnapshot: result.extractedSnapshot,
+        });
         const nextForms = (cm.stageForms ?? []).map((f) =>
           f.id === row.stageFormRef!.id
             ? {
@@ -3417,6 +3550,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           errorCount: result.totalErrors,
           summary: result.summary,
           items: result.items,
+          auditSnapshot: result.extractedSnapshot,
         });
         if (row.kind === 'BOQ') {
           await safeSaveCm(project.id, {
@@ -3935,6 +4069,37 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
               )}
             </div>
           )}
+
+          {/* Dải trạng thái Gốc đối chiếu chéo 3 chiều trong dự án */}
+          {(() => {
+            const refBoq = extraReports[BOQ_ROW_ID]?.auditSnapshot;
+            const refContract = extraReports[MAIN_CONTRACT_ROW_ID]?.auditSnapshot;
+            const refSett = extraReports[SETTLEMENT_ROW_ID]?.auditSnapshot;
+            const refAccept = Object.values(extraReports).find(
+              (rec) => rec?.auditSnapshot?.role === 'ACCEPTANCE'
+            )?.auditSnapshot;
+            const refItems = [
+              { label: 'BOQ gốc', snap: refBoq },
+              { label: 'Hợp đồng', snap: refContract },
+              { label: 'Nghiệm thu', snap: refAccept },
+              { label: 'Quyết toán', snap: refSett },
+            ];
+            return (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                <span className="font-bold text-slate-700">Đối chiếu chéo 3 chiều:</span>
+                {refItems.map((rf) => (
+                  <span
+                    key={rf.label}
+                    className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
+                  >
+                    {rf.snap ? '✓ ' : '○ '}
+                    {rf.label}
+                    {rf.snap ? ` (${formatSnapshotCompactSummary(rf.snap) || rf.snap.fileName})` : ''}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             <div className="lg:col-span-5 space-y-3">
