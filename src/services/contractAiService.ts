@@ -3301,6 +3301,62 @@ export function isTableOfContentsDotLeaderLine(rawLine: string): boolean {
   return looksLikeTocHeading;
 }
 
+/**
+ * Nhận diện dòng kẻ chữ ký / khu vực ký tên cuối văn bản (VD: "__________", "Signed: ______",
+ * "Chữ ký: ............", "By: ______ | By: ______", "Name: ______ | Title: ______")
+ * để KHÔNG báo nhầm là chỗ trống chưa điền.
+ */
+export function isSignaturePlaceholderLine(rawLine: string, inSignatureBlock = false): boolean {
+  const line = (rawLine || '').trim();
+  if (!line) return false;
+
+  // Dòng chỉ gồm dấu gạch dưới / chấm / gạch ngang / dấu phân cột "|" (kẻ khung chữ ký)
+  if (/^[_\-–—=\s|.·•]+$/.test(line) && /(?:_{3,}|\.{3,}|-{4,})/.test(line)) {
+    return true;
+  }
+
+  // Các nhãn điển hình trong khối chữ ký kèm gạch dưới hoặc dấu chấm
+  const sigLabelRe =
+    /(?:chữ\s*ký|ký\s*tên|ký\s*(?:và\s*)?ghi\s*rõ|ký\s*(?:và\s*)?đóng\s*dấu|đại\s*diện\s*(?:hợp\s*pháp\s*)?(?:bên\s*[ab]|chủ\s*đầu\s*tư|nhà\s*thầu)|signature|signed\s*(?:by)?|authorized\s*sign|for\s*and\s*on\s*behalf|party\s*[ab]\s*representative|(?:^|\|\s*)(?:by|name|title|position|date|họ\s*(?:và\s*)?tên|chức\s*vụ|ngày\s*ký)\s*:)/i;
+
+  if (sigLabelRe.test(line) && /(?:_{3,}|\.{3,})/.test(line)) {
+    // Đảm bảo không bỏ sót dòng ghi tiền / số hợp đồng / MST / STK
+    if (!/(?:giá\s*trị|số\s*tiền|tổng\s*cộng|mst|mã\s*số\s*thuế|stk|số\s*tài\s*khoản|số\s*hợp\s*đồng|contract\s*value|amount|tax\s*code|account)/i.test(line)) {
+      return true;
+    }
+  }
+
+  if (inSignatureBlock && /(?:_{3,}|\.{3,})/.test(line)) {
+    if (!/(?:giá\s*trị|số\s*tiền|tổng\s*cộng|mst|mã\s*số\s*thuế|stk|số\s*tài\s*khoản|điều\s*\d+|article\s*\d+)/i.test(line)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Chặn báo nhầm tiêu đề song ngữ hợp lệ (VD: "ĐIỀU 1... / ARTICLE 1..." đến "ARTICLE 20")
+ * là lỗi trùng lặp số hiệu hoặc lỗi định dạng.
+ */
+export function isBilingualArticleHeadingFalsePositive(
+  wrongContent: string,
+  suggestion: string
+): boolean {
+  const combined = `${wrongContent} ${suggestion}`;
+  const isArticleHeading = /\b(?:article|điều)\s+(?:[1-9]|1\d|2\d)\b/i.test(combined);
+  const isDuplicateOrFormatClaim =
+    /trùng\s*lặp\s*số\s*hiệu|duplicate\s*(?:article|clause|numbering)|tiêu\s*đề\s*song\s*ngữ|song\s*ngữ\s*(?:article|điều)|sửa\s*tiêu\s*đề\s*sang\s*tiếng\s*việt|không\s*đồng\s*nhất\s*ngôn\s*ngữ|lẫn\s*lộn\s*ngôn\s*ngữ|dịch\s*tiêu\s*đề/i.test(
+      suggestion
+    );
+  if (!isArticleHeading || !isDuplicateOrFormatClaim) return false;
+  // Chỉ bỏ qua nếu nội dung có cả tiếng Việt và tiếng Anh hoặc chỉ nhắc tiêu đề Article 1..25
+  const hasBilingualCue =
+    /(?:điều\s*\d+.*article\s*\d+|article\s*\d+.*điều\s*\d+|song\s*ngữ|bilingual)/i.test(combined) ||
+    /^\s*article\s+(?:[1-9]|1\d|2\d)\b/i.test(wrongContent.trim());
+  return hasBilingualCue;
+}
+
 function parseBoqQtyCell(raw: string, useCommaThousands = false): number {
   const cleaned = (raw || '').replace(/[^\d.,-]/g, '').trim();
   if (!cleaned || cleaned === '-') return 0;
@@ -5367,10 +5423,21 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     }
   };
 
+  let inSignatureBlock = false;
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] || '';
     const { text: trimmed, rowNum, isRealExcelRow } = stripExcelRowTag(rawLine, i + 1);
     if (!trimmed) continue;
+
+    // Nhận diện khi đi vào khối chữ ký ở phần cuối văn bản (70% trở xuống)
+    if (
+      i >= Math.floor(lines.length * 0.65) &&
+      /(?:đại\s*diện\s*bên\s*a|đại\s*diện\s*bên\s*b|for\s*and\s*on\s*behalf\s*of|in\s*witness\s*whereof|ký\s*(?:và\s*)?ghi\s*rõ\s*họ\s*tên|authorized\s*signature)/i.test(
+        trimmed
+      )
+    ) {
+      inSignatureBlock = true;
+    }
 
     const sheetHeaderMatch = trimmed.match(/^(?:---|===)\s*Sheet\s*:\s*(.+?)\s*(?:---|===)$/i);
     if (sheetHeaderMatch) {
@@ -5388,6 +5455,7 @@ export function runOfflineRuleBasedDocumentCheck(params: {
 
     // Bỏ qua dòng Mục lục (dấu chấm dẫn tới số trang cuối dòng, VD: "ĐIỀU 2. ... .......... 5" hoặc "ARTICLE 1 ... .......... 12")
     const isTocLine = isTableOfContentsDotLeaderLine(trimmed);
+    const isSigLine = isSignaturePlaceholderLine(trimmed, inSignatureBlock);
 
     // Kiểm tra xem có phải tiêu đề Điều khoản Việt / Anh (hoặc song ngữ trên cùng 1 dòng) hay không
     const inlineViMatch = trimmed.match(/ĐIỀU\s+(\d+(?:\.\d+)?)\s*[:.–-]\s*([^|/\n]+)/i);
@@ -5495,8 +5563,8 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       }
     }
 
-    // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...] (bỏ qua dòng Mục lục)
-    if (!isTocLine) {
+    // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...] (bỏ qua dòng Mục lục và dòng kẻ chữ ký)
+    if (!isTocLine && !isSigLine) {
       const blankMatch = trimmed.match(
         /\.{3,}|_{3,}|\{\{[^}]+\}\}|\[(?:tên|ngày|tháng|năm|số|địa chỉ|điền|mst|stk|chức vụ|insert|date|amount|name)[^\]]*\]/i
       );
@@ -11728,7 +11796,7 @@ export async function runFourLayerDocumentCheckWithAi(params: {
     auditChecklist: [
       '1) Đối chiếu số tiền bằng số vs bằng chữ (cả Việt & Anh nếu song ngữ), cộng/nhân bảng biểu (SL × Đơn giá = Thành tiền), thuế VAT, tổng % các đợt = 100%.',
       '2) Đối chiếu tên công ty, MST, địa chỉ, STK, người đại diện/chức danh theo DATA CĐT & Công văn thay đổi mới nhất (ưu tiên ngày hiệu lực cao nhất).',
-      '3) Soi mâu thuẫn song ngữ Anh – Việt, thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống hay trùng lặp điều khoản.',
+      '3) Soi mâu thuẫn song ngữ Anh – Việt, thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12"), tiêu đề song ngữ hợp lệ ("Điều 1..20 / Article 1..20") hay dòng kẻ chữ ký cuối văn bản ("____________", "Signed: ______").',
       '4) Soi điều khoản rủi ro / bất lợi cho Nhà thầu Nikkoh (phạt chậm tiến độ > 8% hoặc không trần, giữ bảo hành > 5% / > 12 tháng, thanh toán kéo dài, chấm dứt đơn phương bất lợi, thuế/phát sinh mơ hồ).',
       '5) Với file Excel có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" theo đúng mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ: CHỈ cảnh báo khi 2 dòng CÙNG 1 SHEET, CẢ 2 đều có SL > 0, và trùng khớp đồng thời cả 3 yếu tố (tên tiếng Anh + tên tiếng Việt + cột Quy cách/Màu sắc/Vật liệu/Ghi chú) — KHÔNG bắt nhầm đổi màu/loại vật liệu, dòng SL = 0, hay khác sheet. Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" ↔ tổng sheet "Phát sinh".',
       '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu có BOQ gốc thì so Hợp đồng/Phụ lục (trước VAT, VAT %, sau VAT, số/ngày báo giá, số tiền từng đợt = Tổng BOQ × % đợt — lệch dù chỉ 1 đồng phải báo lỗi) và so tổng giá trị + từng đơn giá/khối lượng trên Nghiệm thu/Quyết toán (báo ngay nếu đổi đơn giá hoặc vượt khối lượng BOQ chưa có mục Phát sinh). Nếu đang kiểm tra ĐNTT thì đối chiếu tỷ lệ %, giá trị BOQ/HĐ, số tiền đợt = Tổng BOQ × % đợt, lũy kế đợt trước với BOQ gốc, Hợp đồng & Nghiệm thu/Quyết toán.',
@@ -11790,15 +11858,27 @@ export async function runFourLayerDocumentCheckWithAi(params: {
 
       if (!wrongContent && !suggestion) return;
 
-      // Chặn báo nhầm dòng Mục lục (VD: "ĐIỀU 2. ... .......... 5" hoặc "ARTICLE 1 ... .......... 12") là sót chỗ trống
-      if (
-        category === 'FORMAT_EMPTY' &&
-        isTableOfContentsDotLeaderLine(wrongContent) &&
-        /chỗ\s*trống|dấu\s*chấm|chưa\s*điền|bỏ\s*trống|blank|placeholder|ellipsis|dot|trùng\s*lặp\s*số\s*hiệu/i.test(
-          `${suggestion} ${suggestedFix}`
-        )
-      ) {
-        return;
+      // Chặn báo nhầm dòng Mục lục, tiêu đề song ngữ Article 1..20 và dòng kẻ chữ ký
+      if (category === 'FORMAT_EMPTY') {
+        const isBlankReason =
+          /chỗ\s*trống|dấu\s*chấm|gạch\s*dưới|chưa\s*điền|bỏ\s*trống|blank|placeholder|ellipsis|dot|underscore|trùng\s*lặp\s*số\s*hiệu/i.test(
+            `${suggestion} ${suggestedFix}`
+          );
+        if (isBlankReason && isTableOfContentsDotLeaderLine(wrongContent)) {
+          return;
+        }
+        if (
+          isBlankReason &&
+          isSignaturePlaceholderLine(
+            wrongContent,
+            /chữ\s*ký|ký\s*tên|signature|cuối\s*văn\s*bản/i.test(location)
+          )
+        ) {
+          return;
+        }
+        if (isBilingualArticleHeadingFalsePositive(wrongContent, `${suggestion} ${suggestedFix}`)) {
+          return;
+        }
       }
 
       const riskLevel: ContractCheckRowItem['riskLevel'] =
@@ -12046,6 +12126,854 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       summary,
       extractedContractTerms,
       extractedSnapshot,
+    },
+  };
+}
+
+// ============================================================================
+// KIỂM TRA CHÉO HÀNG LOẠT TOÀN BỘ HỒ SƠ (UPLOAD MULTIPLE → 1 NÚT CHECK CHÉO)
+// - Tự động phân loại loại hồ sơ & ngôn ngữ (Việt / Anh / Song ngữ)
+// - Đọc 100% nội dung tất cả file (Excel cell.v + Sheet/Hàng thật, Word w:p + w:tbl NFC)
+// - Đối chiếu chéo đồng thời: Việt ↔ Anh, BOQ ↔ HĐ ↔ Nghiệm thu ↔ ĐNTT ↔ Quyết toán,
+//   DATA CĐT & Pháp nhân Nikkoh, và kiểm tra nội tại từng file
+// ============================================================================
+
+export type BatchDocLanguage = 'VI' | 'EN' | 'BILINGUAL' | 'UNKNOWN';
+
+export interface BatchCheckFileEntry {
+  id: string;
+  file: File;
+  role?: CrossAuditDocRole;
+  language?: BatchDocLanguage;
+}
+
+export interface BatchCheckFileSummary {
+  id: string;
+  fileName: string;
+  role: CrossAuditDocRole;
+  language: BatchDocLanguage;
+  charCount: number;
+  errorCount: number;
+  passed: boolean;
+  snapshot?: CrossAuditDocSnapshot;
+}
+
+export interface BatchCrossAuditResult {
+  checkedAt: string;
+  fileCount: number;
+  totalCharCount: number;
+  totalErrors: number;
+  passed: boolean;
+  summary: string;
+  items: ContractCheckRowItem[];
+  fileSummaries: BatchCheckFileSummary[];
+  boqSnapshot?: CrossAuditDocSnapshot;
+  contractSnapshot?: CrossAuditDocSnapshot;
+  acceptanceSnapshot?: CrossAuditDocSnapshot;
+  settlementSnapshot?: CrossAuditDocSnapshot;
+  bilingualPairCount: number;
+  extractedRawTexts?: Array<{ fileName: string; role: CrossAuditDocRole; textHead: string }>;
+}
+
+const BATCH_ROLE_LABELS: Record<CrossAuditDocRole, string> = {
+  CONTRACT: 'Hợp đồng',
+  APPENDIX: 'Phụ lục HĐ',
+  BOQ: 'Báo giá BOQ',
+  ACCEPTANCE: 'BB Nghiệm thu',
+  DNTT: 'ĐNTT',
+  SETTLEMENT: 'Quyết toán',
+};
+
+const BATCH_LANG_LABELS: Record<BatchDocLanguage, string> = {
+  VI: 'Tiếng Việt',
+  EN: 'Tiếng Anh',
+  BILINGUAL: 'Song ngữ',
+  UNKNOWN: '',
+};
+
+export function detectDocumentRoleAndLanguage(
+  fileName: string,
+  rawText?: string
+): {
+  role: CrossAuditDocRole;
+  language: BatchDocLanguage;
+  roleLabel: string;
+  langLabel: string;
+  docGroup: 'CONTRACT' | 'SOURCE' | 'STAGE_FORM';
+} {
+  const fn = (fileName || '').normalize('NFC');
+  const fnNorm = fn.replace(/[_\-.]+/g, ' ');
+  const fnLow = fn.toLowerCase();
+  const ext = (fnLow.split('.').pop() || '').trim();
+  const headText = (rawText || '').normalize('NFC').slice(0, 5000);
+  const headLow = headText.toLowerCase();
+
+  // 1. Phân loại tài liệu (ưu tiên dấu hiệu rõ ràng ở tên file đã chuẩn hóa _ / -, bổ sung từ tiêu đề văn bản)
+  let role: CrossAuditDocRole = 'CONTRACT';
+  if (
+    /(?:quyết\s*toán|quyet\s*toan|thanh\s*lý|thanh\s*ly|settlement|final\s*account|bang\s*quyet\s*toan)/i.test(
+      fnNorm
+    )
+  ) {
+    role = 'SETTLEMENT';
+  } else if (
+    /(?:đntt|dntt|đề\s*nghị\s*thanh\s*toán|de\s*nghi\s*thanh\s*toan|payment\s*request|request\s*for\s*payment|tạm\s*ứng|tam\s*ung|advance\s*request|invoice\s*request)/i.test(
+      fnNorm
+    )
+  ) {
+    role = 'DNTT';
+  } else if (
+    /(?:nghiệm\s*thu|nghiem\s*thu|bbnt|acceptance|handover|bàn\s*giao|ban\s*giao)/i.test(fnNorm)
+  ) {
+    role = 'ACCEPTANCE';
+  } else if (
+    /(?:phụ\s*lục|phu\s*luc|plhđ|plhd|appendix|annex|addendum|variation\s*order|\bvo\b|phát\s*sinh|phat\s*sinh)/i.test(
+      fnNorm
+    )
+  ) {
+    role = 'APPENDIX';
+  } else if (
+    /(?:boq|báo\s*giá|bao\s*gia|quotation|quote|bảng\s*giá|bang\s*gia|khối\s*lượng|khoi\s*luong|bill\s*of\s*quantities|cost\s*breakdown|balance\s*sheet)/i.test(
+      fnNorm
+    )
+  ) {
+    role = 'BOQ';
+  } else if (
+    /(?:hợp\s*đồng|hop\s*dong|\bhđ\b|\bhd\b|contract|agreement)/i.test(fnNorm)
+  ) {
+    role = 'CONTRACT';
+  } else if (headText.length > 40) {
+    if (/(?:bảng\s*giá\s*trị\s*quyết\s*toán|biên\s*bản\s*quyết\s*toán|final\s*settlement)/i.test(headLow)) {
+      role = 'SETTLEMENT';
+    } else if (/(?:giấy\s*đề\s*nghị\s*thanh\s*toán|đề\s*nghị\s*tạm\s*ứng|payment\s*application|payment\s*request)/i.test(headLow)) {
+      role = 'DNTT';
+    } else if (/(?:biên\s*bản\s*nghiệm\s*thu|certificate\s*of\s*acceptance|handover\s*minutes)/i.test(headLow)) {
+      role = 'ACCEPTANCE';
+    } else if (/(?:phụ\s*lục\s*hợp\s*đồng|contract\s*appendix|addendum\s*no)/i.test(headLow)) {
+      role = 'APPENDIX';
+    } else if (
+      ext === 'xlsx' ||
+      ext === 'xls' ||
+      ext === 'csv' ||
+      /(?:bảng\s*báo\s*giá|quotation\s*no|bill\s*of\s*quantities|grand\s*total)/i.test(headLow)
+    ) {
+      role = 'BOQ';
+    } else {
+      role = 'CONTRACT';
+    }
+  } else if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
+    role = 'BOQ';
+  }
+
+  // 2. Nhận diện ngôn ngữ (VI / EN / BILINGUAL)
+  let language: BatchDocLanguage = 'UNKNOWN';
+  const fnHasBilingual = /(?:song\s*ngữ|song\s*ngu|bilingual|vi[_-]?en|en[_-]?vi|vn[_-]?en|en[_-]?vn)/i.test(fn);
+  const fnHasEn = /(?:[\s._\-(\[](?:en|eng|english|tieng\s*anh|tiếng\s*anh)(?:[\s._\-)\]]|$))/i.test(fn);
+  const fnHasVi = /(?:[\s._\-(\[](?:vi|vn|vie|viet|vietnamese|tieng\s*viet|tiếng\s*việt)(?:[\s._\-)\]]|$))/i.test(fn);
+
+  if (fnHasBilingual || (fnHasEn && fnHasVi)) {
+    language = 'BILINGUAL';
+  } else if (fnHasEn && !fnHasVi) {
+    language = 'EN';
+  } else if (fnHasVi && !fnHasEn) {
+    language = 'VI';
+  }
+
+  if (headText.length >= 20) {
+    const viMatches = headText.match(
+      /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/gi
+    );
+    const viCount = viMatches ? viMatches.length : 0;
+    const enLegalHits = (
+      headText.match(
+        /\b(?:article|whereas|contractor|employer|agreement|payment|warranty|liquidated|damages|termination|scope\s+of\s+work|hereby|pursuant|completion|defect|liability|shall|hereinafter)\b/gi
+      ) ?? []
+    ).length;
+    const viLegalHits = (
+      headText.match(
+        /\b(?:điều|căn\s*cứ|chủ\s*đầu\s*tư|nhà\s*thầu|hợp\s*đồng|phụ\s*lục|thanh\s*toán|bảo\s*hành|phạt\s*vi\s*phạm|phạm\s*vi\s*công\s*việc|chấm\s*dứt|nghiệm\s*thu|quyết\s*toán|báo\s*giá|bên\s*a|bên\s*b)\b/gi
+      ) ?? []
+    ).length;
+
+    if (viLegalHits >= 4 && enLegalHits >= 4) {
+      language = 'BILINGUAL';
+    } else if (enLegalHits >= 3 && viCount < 10) {
+      language = 'EN';
+    } else if (viCount >= 6 || viLegalHits >= 2) {
+      if (language === 'UNKNOWN') language = 'VI';
+    }
+  }
+
+  const docGroup: 'CONTRACT' | 'SOURCE' | 'STAGE_FORM' =
+    role === 'CONTRACT'
+      ? 'CONTRACT'
+      : role === 'BOQ' || role === 'SETTLEMENT'
+      ? 'SOURCE'
+      : 'STAGE_FORM';
+
+  return {
+    role,
+    language,
+    roleLabel: BATCH_ROLE_LABELS[role],
+    langLabel: BATCH_LANG_LABELS[language],
+    docGroup,
+  };
+}
+
+function prefixLocationWithFile(fileName: string, location: string): string {
+  const cleanFile = (fileName || '').trim();
+  const cleanLoc = (location || 'Nội dung hồ sơ').trim();
+  if (!cleanFile) return cleanLoc;
+  if (cleanLoc.startsWith(`[${cleanFile}]`)) return cleanLoc;
+  return `[${cleanFile}] — ${cleanLoc}`;
+}
+
+function extractContractKeyDurations(rawText: string, lang: 'VI' | 'EN'): {
+  articleNumbers: number[];
+  constructionDays?: number;
+  warrantyMonths?: number;
+  retentionPercent?: number;
+  penaltyCapPercent?: number;
+  paymentCreditDays?: number;
+} {
+  const text = (rawText || '').normalize('NFC');
+  const lines = text.split(/\r?\n/);
+
+  const articleSet = new Set<number>();
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || isTableOfContentsDotLeaderLine(trimmed)) continue;
+    const m =
+      lang === 'VI'
+        ? trimmed.match(/^(?:ĐIỀU|Điều)\s+(\d{1,2})\b/)
+        : trimmed.match(/^(?:ARTICLE|Article)\s+(\d{1,2})\b/);
+    if (m) {
+      const n = Number(m[1]);
+      if (n >= 1 && n <= 50) articleSet.add(n);
+    }
+  }
+
+  const parseFirstInt = (re: RegExp): number | undefined => {
+    const m = text.match(re);
+    if (!m) return undefined;
+    const n = Number((m[1] || '').replace(/[^\d.]/g, ''));
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+
+  if (lang === 'VI') {
+    return {
+      articleNumbers: Array.from(articleSet).sort((a, b) => a - b),
+      constructionDays: parseFirstInt(
+        /(?:thời\s*gian\s*thi\s*công|tiến\s*độ\s*thi\s*công|thời\s*hạn\s*hoàn\s*thành)[^\n\d]{0,40}(\d{1,3})\s*(?:ngày)/i
+      ),
+      warrantyMonths: parseFirstInt(
+        /(?:thời\s*(?:gian|hạn)\s*bảo\s*hành)[^\n\d]{0,40}(\d{1,2})\s*(?:tháng)/i
+      ),
+      retentionPercent: parseFirstInt(
+        /(?:giữ\s*lại\s*bảo\s*hành|tiền\s*bảo\s*hành|bảo\s*lãnh\s*bảo\s*hành)[^\n\d]{0,45}(\d{1,2}(?:[.,]\d+)?)\s*%/i
+      ),
+      penaltyCapPercent: parseFirstInt(
+        /(?:phạt\s*(?:chậm\s*tiến\s*độ|vi\s*phạm)[^\n]{0,70}?(?:tối\s*đa|không\s*(?:vượt\s*)?quá|trần))[^\n\d]{0,20}(\d{1,2}(?:[.,]\d+)?)\s*%/i
+      ),
+      paymentCreditDays: parseFirstInt(
+        /(?:thanh\s*toán[^\n]{0,40}?trong\s*vòng)[^\n\d]{0,15}(\d{1,3})\s*(?:ngày)/i
+      ),
+    };
+  }
+
+  return {
+    articleNumbers: Array.from(articleSet).sort((a, b) => a - b),
+    constructionDays: parseFirstInt(
+      /(?:construction\s*period|completion\s*(?:time|period)|duration\s*of\s*(?:the\s*)?works?)[^\n\d]{0,45}(\d{1,3})\s*(?:calendar\s*|working\s*)?days?/i
+    ),
+    warrantyMonths: parseFirstInt(
+      /(?:warranty\s*period|defect(?:s)?\s*liability\s*period)[^\n\d]{0,45}(\d{1,2})\s*months?/i
+    ),
+    retentionPercent: parseFirstInt(
+      /(?:retention\s*(?:money|amount|percentage)?|warranty\s*retention)[^\n\d]{0,45}(\d{1,2}(?:[.,]\d+)?)\s*%/i
+    ),
+    penaltyCapPercent: parseFirstInt(
+      /(?:liquidated\s*damages|delay\s*penalty)[^\n]{0,80}?(?:max(?:imum)?|cap(?:ped)?|not\s*exceed(?:ing)?)[^\n\d]{0,20}(\d{1,2}(?:[.,]\d+)?)\s*%/i
+    ),
+    paymentCreditDays: parseFirstInt(
+      /(?:pay(?:ment)?[^\n]{0,40}?within)[^\n\d]{0,15}(\d{1,3})\s*(?:calendar\s*|working\s*|business\s*)?days?/i
+    ),
+  };
+}
+
+/**
+ * Đối chiếu chéo cặp tài liệu Tiếng Việt ↔ Tiếng Anh (cùng là Hợp đồng hoặc cùng là Phụ lục):
+ * 1) Xác định bằng code: giá trị trước/sau VAT, thuế suất VAT, số/ngày HĐ, % và tiền từng đợt, số lượng Điều/Article, thời hạn thi công/bảo hành/phạt.
+ * 2) AI chuyên sâu: soi sai lệch dịch thuật, đảo ngược nghĩa pháp lý, điều khoản thêm/bớt giữa 2 bản.
+ */
+async function runBilingualPairCrossAudit(params: {
+  viFile: { fileName: string; text: string; snapshot: CrossAuditDocSnapshot };
+  enFile: { fileName: string; text: string; snapshot: CrossAuditDocSnapshot };
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<ContractCheckRowItem[]> {
+  const { viFile, enFile } = params;
+  const pairTag = `[${viFile.fileName} ↔ ${enFile.fileName}]`;
+  const results: ContractCheckRowItem[] = [];
+  const nowTs = Date.now();
+  let seq = 0;
+
+  const pushPairIssue = (issue: {
+    location: string;
+    category: ContractCheckCategory;
+    wrongContent: string;
+    suggestedFix: string;
+    explanation: string;
+    riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  }) => {
+    seq += 1;
+    results.push({
+      id: `bi-pair-${nowTs}-${seq}`,
+      location: `${pairTag} — ${issue.location}`,
+      category: issue.category,
+      wrongContent: issue.wrongContent,
+      suggestedFix: issue.suggestedFix,
+      explanation: issue.explanation,
+      riskLevel: issue.riskLevel,
+    });
+  };
+
+  // 1. Đối chiếu xác định bằng code (đảm bảo không bỏ sót lệch 1 đồng / 1% / 1 ngày / thiếu Điều)
+  const vs = viFile.snapshot;
+  const es = enFile.snapshot;
+
+  if (vs.subtotal && es.subtotal && vs.subtotal !== es.subtotal) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Giá trị trước VAT',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${vs.subtotal.toLocaleString('vi-VN')} đ  ≠  Bản Anh: ${es.subtotal.toLocaleString('vi-VN')} đ`,
+      suggestedFix: `Đồng bộ giá trị trước thuế VAT khớp tuyệt đối giữa 2 bản Việt và Anh (chênh lệch ${Math.abs(vs.subtotal - es.subtotal).toLocaleString('vi-VN')} đ).`,
+      explanation: 'Giá trị hợp đồng trước VAT giữa bản Tiếng Việt và bản Tiếng Anh không khớp nhau.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (vs.vatRate !== undefined && es.vatRate !== undefined && vs.vatRate !== es.vatRate) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Thuế suất VAT (%)',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: VAT ${vs.vatRate}%  ≠  Bản Anh: VAT ${es.vatRate}%`,
+      suggestedFix: `Thống nhất thuế suất VAT giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Thuế suất VAT giữa 2 bản Việt và Anh đang mâu thuẫn.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (vs.totalAfterVat && es.totalAfterVat && vs.totalAfterVat !== es.totalAfterVat) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Tổng giá trị sau VAT',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${vs.totalAfterVat.toLocaleString('vi-VN')} đ  ≠  Bản Anh: ${es.totalAfterVat.toLocaleString('vi-VN')} đ`,
+      suggestedFix: `Đồng bộ tổng giá trị sau VAT giữa 2 bản Việt và Anh (chênh lệch ${Math.abs(vs.totalAfterVat - es.totalAfterVat).toLocaleString('vi-VN')} đ).`,
+      explanation: 'Tổng giá trị sau VAT giữa bản Tiếng Việt và bản Tiếng Anh không khớp.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (
+    vs.docNumber &&
+    es.docNumber &&
+    normalizeCrossAuditDocNumber(vs.docNumber) !== normalizeCrossAuditDocNumber(es.docNumber)
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Số hiệu văn bản',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: "${vs.docNumber}"  ≠  Bản Anh: "${es.docNumber}"`,
+      suggestedFix: `Thống nhất cùng một Số hợp đồng/phụ lục trên cả 2 bản Việt và Anh.`,
+      explanation: 'Số hiệu văn bản ghi trên bản Tiếng Việt và bản Tiếng Anh khác nhau.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (vs.docDate && es.docDate && vs.docDate !== es.docDate) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Ngày ký văn bản',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${formatCrossAuditDateVn(vs.docDate)}  ≠  Bản Anh: ${formatCrossAuditDateVn(es.docDate)}`,
+      suggestedFix: `Đồng bộ cùng một ngày ký trên cả 2 bản Việt và Anh.`,
+      explanation: 'Ngày ký văn bản giữa bản Tiếng Việt và bản Tiếng Anh không trùng khớp.',
+      riskLevel: 'HIGH',
+    });
+  }
+
+  // So sánh tỷ lệ % từng đợt thanh toán Việt ↔ Anh
+  if (vs.installments?.length && es.installments?.length) {
+    const viPcts = vs.installments.map((x) => `${x.percent}%`).join(' / ');
+    const enPcts = es.installments.map((x) => `${x.percent}%`).join(' / ');
+    if (viPcts !== enPcts) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Tỷ lệ % các đợt thanh toán',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: [${viPcts}]  ≠  Bản Anh: [${enPcts}]`,
+        suggestedFix: `Rà soát và đồng bộ số đợt cùng tỷ lệ % từng đợt thanh toán giữa bản Tiếng Việt và bản Tiếng Anh.`,
+        explanation: 'Lịch/tỷ lệ % thanh toán giữa bản Tiếng Việt và bản Tiếng Anh không khớp nhau.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  // So sánh số lượng điều khoản & thời hạn trọng yếu Việt ↔ Anh
+  const viMeta = extractContractKeyDurations(viFile.text, 'VI');
+  const enMeta = extractContractKeyDurations(enFile.text, 'EN');
+
+  if (
+    viMeta.articleNumbers.length >= 3 &&
+    enMeta.articleNumbers.length >= 3 &&
+    viMeta.articleNumbers.length !== enMeta.articleNumbers.length
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Số lượng Điều khoản (Điều vs Article)',
+      category: 'LEGAL_RISK',
+      wrongContent: `Bản Việt có ${viMeta.articleNumbers.length} Điều (${viMeta.articleNumbers.join(', ')})  ≠  Bản Anh có ${enMeta.articleNumbers.length} Article (${enMeta.articleNumbers.join(', ')})`,
+      suggestedFix: `Đối chiếu rà soát các Điều/Article bị thiếu hoặc thêm bớt giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Số lượng điều khoản giữa 2 bản Việt và Anh không bằng nhau — nguy cơ sót hoặc chèn thêm điều khoản.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (
+    viMeta.constructionDays &&
+    enMeta.constructionDays &&
+    viMeta.constructionDays !== enMeta.constructionDays
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Thời gian thi công',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${viMeta.constructionDays} ngày  ≠  Bản Anh: ${enMeta.constructionDays} days`,
+      suggestedFix: `Đồng bộ thời gian thi công khớp nhau giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Thời gian thi công giữa bản Việt và bản Anh lệch nhau.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (
+    viMeta.warrantyMonths &&
+    enMeta.warrantyMonths &&
+    viMeta.warrantyMonths !== enMeta.warrantyMonths
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Thời gian bảo hành',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${viMeta.warrantyMonths} tháng  ≠  Bản Anh: ${enMeta.warrantyMonths} months`,
+      suggestedFix: `Đồng bộ thời hạn bảo hành khớp nhau giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Thời hạn bảo hành giữa bản Việt và bản Anh không khớp.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (
+    viMeta.retentionPercent &&
+    enMeta.retentionPercent &&
+    viMeta.retentionPercent !== enMeta.retentionPercent
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Tỷ lệ giữ lại bảo hành (%)',
+      category: 'NUMBER_FORMULA',
+      wrongContent: `Bản Việt: ${viMeta.retentionPercent}%  ≠  Bản Anh: ${enMeta.retentionPercent}%`,
+      suggestedFix: `Đồng bộ tỷ lệ % giữ lại bảo hành giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Tỷ lệ giữ lại bảo hành giữa bản Việt và bản Anh mâu thuẫn.',
+      riskLevel: 'HIGH',
+    });
+  }
+  if (
+    viMeta.penaltyCapPercent &&
+    enMeta.penaltyCapPercent &&
+    viMeta.penaltyCapPercent !== enMeta.penaltyCapPercent
+  ) {
+    pushPairIssue({
+      location: 'Đối chiếu Việt ↔ Anh · Mức trần phạt chậm tiến độ (%)',
+      category: 'LEGAL_RISK',
+      wrongContent: `Bản Việt: tối đa ${viMeta.penaltyCapPercent}%  ≠  Bản Anh: max ${enMeta.penaltyCapPercent}%`,
+      suggestedFix: `Thống nhất mức trần phạt chậm tiến độ giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Mức trần phạt vi phạm giữa bản Việt và bản Anh không khớp nhau.',
+      riskLevel: 'HIGH',
+    });
+  }
+
+  // 2. Đối chiếu dịch thuật & điều khoản thêm/bớt chuyên sâu bằng AI (1 lần gọi duy nhất cho cặp Việt ↔ Anh)
+  if (viFile.text.trim().length > 100 && enFile.text.trim().length > 100) {
+    const combinedText = [
+      `=== BẢN TIẾNG VIỆT (${viFile.fileName}) ===`,
+      viFile.text.slice(0, 48000),
+      `\n=== BẢN TIẾNG ANH (${enFile.fileName}) ===`,
+      enFile.text.slice(0, 48000),
+    ].join('\n');
+
+    const aiPairRes = await callAnalyzeDocumentApi<Record<string, unknown>>({
+      task: 'CONTRACT_AUDIT',
+      documentText: combinedText,
+      fileName: `${viFile.fileName} vs ${enFile.fileName}`,
+      fastMode: true,
+      contractBaseline: {
+        auditMode: 'BILINGUAL_PAIR_CROSS_CHECK',
+        viFileName: viFile.fileName,
+        enFileName: enFile.fileName,
+        auditChecklist: [
+          'CHỈ tập trung ĐỐI CHIẾU CHÉO GIỮA BẢN TIẾNG VIỆT VÀ BẢN TIẾNG ANH được gửi cùng lúc:',
+          '1) Sai lệch dịch thuật làm thay đổi nghĩa pháp lý hoặc nghĩa vụ (VD: "ngày làm việc" vs "calendar days", "bao gồm VAT" vs "excluding VAT", "tối đa" vs "at least", bên chịu thuế/rủi ro bị đảo ngược).',
+          '2) Sai lệch con số, số tiền, tỷ lệ %, thời hạn thi công/thanh toán/bảo hành, phạt chậm tiến độ, ngày tháng giữa bản Việt và bản Anh.',
+          '3) Điều khoản, đoạn văn hoặc nghĩa vụ có ở bản Tiếng Anh nhưng bị bỏ sót ở bản Tiếng Việt (hoặc ngược lại).',
+          '4) Đưa lỗi sai số liệu/con số/%/ngày vào mismatchErrors; đưa lỗi sai nghĩa pháp lý/thêm bớt điều khoản vào unfavorableClauses. KHÔNG báo lỗi chính tả lặt vặt, KHÔNG báo nhầm tiêu đề Mục lục hay tiêu đề Điều/Article.',
+        ],
+      },
+      onProgress: params.onProgress,
+    });
+
+    if (aiPairRes.ok && aiPairRes.data) {
+      const addAiPairList = (rawList: unknown, cat: ContractCheckCategory) => {
+        if (!Array.isArray(rawList)) return;
+        for (const raw of rawList) {
+          if (!raw || typeof raw !== 'object') continue;
+          const x = raw as Record<string, unknown>;
+          const loc =
+            typeof x.location === 'string' && x.location.trim()
+              ? cleanVietnameseDiacritics(x.location).normalize('NFC').trim()
+              : 'Đối chiếu Việt ↔ Anh';
+          const wrong =
+            typeof x.excerpt === 'string' && x.excerpt.trim()
+              ? cleanVietnameseDiacritics(x.excerpt).normalize('NFC').trim()
+              : typeof x.exactErrorPhrase === 'string'
+              ? cleanVietnameseDiacritics(x.exactErrorPhrase).normalize('NFC').trim()
+              : '';
+          const sug =
+            typeof x.suggestion === 'string'
+              ? cleanVietnameseDiacritics(x.suggestion).normalize('NFC').trim()
+              : '';
+          const fix =
+            sanitizeSuggestedReplacement(x, wrong) ||
+            sug ||
+            'Chỉnh sửa đồng bộ nội dung giữa bản Tiếng Việt và bản Tiếng Anh.';
+          if (!wrong && !sug) continue;
+          // Tránh trùng với lỗi xác định đã bắt phía trên
+          const isDup = results.some(
+            (r) =>
+              r.wrongContent === wrong ||
+              (r.location.toLowerCase().includes(loc.toLowerCase()) &&
+                r.category === cat)
+          );
+          if (!isDup) {
+            pushPairIssue({
+              location: `Đối chiếu Việt ↔ Anh · ${loc}`,
+              category: cat,
+              wrongContent: wrong || sug,
+              suggestedFix: cleanVietnameseDiacritics(fix).normalize('NFC').trim(),
+              explanation: sug || 'Phát hiện sai lệch nội dung giữa bản Tiếng Việt và bản Tiếng Anh.',
+              riskLevel:
+                x.riskLevel === 'HIGH' || x.riskLevel === 'MEDIUM' || x.riskLevel === 'LOW'
+                  ? x.riskLevel
+                  : 'HIGH',
+            });
+          }
+        }
+      };
+      addAiPairList(aiPairRes.data.mismatchErrors, 'NUMBER_FORMULA');
+      addAiPairList(aiPairRes.data.unfavorableClauses, 'LEGAL_RISK');
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Đọc trọn vẹn 100% nội dung TẤT CẢ file đã nạp & chạy Kiểm Tra Chéo Tổng Hợp bằng 1 nút bấm:
+ * 1) Đọc toàn bộ file -> bóc tách đầy đủ snapshot (BOQ, Hợp đồng, Nghiệm thu, ĐNTT, Quyết toán, Phụ lục).
+ * 2) Kiểm định 4 lớp từng file với đầy đủ bộ gốc đối chiếu chéo + kho DATA CĐT + Pháp nhân Nikkoh.
+ * 3) Đối chiếu chéo Việt ↔ Anh nếu có cả bản Tiếng Việt và Tiếng Anh.
+ * 4) Hợp nhất toàn bộ cảnh báo vào 1 bảng 4 cột duy nhất (Cột 1 luôn ghi rõ "[Tên File] — [Điều khoản / Sheet & Hàng Excel]").
+ */
+export async function runBatchCrossDocumentCheckWithAi(params: {
+  entries: BatchCheckFileEntry[];
+  project: Project;
+  allProjects?: Project[];
+  partnerProfile?: PartnerKnowledgeProfile | null;
+  users?: UserAccount[];
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{ ok: boolean; data?: BatchCrossAuditResult; error?: string }> {
+  const entries = params.entries ?? [];
+  if (entries.length === 0) {
+    return { ok: false, error: 'Chưa có file nào trong danh sách để kiểm tra chéo.' };
+  }
+
+  const reportProgress = (percent: number, message: string) => {
+    params.onProgress?.({ stage: 'analyzing', percent, message });
+  };
+
+  // =========================================================================
+  // BƯỚC 1/4: Đọc 100% nội dung tất cả file & xây dựng Snapshot gốc đối chiếu
+  // =========================================================================
+  reportProgress(
+    8,
+    `Bước 1/4: Đang đọc trọn vẹn 100% nội dung ${entries.length} hồ sơ (Excel cell.v + Sheet/Hàng thật, Word w:p + w:tbl liền dấu NFC)...`
+  );
+
+  interface PreparedBatchDoc {
+    id: string;
+    file: File;
+    fileName: string;
+    role: CrossAuditDocRole;
+    language: BatchDocLanguage;
+    docGroup: 'CONTRACT' | 'SOURCE' | 'STAGE_FORM';
+    roleLabel: string;
+    fullText: string;
+    snapshot: CrossAuditDocSnapshot;
+  }
+
+  const preparedDocs: PreparedBatchDoc[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    reportProgress(
+      8 + Math.round(((i + 1) / entries.length) * 18),
+      `Bước 1/4: Đang đọc file ${i + 1}/${entries.length} — "${entry.file.name}"...`
+    );
+    const aiInput = await fileToAiInput(entry.file);
+    const fullText = aiInput.documentText || '';
+    const detected = detectDocumentRoleAndLanguage(entry.file.name, fullText);
+    const resolvedRole = entry.role || detected.role;
+    const resolvedLang = entry.language && entry.language !== 'UNKNOWN' ? entry.language : detected.language;
+    const resolvedGroup: 'CONTRACT' | 'SOURCE' | 'STAGE_FORM' =
+      resolvedRole === 'CONTRACT'
+        ? 'CONTRACT'
+        : resolvedRole === 'BOQ' || resolvedRole === 'SETTLEMENT'
+        ? 'SOURCE'
+        : 'STAGE_FORM';
+    const snapshot = extractCrossAuditDocSnapshot({
+      role: resolvedRole,
+      fileName: entry.file.name,
+      text: fullText,
+    });
+    preparedDocs.push({
+      id: entry.id,
+      file: entry.file,
+      fileName: entry.file.name,
+      role: resolvedRole,
+      language: resolvedLang,
+      docGroup: resolvedGroup,
+      roleLabel: BATCH_ROLE_LABELS[resolvedRole],
+      fullText,
+      snapshot,
+    });
+  }
+
+  const buildRefsExcluding = (excludeId: string): CrossAuditReferenceBundle => {
+    const others = preparedDocs.filter((d) => d.id !== excludeId);
+    const boqDoc = others.find((d) => d.role === 'BOQ');
+    // Ưu tiên Hợp đồng tiếng Việt hoặc Song ngữ làm bản hợp đồng chính khi đối chiếu với ĐNTT/Nghiệm thu
+    const contractDoc =
+      others.find((d) => d.role === 'CONTRACT' && (d.language === 'VI' || d.language === 'BILINGUAL')) ||
+      others.find((d) => d.role === 'CONTRACT');
+    const settlementDoc = others.find((d) => d.role === 'SETTLEMENT');
+    const acceptanceDoc = others.find((d) => d.role === 'ACCEPTANCE');
+    return {
+      boq: boqDoc?.snapshot ?? null,
+      contract: contractDoc?.snapshot ?? null,
+      settlement: settlementDoc?.snapshot ?? null,
+      acceptance: acceptanceDoc?.snapshot ?? null,
+      appendices: others.filter((d) => d.role === 'APPENDIX').map((d) => d.snapshot),
+      priorDntts: others.filter((d) => d.role === 'DNTT').map((d) => d.snapshot),
+    };
+  };
+
+  // =========================================================================
+  // BƯỚC 2/4: Chạy kiểm định 4 lớp từng file với đầy đủ bộ gốc đối chiếu chéo
+  // =========================================================================
+  const perFileResults: Array<{
+    doc: PreparedBatchDoc;
+    items: ContractCheckRowItem[];
+    charCount: number;
+    snapshot: CrossAuditDocSnapshot;
+  }> = [];
+
+  for (let i = 0; i < preparedDocs.length; i++) {
+    const doc = preparedDocs[i];
+    reportProgress(
+      28 + Math.round(((i + 0.5) / preparedDocs.length) * 48),
+      `Bước 2/4: Đang kiểm định & đối chiếu chéo file ${i + 1}/${preparedDocs.length} — "${doc.fileName}" (${doc.roleLabel})...`
+    );
+    const refs = buildRefsExcluding(doc.id);
+    const checkRes = await runFourLayerDocumentCheckWithAi({
+      file: doc.file,
+      docLabel: `${doc.roleLabel} — ${doc.fileName}`,
+      docGroup: doc.docGroup,
+      docRole: doc.role,
+      crossAuditReferences: refs,
+      stageLabel: doc.roleLabel,
+      project: params.project,
+      allProjects: params.allProjects,
+      partnerProfile: params.partnerProfile,
+      users: params.users,
+    });
+
+    if (checkRes.ok && checkRes.data) {
+      const updatedSnap = checkRes.data.extractedSnapshot ?? doc.snapshot;
+      doc.snapshot = updatedSnap;
+      const taggedItems = checkRes.data.items.map((it) => ({
+        ...it,
+        id: `batch-${doc.id}-${it.id}`,
+        location: prefixLocationWithFile(doc.fileName, it.location),
+      }));
+      perFileResults.push({
+        doc,
+        items: taggedItems,
+        charCount: checkRes.data.charCount || doc.fullText.length,
+        snapshot: updatedSnap,
+      });
+    } else {
+      // Nếu 1 file lỗi mạng/API tạm thời vẫn giữ kiểm tra chéo xác định 3 chiều để không bị trống
+      const fallbackCross = runThreeWayCrossDocumentAudit({
+        currentRole: doc.role,
+        currentSnapshot: doc.snapshot,
+        currentText: doc.fullText,
+        refs,
+      });
+      const fallbackItems: ContractCheckRowItem[] = fallbackCross.map((twi, idx) => ({
+        id: `batch-fb-${doc.id}-${idx}`,
+        location: prefixLocationWithFile(doc.fileName, twi.location),
+        category: 'NUMBER_FORMULA',
+        wrongContent: twi.excerpt,
+        suggestedFix: twi.suggestedReplacement,
+        explanation: twi.suggestion,
+        riskLevel: twi.riskLevel,
+      }));
+      perFileResults.push({
+        doc,
+        items: fallbackItems,
+        charCount: doc.fullText.length,
+        snapshot: doc.snapshot,
+      });
+    }
+  }
+
+  // =========================================================================
+  // BƯỚC 3/4: Đối chiếu chéo Việt ↔ Anh giữa các cặp file Tiếng Việt & Tiếng Anh
+  // =========================================================================
+  const bilingualItems: ContractCheckRowItem[] = [];
+  let bilingualPairCount = 0;
+  const pairRoles: CrossAuditDocRole[] = ['CONTRACT', 'APPENDIX'];
+  for (const pRole of pairRoles) {
+    const viCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'VI');
+    const enCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'EN');
+    if (viCandidate && enCandidate) {
+      bilingualPairCount += 1;
+      reportProgress(
+        80,
+        `Bước 3/4: Đang đối chiếu chéo bản Tiếng Việt ↔ Tiếng Anh ("${viCandidate.fileName}" ↔ "${enCandidate.fileName}")...`
+      );
+      const pairIssues = await runBilingualPairCrossAudit({
+        viFile: {
+          fileName: viCandidate.fileName,
+          text: viCandidate.fullText,
+          snapshot: viCandidate.snapshot,
+        },
+        enFile: {
+          fileName: enCandidate.fileName,
+          text: enCandidate.fullText,
+          snapshot: enCandidate.snapshot,
+        },
+        onProgress: params.onProgress,
+      });
+      bilingualItems.push(...pairIssues);
+    }
+  }
+
+  // =========================================================================
+  // BƯỚC 4/4: Hợp nhất, sắp xếp ưu tiên & hoàn thiện báo cáo tổng hợp
+  // =========================================================================
+  reportProgress(94, 'Bước 4/4: Đang tổng hợp Bảng Cảnh Báo Lỗi toàn bộ hồ sơ...');
+
+  const allCrossTop: ContractCheckRowItem[] = [];
+  const allOtherNum: ContractCheckRowItem[] = [];
+  const allRisk: ContractCheckRowItem[] = [];
+  const allFmt: ContractCheckRowItem[] = [];
+
+  for (const bi of bilingualItems) {
+    if (bi.category === 'NUMBER_FORMULA') allCrossTop.push(bi);
+    else allRisk.push(bi);
+  }
+
+  for (const fr of perFileResults) {
+    for (const it of fr.items) {
+      const isCross =
+        it.id.includes('num-3way-cross') ||
+        /\[Chiều\s*[23]\b|Đối chiếu BOQ|Đối chiếu ĐNTT/i.test(it.location);
+      if (isCross) {
+        allCrossTop.push(it);
+      } else if (it.category === 'NUMBER_FORMULA') {
+        allOtherNum.push(it);
+      } else if (it.category === 'LEGAL_RISK') {
+        allRisk.push(it);
+      } else {
+        allFmt.push(it);
+      }
+    }
+  }
+
+  // Khử trùng lặp theo (location + wrongContent)
+  const seenKey = new Set<string>();
+  const unifiedItems: ContractCheckRowItem[] = [];
+  for (const it of [...allCrossTop, ...allOtherNum, ...allRisk, ...allFmt]) {
+    const key = `${it.location.toLowerCase().trim()}||${it.wrongContent.toLowerCase().slice(0, 120)}`;
+    if (seenKey.has(key)) continue;
+    seenKey.add(key);
+    unifiedItems.push(it);
+  }
+
+  const fileSummaries: BatchCheckFileSummary[] = perFileResults.map((fr) => ({
+    id: fr.doc.id,
+    fileName: fr.doc.fileName,
+    role: fr.doc.role,
+    language: fr.doc.language,
+    charCount: fr.charCount,
+    errorCount: fr.items.length,
+    passed: fr.items.length === 0,
+    snapshot: fr.snapshot,
+  }));
+
+  const totalCharCount = perFileResults.reduce((s, r) => s + r.charCount, 0);
+  const totalErrors = unifiedItems.length;
+  const passed = totalErrors === 0;
+  const checkedAt = new Date().toISOString();
+
+  const boqSnapshot = preparedDocs.find((d) => d.role === 'BOQ')?.snapshot;
+  const contractSnapshot =
+    preparedDocs.find((d) => d.role === 'CONTRACT' && (d.language === 'VI' || d.language === 'BILINGUAL'))
+      ?.snapshot || preparedDocs.find((d) => d.role === 'CONTRACT')?.snapshot;
+  const acceptanceSnapshot = preparedDocs.find((d) => d.role === 'ACCEPTANCE')?.snapshot;
+  const settlementSnapshot = preparedDocs.find((d) => d.role === 'SETTLEMENT')?.snapshot;
+
+  const summaryParts: string[] = [
+    `Đã đọc 100% và đối chiếu chéo đồng thời ${preparedDocs.length} hồ sơ (${totalCharCount.toLocaleString('vi-VN')} ký tự).`,
+  ];
+  if (bilingualPairCount > 0) {
+    summaryParts.push(`Đã soi chéo ${bilingualPairCount} cặp bản Việt ↔ Anh.`);
+  }
+  if (passed) {
+    summaryParts.push('✅ Toàn bộ bộ hồ sơ đạt chuẩn 0 lỗi.');
+  } else {
+    summaryParts.push(
+      `Phát hiện ${totalErrors} cảnh báo cần rà soát (${unifiedItems.filter((i) => i.category === 'NUMBER_FORMULA').length} số liệu/chéo, ${unifiedItems.filter((i) => i.category === 'LEGAL_RISK').length} pháp lý, ${unifiedItems.filter((i) => i.category === 'FORMAT_EMPTY').length} format).`
+    );
+  }
+
+  reportProgress(100, 'Hoàn tất kiểm tra chéo toàn bộ hồ sơ!');
+
+  return {
+    ok: true,
+    data: {
+      checkedAt,
+      fileCount: preparedDocs.length,
+      totalCharCount,
+      totalErrors,
+      passed,
+      summary: summaryParts.join(' '),
+      items: unifiedItems,
+      fileSummaries,
+      boqSnapshot,
+      contractSnapshot,
+      acceptanceSnapshot,
+      settlementSnapshot,
+      bilingualPairCount,
+      extractedRawTexts: preparedDocs.map((d) => ({
+        fileName: d.fileName,
+        role: d.role,
+        textHead: d.fullText.slice(0, 6000),
+      })),
     },
   };
 }
