@@ -55,19 +55,20 @@ import {
 } from '../../utils/contractWorkflow';
 import {
   analyzePartnerSingleDocumentWithAi,
+  BatchCheckFileEntry,
+  BatchCrossAuditResult,
+  BatchDocLanguage,
   ContractCheckCategory,
   ContractCheckRowItem,
   CrossAuditDocRole,
   CrossAuditDocSnapshot,
-  CrossAuditReferenceBundle,
+  detectDocumentRoleAndLanguage,
   exportAuditReportPdfLight,
-  extractTemplateTextFromFile,
   ingestHistoricalClientReferenceDocsWithAi,
   isNikkohTaxCode,
   lookupBusinessByTaxCode,
   NIKKOH_TAX_CODE,
-  recomputeCrossAuditItemsForDoc,
-  runFourLayerDocumentCheckWithAi,
+  runBatchCrossDocumentCheckWithAi,
   sanitizeClientTaxCode,
 } from '../../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
@@ -792,8 +793,69 @@ function saveStandaloneSlots(
   }
 }
 
+const BATCH_AUDIT_RESULT_STORAGE_PREFIX = 'nikkoh_batch_cross_audit_v1:';
+
+interface BatchQueuedFile {
+  id: string;
+  file: File;
+  role: CrossAuditDocRole;
+  language: BatchDocLanguage;
+}
+
+// Bộ nhớ phiên cho hàng đợi file đang nạp theo từng Gói / Dự án (giữ nguyên File khi chuyển tab DATA <-> CHECK hoặc chuyển gói)
+const BATCH_QUEUED_FILES_CACHE = new Map<string, BatchQueuedFile[]>();
+
+function loadBatchAuditResult(scopeKey: string): BatchCrossAuditResult | null {
+  if (!scopeKey || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${BATCH_AUDIT_RESULT_STORAGE_PREFIX}${scopeKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BatchCrossAuditResult;
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.items)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveBatchAuditResult(scopeKey: string, result: BatchCrossAuditResult): void {
+  if (!scopeKey || typeof window === 'undefined') return;
+  try {
+    // Bỏ extractedRawTexts để giảm dung lượng lưu trữ localStorage (< 50KB)
+    const { extractedRawTexts: _ignored, ...compact } = result;
+    void _ignored;
+    window.localStorage.setItem(
+      `${BATCH_AUDIT_RESULT_STORAGE_PREFIX}${scopeKey}`,
+      JSON.stringify(compact)
+    );
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function clearBatchAuditResult(scopeKey: string): void {
+  if (!scopeKey || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`${BATCH_AUDIT_RESULT_STORAGE_PREFIX}${scopeKey}`);
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function formatFileSizeCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function deleteStandalonePackageSlots(clientKey: string, packageId: string): void {
   if (!clientKey || !packageId || typeof window === 'undefined') return;
+  const scopeKey = `${clientKey}::${packageId}`;
+  BATCH_QUEUED_FILES_CACHE.delete(scopeKey);
+  clearBatchAuditResult(scopeKey);
   try {
     window.localStorage.removeItem(getScopedStandaloneSlotKey(clientKey, packageId));
     if (packageId === DEFAULT_UNNAMED_PACKAGE_ID) {
@@ -805,6 +867,11 @@ function deleteStandalonePackageSlots(clientKey: string, packageId: string): voi
 }
 
 function countUploadedFilesInPackage(clientKey: string, packageId: string): number {
+  const scopeKey = `${clientKey}::${packageId}`;
+  const queued = BATCH_QUEUED_FILES_CACHE.get(scopeKey);
+  if (queued && queued.length > 0) return queued.length;
+  const batchRes = loadBatchAuditResult(scopeKey);
+  if (batchRes && batchRes.fileSummaries.length > 0) return batchRes.fileSummaries.length;
   const slots = loadStandaloneSlots(clientKey, packageId);
   return slots.filter((s) => Boolean(s.fileName || s.checkedAt)).length;
 }
@@ -2333,6 +2400,30 @@ interface AuditFourLayerTablePanelProps {
   changeNoticesCount: number;
   emptyHint: string;
   onDownloadPdf: () => void;
+  className?: string;
+}
+
+function splitFilePrefixFromLocation(location: string): {
+  fileBadge: string | null;
+  isBilingualBadge: boolean;
+  detail: string;
+} {
+  const raw = (location || '').trim();
+  const match = raw.match(/^\[([^\]]+)\]\s*[—–-]\s*(.+)$/s);
+  if (!match) {
+    return { fileBadge: null, isBilingualBadge: false, detail: raw };
+  }
+  const badge = match[1].trim();
+  const rest = match[2].trim();
+  // Tránh nhầm tag [Chiều 2 ...] với tên file
+  if (/^Chiều\s*[123]\b/i.test(badge)) {
+    return { fileBadge: null, isBilingualBadge: false, detail: raw };
+  }
+  return {
+    fileBadge: badge,
+    isBilingualBadge: badge.includes('↔'),
+    detail: rest || raw,
+  };
 }
 
 const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
@@ -2345,7 +2436,11 @@ const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
   changeNoticesCount,
   emptyHint,
   onDownloadPdf,
+  className = 'lg:col-span-7',
 }) => {
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | ContractCheckCategory>('ALL');
+  const [fileFilter, setFileFilter] = useState<string>('ALL');
+
   const counts = useMemo(
     () => ({
       total: items.length,
@@ -2356,9 +2451,39 @@ const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
     [items]
   );
 
+  const distinctFileBadges = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const it of items) {
+      const { fileBadge } = splitFilePrefixFromLocation(it.location);
+      if (fileBadge && !seen.has(fileBadge)) {
+        seen.add(fileBadge);
+        list.push(fileBadge);
+      }
+    }
+    return list;
+  }, [items]);
+
+  useEffect(() => {
+    if (fileFilter !== 'ALL' && !distinctFileBadges.includes(fileFilter)) {
+      setFileFilter('ALL');
+    }
+  }, [distinctFileBadges, fileFilter]);
+
+  const filteredItems = useMemo(() => {
+    return items.filter((it) => {
+      if (categoryFilter !== 'ALL' && it.category !== categoryFilter) return false;
+      if (fileFilter !== 'ALL') {
+        const { fileBadge } = splitFilePrefixFromLocation(it.location);
+        if (fileBadge !== fileFilter) return false;
+      }
+      return true;
+    });
+  }, [items, categoryFilter, fileFilter]);
+
   return (
-    <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-      <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+    <div className={`${className} rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs`}>
+      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-extrabold text-slate-900 truncate">{title}</h2>
@@ -2371,13 +2496,13 @@ const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
             ) : null}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span>Tệp: {fileName || 'Chưa nộp'}</span>
+            <span>Hồ sơ: {fileName || 'Chưa kiểm định'}</span>
             {checkedAt && (
               <span>Kiểm định: {new Date(checkedAt).toLocaleString('vi-VN')}</span>
             )}
             {counts.total > 0 && (
               <span className="font-semibold text-slate-700">
-                Số liệu: {counts.num} · Pháp lý: {counts.risk} · Format: {counts.fmt}
+                Số liệu/Chéo: {counts.num} · Pháp lý: {counts.risk} · Format: {counts.fmt}
               </span>
             )}
           </div>
@@ -2397,8 +2522,51 @@ const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
       </div>
 
       {summary && (
-        <div className="px-5 py-2.5 border-b border-slate-100 bg-indigo-50/40 text-xs text-slate-700 leading-relaxed">
+        <div className="px-4 sm:px-5 py-2.5 border-b border-slate-100 bg-indigo-50/40 text-xs text-slate-700 leading-relaxed">
           {summary}
+        </div>
+      )}
+
+      {counts.total > 0 && (
+        <div className="px-4 sm:px-5 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'ALL', label: `Tất cả (${counts.total})` },
+                { id: 'NUMBER_FORMULA', label: `❌ Số liệu / Chéo (${counts.num})` },
+                { id: 'LEGAL_RISK', label: `⚠️ Pháp lý (${counts.risk})` },
+                { id: 'FORMAT_EMPTY', label: `🔤 Format (${counts.fmt})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer border ${
+                  categoryFilter === tab.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {distinctFileBadges.length > 1 && (
+            <select
+              value={fileFilter}
+              onChange={(e) => setFileFilter(e.target.value)}
+              className="max-w-[240px] px-2.5 py-1 rounded-md border border-slate-300 bg-slate-50 text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-indigo-500"
+            >
+              <option value="ALL">Tất cả hồ sơ ({distinctFileBadges.length})</option>
+              {distinctFileBadges.map((fb) => (
+                <option key={fb} value={fb}>
+                  {fb}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
 
@@ -2406,66 +2574,748 @@ const AuditFourLayerTablePanel: React.FC<AuditFourLayerTablePanelProps> = ({
         <div className="px-6 py-14 text-center space-y-2">
           <SearchCheck className="w-9 h-9 text-slate-300 mx-auto" />
           <div className="text-sm font-bold text-slate-700">
-            Chưa có kết quả kiểm định cho mục này
+            Chưa có kết quả kiểm tra chéo
           </div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">{emptyHint}</p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">{emptyHint}</p>
         </div>
       ) : items.length === 0 ? (
         <div className="px-6 py-14 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
           <div className="text-sm font-extrabold text-emerald-800">
-            Hồ sơ đạt chuẩn — Không phát hiện sai sót
+            Toàn bộ bộ hồ sơ đạt chuẩn — Không phát hiện sai sót
           </div>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Đã đối chiếu 4 lớp với DATA CĐT ({changeNoticesCount} công văn thay đổi), pháp nhân Nikkoh và quy chuẩn hồ sơ.
+            Đã đối chiếu chéo toàn bộ hồ sơ với DATA CĐT ({changeNoticesCount} công văn thay đổi), pháp nhân Nikkoh và quy chuẩn số liệu.
           </p>
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="px-6 py-10 text-center text-xs text-slate-500">
+          Không có cảnh báo nào khớp bộ lọc đang chọn.
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full table-fixed text-left text-xs border-collapse">
             <thead className="bg-slate-900 text-white text-[11px]">
               <tr>
-                <th className="w-[18%] px-3 py-2.5 font-bold border-r border-slate-700">
-                  1. Vị trí / Điều khoản
+                <th className="w-[24%] px-3 py-2.5 font-bold border-r border-slate-700">
+                  1. Hồ sơ &amp; Vị trí / Điều khoản
                 </th>
-                <th className="w-[19%] px-3 py-2.5 font-bold border-r border-slate-700">
+                <th className="w-[16%] px-3 py-2.5 font-bold border-r border-slate-700">
                   2. Phân loại
                 </th>
-                <th className="w-[31%] px-3 py-2.5 font-bold border-r border-slate-700">
+                <th className="w-[30%] px-3 py-2.5 font-bold border-r border-slate-700">
                   3. Nội dung đang sai
                 </th>
-                <th className="w-[32%] px-3 py-2.5 font-bold">
+                <th className="w-[30%] px-3 py-2.5 font-bold">
                   4. Đề xuất sửa chuẩn xác
                 </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {items.map((item, idx) => (
-                <tr key={item.id} className="align-top hover:bg-slate-50/80 transition-colors">
-                  <td className="px-3 py-3 border-r border-slate-100 font-semibold text-slate-800 break-words">
-                    <span className="text-slate-400 font-mono-tabular mr-1">{idx + 1}.</span>
-                    {item.location}
-                  </td>
-                  <td className="px-3 py-3 border-r border-slate-100">
-                    {renderCategoryBadge(item.category)}
-                  </td>
-                  <td className="px-3 py-3 border-r border-slate-100 text-slate-700 break-words space-y-1">
-                    <div className="whitespace-pre-wrap leading-relaxed">{item.wrongContent}</div>
-                    {item.explanation && (
-                      <div className="text-[11px] text-slate-500 italic">
-                        Lý do: {item.explanation}
+              {filteredItems.map((item, idx) => {
+                const { fileBadge, isBilingualBadge, detail } = splitFilePrefixFromLocation(
+                  item.location
+                );
+                return (
+                  <tr key={item.id} className="align-top hover:bg-slate-50/80 transition-colors">
+                    <td className="px-3 py-3 border-r border-slate-100 font-semibold text-slate-800 break-words space-y-1">
+                      {fileBadge && (
+                        <div
+                          className={`inline-block max-w-full px-1.5 py-0.5 rounded border text-[10px] font-extrabold break-all ${
+                            isBilingualBadge
+                              ? 'bg-amber-50 text-amber-900 border-amber-300'
+                              : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                          }`}
+                        >
+                          {fileBadge}
+                        </div>
+                      )}
+                      <div className="leading-snug">
+                        <span className="text-slate-400 font-mono-tabular mr-1">{idx + 1}.</span>
+                        {detail}
                       </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-3 text-emerald-900 bg-emerald-50/30 font-medium break-words whitespace-pre-wrap leading-relaxed">
-                    {item.suggestedFix}
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="px-3 py-3 border-r border-slate-100">
+                      {renderCategoryBadge(item.category)}
+                    </td>
+                    <td className="px-3 py-3 border-r border-slate-100 text-slate-700 break-words space-y-1">
+                      <div className="whitespace-pre-wrap leading-relaxed">{item.wrongContent}</div>
+                      {item.explanation && (
+                        <div className="text-[11px] text-slate-500 italic">
+                          Lý do: {item.explanation}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-emerald-900 bg-emerald-50/30 font-medium break-words whitespace-pre-wrap leading-relaxed">
+                      {item.suggestedFix}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
+    </div>
+  );
+};
+
+// ============================================================================
+// SHARED COMPONENT 3: KHÔNG GIAN UPLOAD HÀNG LOẠT (38%) → 1 NÚT CHECK CHÉO → BẢNG 4 CỘT (62%)
+// Dùng chung cho cả chế độ kiểm tra độc lập (theo từng Gói/Dự án) và tab CHECK trong Dự án
+// ============================================================================
+interface BatchCrossCheckWorkspaceProps {
+  scopeKey: string;
+  testId?: string;
+  packageBadge?: { label: string; tooltip?: string };
+  project: Project;
+  clientName: string;
+  allProjects: Project[];
+  partnerProfile: PartnerKnowledgeProfile | null;
+  users: UserAccount[];
+  changeNoticesCount: number;
+  entityDisplayLabel?: string;
+  entityTaxCode?: string;
+  externalNotice?: { type: 'ok' | 'err'; text: string } | null;
+  onBatchCompleted?: (result: BatchCrossAuditResult) => void | Promise<void>;
+  onQueueChanged?: () => void;
+}
+
+const BATCH_ROLE_SELECT_OPTIONS: Array<{ value: CrossAuditDocRole; label: string }> = [
+  { value: 'CONTRACT', label: 'Hợp đồng' },
+  { value: 'APPENDIX', label: 'Phụ lục HĐ' },
+  { value: 'BOQ', label: 'Báo giá BOQ' },
+  { value: 'ACCEPTANCE', label: 'BB Nghiệm thu' },
+  { value: 'DNTT', label: 'ĐNTT' },
+  { value: 'SETTLEMENT', label: 'Quyết toán' },
+];
+
+const BATCH_LANG_SELECT_OPTIONS: Array<{ value: BatchDocLanguage; label: string }> = [
+  { value: 'VI', label: 'VN' },
+  { value: 'EN', label: 'EN' },
+  { value: 'BILINGUAL', label: 'Song ngữ' },
+  { value: 'UNKNOWN', label: 'Tự động' },
+];
+
+const BatchCrossCheckWorkspace: React.FC<BatchCrossCheckWorkspaceProps> = ({
+  scopeKey,
+  testId = 'batch-check-workspace',
+  packageBadge,
+  project,
+  clientName,
+  allProjects,
+  partnerProfile,
+  users,
+  changeNoticesCount,
+  entityDisplayLabel,
+  entityTaxCode,
+  externalNotice,
+  onBatchCompleted,
+  onQueueChanged,
+}) => {
+  const [queuedFiles, setQueuedFiles] = useState<BatchQueuedFile[]>(
+    () => BATCH_QUEUED_FILES_CACHE.get(scopeKey) ?? []
+  );
+  const [batchResult, setBatchResult] = useState<BatchCrossAuditResult | null>(() =>
+    loadBatchAuditResult(scopeKey)
+  );
+  const [isChecking, setIsChecking] = useState(false);
+  const [progressMsg, setProgressMsg] = useState('');
+  const [progressPercent, setProgressPercent] = useState(0);
+  const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeScopeKeyRef = useRef(scopeKey);
+  activeScopeKeyRef.current = scopeKey;
+
+  useEffect(() => {
+    setQueuedFiles(BATCH_QUEUED_FILES_CACHE.get(scopeKey) ?? []);
+    setBatchResult(loadBatchAuditResult(scopeKey));
+    setLocalNotice(null);
+    setIsDragging(false);
+  }, [scopeKey]);
+
+  const updateQueue = (updater: (prev: BatchQueuedFile[]) => BatchQueuedFile[]) => {
+    setQueuedFiles((prev) => {
+      const next = updater(prev);
+      BATCH_QUEUED_FILES_CACHE.set(scopeKey, next);
+      return next;
+    });
+    onQueueChanged?.();
+  };
+
+  const addFilesToQueue = (incomingList: FileList | File[]) => {
+    const incoming = Array.from(incomingList || []).filter((f) => f && f.name);
+    if (incoming.length === 0) return;
+
+    updateQueue((prev) => {
+      const next = [...prev];
+      for (const f of incoming) {
+        const detected = detectDocumentRoleAndLanguage(f.name);
+        // Nếu nạp lại đúng file trùng tên -> thay thế bản mới nhất thay vì nhân đôi
+        const existIdx = next.findIndex(
+          (item) => item.file.name.toLowerCase() === f.name.toLowerCase()
+        );
+        const entry: BatchQueuedFile = {
+          id:
+            existIdx >= 0
+              ? next[existIdx].id
+              : `bf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          file: f,
+          role: detected.role,
+          language: detected.language,
+        };
+        if (existIdx >= 0) {
+          next[existIdx] = entry;
+        } else {
+          next.push(entry);
+        }
+      }
+      return next;
+    });
+    setLocalNotice(null);
+  };
+
+  const handleRemoveQueuedFile = (id: string) => {
+    updateQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleClearAllFiles = () => {
+    updateQueue(() => []);
+    clearBatchAuditResult(scopeKey);
+    setBatchResult(null);
+    setLocalNotice(null);
+    onQueueChanged?.();
+  };
+
+  const handleChangeFileRole = (id: string, nextRole: CrossAuditDocRole) => {
+    updateQueue((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, role: nextRole } : item))
+    );
+  };
+
+  const handleChangeFileLang = (id: string, nextLang: BatchDocLanguage) => {
+    updateQueue((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, language: nextLang } : item))
+    );
+  };
+
+  const hasQueuedBilingualPair = useMemo(() => {
+    const roles: CrossAuditDocRole[] = ['CONTRACT', 'APPENDIX'];
+    return roles.some(
+      (r) =>
+        queuedFiles.some((f) => f.role === r && f.language === 'VI') &&
+        queuedFiles.some((f) => f.role === r && f.language === 'EN')
+    );
+  }, [queuedFiles]);
+
+  const handleStartBatchCheck = async () => {
+    if (queuedFiles.length === 0) {
+      setLocalNotice({
+        type: 'err',
+        text: 'Vui lòng nạp ít nhất 1 file hồ sơ vào danh sách bên trái trước khi bấm CHECK.',
+      });
+      return;
+    }
+    const targetScopeKey = scopeKey;
+    const entries: BatchCheckFileEntry[] = queuedFiles.map((q) => ({
+      id: q.id,
+      file: q.file,
+      role: q.role,
+      language: q.language,
+    }));
+
+    setIsChecking(true);
+    setLocalNotice(null);
+    setProgressPercent(5);
+    setProgressMsg(
+      `Đang khởi động kiểm tra chéo tổng hợp ${entries.length} hồ sơ${
+        entityDisplayLabel ? ` — đối chiếu "${entityDisplayLabel}"` : ''
+      }...`
+    );
+
+    try {
+      const res = await runBatchCrossDocumentCheckWithAi({
+        entries,
+        project,
+        allProjects,
+        partnerProfile,
+        users,
+        onProgress: (p) => {
+          if (activeScopeKeyRef.current === targetScopeKey) {
+            setProgressPercent(Math.max(5, Math.min(100, p.percent || 10)));
+            setProgressMsg(p.message);
+          }
+        },
+      });
+
+      if (!res.ok || !res.data) {
+        if (activeScopeKeyRef.current === targetScopeKey) {
+          setLocalNotice({
+            type: 'err',
+            text: res.error || 'Không thể chạy kiểm tra chéo bộ hồ sơ.',
+          });
+        }
+        return;
+      }
+
+      const auditData = res.data;
+      saveBatchAuditResult(targetScopeKey, auditData);
+
+      // Đồng bộ lại nhãn loại tài liệu & ngôn ngữ sau khi AI đọc 100% nội dung thực tế
+      const summaryById = new Map(auditData.fileSummaries.map((s) => [s.id, s]));
+      const prevCached = BATCH_QUEUED_FILES_CACHE.get(targetScopeKey);
+      if (prevCached) {
+        const syncedQueue = prevCached.map((q) => {
+          const sum = summaryById.get(q.id);
+          return sum ? { ...q, role: sum.role, language: sum.language } : q;
+        });
+        BATCH_QUEUED_FILES_CACHE.set(targetScopeKey, syncedQueue);
+        if (activeScopeKeyRef.current === targetScopeKey) {
+          setQueuedFiles(syncedQueue);
+        }
+      }
+
+      if (activeScopeKeyRef.current === targetScopeKey) {
+        setBatchResult(auditData);
+        setLocalNotice({
+          type: 'ok',
+          text: auditData.passed
+            ? `✅ Hoàn tất kiểm tra chéo ${auditData.fileCount} hồ sơ (${auditData.totalCharCount.toLocaleString('vi-VN')} ký tự) — Đạt chuẩn 0 lỗi.`
+            : `Đã kiểm tra chéo xong ${auditData.fileCount} hồ sơ (${auditData.totalCharCount.toLocaleString('vi-VN')} ký tự) — phát hiện ${auditData.totalErrors} cảnh báo cần rà soát.`,
+        });
+      }
+
+      await onBatchCompleted?.(auditData);
+      onQueueChanged?.();
+    } catch (err) {
+      if (activeScopeKeyRef.current === targetScopeKey) {
+        setLocalNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Lỗi khi kiểm tra chéo bộ hồ sơ.',
+        });
+      }
+    } finally {
+      if (activeScopeKeyRef.current === targetScopeKey) {
+        setIsChecking(false);
+        setProgressMsg('');
+        setProgressPercent(0);
+      }
+    }
+  };
+
+  const handleDownloadPdf = () => {
+    if (!batchResult) return;
+    const fileLabel =
+      batchResult.fileSummaries.length > 0
+        ? batchResult.fileSummaries.map((f) => f.fileName).join(', ')
+        : 'Bộ hồ sơ đối chiếu chéo';
+    exportAuditReportPdfLight({
+      project,
+      clientName: clientName || 'Chủ đầu tư',
+      docTitle: `Báo cáo Kiểm tra Chéo Tổng hợp (${batchResult.fileCount} hồ sơ)`,
+      fileName: fileLabel,
+      checkedAt: batchResult.checkedAt,
+      summary: batchResult.summary,
+      items: batchResult.items,
+    });
+  };
+
+  const summaryByFileId = useMemo(() => {
+    const map = new Map<string, BatchCrossAuditResult['fileSummaries'][number]>();
+    for (const fs of batchResult?.fileSummaries ?? []) {
+      map.set(fs.id, fs);
+    }
+    return map;
+  }, [batchResult]);
+
+  const activeNotice = localNotice || externalNotice || null;
+
+  const refItems = [
+    { label: 'BOQ gốc', snap: batchResult?.boqSnapshot },
+    { label: 'Hợp đồng', snap: batchResult?.contractSnapshot },
+    { label: 'Nghiệm thu', snap: batchResult?.acceptanceSnapshot },
+    { label: 'Quyết toán', snap: batchResult?.settlementSnapshot },
+  ];
+
+  const renderFileIcon = (fileName: string) => {
+    const lower = fileName.toLowerCase();
+    if (/\.(xlsx|xls|csv)$/i.test(lower)) {
+      return <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />;
+    }
+    if (/\.(docx|doc)$/i.test(lower)) {
+      return <FileText className="w-4 h-4 text-indigo-600 shrink-0" />;
+    }
+    return <FileCheck2 className="w-4 h-4 text-amber-600 shrink-0" />;
+  };
+
+  return (
+    <div className="space-y-3" data-testid={testId}>
+      {/* Banner tiến trình / thông báo */}
+      {(isChecking || activeNotice) && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold space-y-1.5 ${
+            isChecking
+              ? 'border-indigo-200 bg-indigo-50 text-indigo-900'
+              : activeNotice?.type === 'err'
+              ? 'border-rose-200 bg-rose-50 text-rose-800'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {isChecking ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0 text-indigo-600" />
+                <span className="flex-1">{progressMsg || 'Đang kiểm tra chéo toàn bộ hồ sơ...'}</span>
+                <span className="font-mono-tabular font-extrabold text-indigo-700 shrink-0">
+                  {progressPercent}%
+                </span>
+              </>
+            ) : (
+              <span>{activeNotice?.text}</span>
+            )}
+          </div>
+          {isChecking && (
+            <div className="h-1.5 w-full rounded-full bg-indigo-200/70 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                style={{ width: `${Math.max(6, Math.min(100, progressPercent))}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dải trạng thái đối chiếu chéo tổng hợp */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+        {packageBadge && (
+          <span
+            className="inline-flex items-center gap-1 font-extrabold text-indigo-800 bg-indigo-100/80 border border-indigo-200 px-2 py-0.5 rounded-md"
+            title={packageBadge.tooltip}
+          >
+            <FolderKanban className="w-3 h-3" />
+            <span>{packageBadge.label}</span>
+          </span>
+        )}
+        <span className="font-bold text-slate-700">Đối chiếu chéo:</span>
+        {refItems.map((rf) => (
+          <span
+            key={rf.label}
+            title={formatSnapshotDetailTooltip(rf.snap)}
+            className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
+          >
+            {rf.snap ? '✓ ' : '○ '}
+            {rf.label}
+            {rf.snap ? ` (${formatSnapshotCompactSummary(rf.snap) || rf.snap.fileName})` : ''}
+          </span>
+        ))}
+        {(batchResult?.bilingualPairCount ?? 0) > 0 ? (
+          <span className="font-semibold text-amber-800 bg-amber-100/80 border border-amber-200 px-1.5 py-0.5 rounded">
+            ✓ Việt ↔ Anh ({batchResult!.bilingualPairCount} cặp)
+          </span>
+        ) : hasQueuedBilingualPair ? (
+          <span className="font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+            ⇄ Sẵn sàng soi chéo Việt ↔ Anh
+          </span>
+        ) : null}
+      </div>
+
+      {/* Bố cục 2 cột: Cột trái 38% (Upload hàng loạt + nút CHECK) | Cột phải 62% (Bảng lỗi 4 cột) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,38%)_minmax(0,62%)] gap-4 items-start">
+        {/* CỘT TRÁI (38%): Vùng Upload hàng loạt + Danh sách file + 1 nút CHECK */}
+        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs flex flex-col">
+          <div className="px-4 py-3 bg-indigo-950 text-white flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-xs font-extrabold">
+              <Upload className="w-4 h-4 text-indigo-300" />
+              <span>Hồ sơ cần kiểm tra chéo</span>
+            </span>
+            <span className="text-[11px] font-bold text-indigo-200">
+              {queuedFiles.length > 0
+                ? `${queuedFiles.length} file đã nạp`
+                : batchResult?.fileSummaries.length
+                ? `${batchResult.fileSummaries.length} file kỳ trước`
+                : 'Chưa nạp file'}
+            </span>
+          </div>
+
+          <div className="p-3.5 space-y-3">
+            {/* Vùng kéo thả / chọn nhiều file cùng lúc (multiple) */}
+            <div
+              data-testid="batch-upload-dropzone"
+              onClick={() => {
+                if (!isChecking) fileInputRef.current?.click();
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isChecking) setIsDragging(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                if (!isChecking && e.dataTransfer.files?.length) {
+                  addFilesToQueue(e.dataTransfer.files);
+                }
+              }}
+              className={`rounded-xl border-2 border-dashed px-4 py-5 text-center transition-all ${
+                isChecking
+                  ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                  : isDragging
+                  ? 'border-indigo-500 bg-indigo-50/90 scale-[0.995] cursor-pointer'
+                  : 'border-indigo-300 bg-indigo-50/35 hover:bg-indigo-50/70 hover:border-indigo-500 cursor-pointer'
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                data-testid="batch-upload-input"
+                accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
+                disabled={isChecking}
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    addFilesToQueue(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <div className="mx-auto w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center mb-2">
+                <Upload className="w-5 h-5" />
+              </div>
+              <div className="text-xs font-extrabold text-indigo-950">
+                📤 Upload toàn bộ hồ sơ cần kiểm tra
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                Chọn hoặc kéo thả <strong>nhiều file cùng lúc</strong> (.docx, .xlsx, .pdf, ảnh):
+                HĐ Tiếng Việt, HĐ Tiếng Anh, Báo giá BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán...
+              </p>
+            </div>
+
+            {/* Danh sách file đã nạp */}
+            {queuedFiles.length > 0 ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-extrabold text-slate-700">
+                    Danh sách file đã nạp ({queuedFiles.length})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="batch-clear-all-btn"
+                    disabled={isChecking}
+                    onClick={handleClearAllFiles}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    <span>🧹 Xóa tất cả</span>
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 max-h-[380px] overflow-y-auto">
+                  {queuedFiles.map((qf) => {
+                    const checkedSum = summaryByFileId.get(qf.id);
+                    const snapCompact = formatSnapshotCompactSummary(checkedSum?.snapshot);
+                    return (
+                      <div
+                        key={qf.id}
+                        className="px-3 py-2.5 hover:bg-slate-50/80 transition-colors space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0 flex-1">
+                            <div className="mt-0.5">{renderFileIcon(qf.file.name)}</div>
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className="text-xs font-bold text-slate-900 truncate"
+                                title={qf.file.name}
+                              >
+                                {qf.file.name}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                <span>{formatFileSizeCompact(qf.file.size)}</span>
+                                {checkedSum && (
+                                  <>
+                                    <span>·</span>
+                                    {checkedSum.passed ? (
+                                      <span className="font-bold text-emerald-700">✅ 0 lỗi</span>
+                                    ) : (
+                                      <span className="font-bold text-amber-700">
+                                        ⚠️ {checkedSum.errorCount} lỗi
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isChecking}
+                            onClick={() => handleRemoveQueuedFile(qf.id)}
+                            title={`Xóa file "${qf.file.name}"`}
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                          <select
+                            aria-label="Loại tài liệu"
+                            disabled={isChecking}
+                            value={qf.role}
+                            onChange={(e) =>
+                              handleChangeFileRole(qf.id, e.target.value as CrossAuditDocRole)
+                            }
+                            className="px-2 py-0.5 rounded-md border border-indigo-200 bg-indigo-50/70 text-[10px] font-bold text-indigo-900 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                          >
+                            {BATCH_ROLE_SELECT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            aria-label="Ngôn ngữ tài liệu"
+                            disabled={isChecking}
+                            value={qf.language}
+                            onChange={(e) =>
+                              handleChangeFileLang(qf.id, e.target.value as BatchDocLanguage)
+                            }
+                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold focus:outline-none cursor-pointer ${
+                              qf.language === 'EN'
+                                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                : qf.language === 'BILINGUAL'
+                                ? 'border-purple-200 bg-purple-50 text-purple-900'
+                                : 'border-slate-200 bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            {BATCH_LANG_SELECT_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          {snapCompact && (
+                            <span
+                              className="text-[10px] text-emerald-700 font-semibold truncate max-w-full"
+                              title={formatSnapshotDetailTooltip(checkedSum?.snapshot)}
+                            >
+                              {snapCompact}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : batchResult && batchResult.fileSummaries.length > 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-slate-700">
+                    Bộ hồ sơ đã kiểm định gần nhất ({batchResult.fileSummaries.length} file)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleClearAllFiles}
+                    className="text-[11px] font-bold text-rose-600 hover:text-rose-800 cursor-pointer"
+                  >
+                    🧹 Xóa kết quả
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {batchResult.fileSummaries.map((fs) => (
+                    <div
+                      key={fs.id}
+                      className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        {renderFileIcon(fs.fileName)}
+                        <span className="font-semibold truncate" title={fs.fileName}>
+                          {fs.fileName}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[10px] font-bold text-slate-500">
+                        {STANDALONE_CATEGORY_META[fs.role]?.label ?? fs.role}
+                        {fs.language === 'EN' ? ' · EN' : fs.language === 'VI' ? ' · VN' : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Nạp lại các file ở khung trên để chạy đợt kiểm tra chéo mới.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2.5 text-[11px] text-slate-500 space-y-1">
+                <div className="font-bold text-slate-700">Hệ thống tự động kiểm tra đồng thời:</div>
+                <div>• Việt ↔ Anh (nếu nạp cả bản Tiếng Việt và Tiếng Anh)</div>
+                <div>• Chéo số liệu BOQ ↔ Hợp đồng ↔ Nghiệm thu ↔ ĐNTT ↔ Quyết toán</div>
+                <div>• Đối chiếu DATA CĐT ({changeNoticesCount} công văn) &amp; Pháp nhân Nikkoh</div>
+                <div>• Công thức SL × Đơn giá, số bằng chữ, rủi ro pháp lý &amp; chỗ trống</div>
+              </div>
+            )}
+
+            {/* 1 nút bấm nổi bật duy nhất chạy kiểm tra chéo toàn bộ hồ sơ */}
+            <button
+              type="button"
+              data-testid="start-batch-cross-check-btn"
+              disabled={isChecking || queuedFiles.length === 0}
+              onClick={() => void handleStartBatchCheck()}
+              className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs sm:text-sm font-extrabold shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+            >
+              {isChecking ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>ĐANG KIỂM TRA CHÉO ({progressPercent}%)...</span>
+                </>
+              ) : (
+                <>
+                  <SearchCheck className="w-4 h-4 shrink-0" />
+                  <span>
+                    🔍 BẮT ĐẦU CHECK CHÉO TOÀN BỘ HỒ SƠ
+                    {queuedFiles.length > 0 ? ` (${queuedFiles.length} file)` : ''}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* CỘT PHẢI (62%): Bảng cảnh báo lỗi tổng hợp 4 cột & Tải PDF nhẹ */}
+        <AuditFourLayerTablePanel
+          className="min-w-0"
+          title={
+            batchResult
+              ? `Bảng Cảnh Báo Lỗi Tổng Hợp (${batchResult.fileCount} hồ sơ)`
+              : 'Bảng Cảnh Báo Lỗi Tổng Hợp'
+          }
+          fileName={
+            batchResult
+              ? batchResult.fileSummaries.map((f) => f.fileName).join(' · ')
+              : queuedFiles.length > 0
+              ? `${queuedFiles.length} file đã nạp — bấm "🔍 BẮT ĐẦU CHECK CHÉO TOÀN BỘ HỒ SƠ"`
+              : undefined
+          }
+          checkedAt={batchResult?.checkedAt}
+          auditPassed={batchResult?.passed}
+          summary={batchResult?.summary}
+          items={batchResult?.items ?? []}
+          changeNoticesCount={changeNoticesCount}
+          emptyHint={`Upload toàn bộ hồ sơ cần kiểm tra ở cột bên trái (HĐ Tiếng Việt, HĐ Tiếng Anh, BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán...) rồi bấm "🔍 BẮT ĐẦU CHECK CHÉO TOÀN BỘ HỒ SƠ". Hệ thống sẽ đọc 100% nội dung tất cả file, đối chiếu chéo với nhau và với "${
+            entityDisplayLabel || clientName
+          }"${
+            entityTaxCode ? ` (MST ${entityTaxCode})` : ''
+          } + kho DATA CĐT, hiển thị toàn bộ lỗi kèm rõ [Tên File] — [Điều khoản / Sheet & Hàng Excel] tại đây.`}
+          onDownloadPdf={handleDownloadPdf}
+        />
+      </div>
     </div>
   );
 };
@@ -2821,31 +3671,14 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   activeClientKeyRef.current = clientKey;
   activePackageIdRef.current = activePackageId;
 
-  const [slots, setSlots] = useState<StandaloneCheckSlot[]>(() =>
-    loadStandaloneSlots(clientKey, activePackageId)
-  );
-  const [selectedSlotId, setSelectedSlotId] = useState<string>('std-contract');
-  const [checkingSlotId, setCheckingSlotId] = useState<string | null>(null);
-  const [checkProgressMsg, setCheckProgressMsg] = useState('');
   const [checkNotice, setCheckNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [showAddSlotForm, setShowAddSlotForm] = useState(false);
-  const [newSlotTitle, setNewSlotTitle] = useState('');
-  const [newSlotCategory, setNewSlotCategory] = useState<StandaloneDocCategory>('DNTT');
 
   useEffect(() => {
-    const loaded = loadStandaloneSlots(clientKey, activePackageId);
-    setSlots(loaded);
-    setSelectedSlotId(loaded[0]?.id ?? 'std-contract');
     setCheckNotice(null);
     if (clientKey && activePackageId) {
       saveLastSelectedPackageId(clientKey, activePackageId);
     }
   }, [clientKey, activePackageId]);
-
-  const selectedSlot = useMemo(
-    () => slots.find((s) => s.id === selectedSlotId) ?? slots[0],
-    [slots, selectedSlotId]
-  );
 
   const handleSelectPackage = (nextPkgId: string) => {
     setSelectedPackageId(nextPkgId);
@@ -3008,44 +3841,6 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     });
   };
 
-  const updateAndPersistSlots = (
-    next: StandaloneCheckSlot[],
-    targetClientKey = clientKey,
-    targetPackageId = activePackageId
-  ) => {
-    saveStandaloneSlots(targetClientKey, next, targetPackageId);
-    setPkgCountsTick((t) => t + 1);
-    if (
-      activeClientKeyRef.current === targetClientKey &&
-      activePackageIdRef.current === targetPackageId
-    ) {
-      setSlots(next);
-    }
-  };
-
-  const handleAddSlot = () => {
-    const title = newSlotTitle.trim();
-    if (!title) return;
-    const nextSlot: StandaloneCheckSlot = {
-      id: `std-${Date.now()}`,
-      title,
-      category: newSlotCategory,
-      items: [],
-    };
-    updateAndPersistSlots([...slots, nextSlot]);
-    setSelectedSlotId(nextSlot.id);
-    setNewSlotTitle('');
-    setShowAddSlotForm(false);
-  };
-
-  const handleDeleteSlot = (slotId: string) => {
-    const next = slots.filter((s) => s.id !== slotId);
-    updateAndPersistSlots(next.length > 0 ? next : createDefaultStandaloneSlots());
-    if (selectedSlotId === slotId) {
-      setSelectedSlotId(next[0]?.id ?? 'std-contract');
-    }
-  };
-
   const [branchesTick, setBranchesTick] = useState(0);
   useEffect(() => {
     const onBranchesUpdated = () => setBranchesTick((v) => v + 1);
@@ -3104,217 +3899,66 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     return selectedClientName;
   }, [selectedBranchForCheck, selectedClientName]);
 
-  const handleStandaloneUpload = async (slot: StandaloneCheckSlot, file?: File) => {
-    if (!file) return;
-    if (!selectedClientName.trim()) {
-      setCheckNotice({
-        type: 'err',
-        text: 'Vui lòng chuyển sang tab DATA để chọn hoặc tạo Chủ đầu tư trước khi kiểm tra hồ sơ.',
-      });
-      return;
-    }
-    const targetClientKey = clientKey;
-    const targetPackageId = activePackageId;
-    const targetPackageSnapshot = activePackage;
-    const shouldAutoDetectPackageName = Boolean(
-      targetPackageSnapshot &&
-        targetPackageSnapshot.kind === 'CUSTOM_PACKAGE' &&
-        targetPackageSnapshot.isUnnamed
-    );
-    const currentSlotsSnapshot = slots;
-
-    setSelectedSlotId(slot.id);
-    setCheckingSlotId(slot.id);
-    setCheckNotice(null);
-    setCheckProgressMsg(
-      `Đang đọc 100% nội dung "${file.name}" (liền dấu NFC, trọn bảng biểu)${
-        selectedBranchForCheck ? ` — đối chiếu "${activeEntityDisplayLabel}"` : ''
-      }...`
-    );
-    try {
-      const meta = STANDALONE_CATEGORY_META[slot.category];
-      const syntheticProject = buildStandaloneSyntheticProject(
-        activeCheckLegal.companyName || selectedClientName,
+  const standaloneSyntheticProject = useMemo(
+    () =>
+      buildStandaloneSyntheticProject(
+        activeCheckLegal.companyName || selectedClientName || 'Chủ đầu tư',
         activeCheckLegal,
         currentUser,
-        targetPackageSnapshot && !targetPackageSnapshot.isUnnamed
-          ? targetPackageSnapshot.name
-          : undefined,
-        targetPackageSnapshot?.project
-      );
-      // Tập hợp dữ liệu gốc đã upload từ các hồ sơ còn lại TRONG CÙNG GÓI / DỰ ÁN này để Đối chiếu chéo 3 chiều
-      const otherSlots = currentSlotsSnapshot.filter((s) => s.id !== slot.id && s.auditSnapshot);
-      const crossAuditReferences: CrossAuditReferenceBundle = {
-        boq: otherSlots.find((s) => s.category === 'BOQ')?.auditSnapshot ?? null,
-        contract: otherSlots.find((s) => s.category === 'CONTRACT')?.auditSnapshot ?? null,
-        settlement: otherSlots.find((s) => s.category === 'SETTLEMENT')?.auditSnapshot ?? null,
-        acceptance: otherSlots.find((s) => s.category === 'ACCEPTANCE')?.auditSnapshot ?? null,
-        appendices: otherSlots
-          .filter((s) => s.category === 'APPENDIX' && s.auditSnapshot)
-          .map((s) => s.auditSnapshot!),
-        priorDntts: otherSlots
-          .filter((s) => s.category === 'DNTT' && s.auditSnapshot)
-          .map((s) => s.auditSnapshot!),
-      };
+        activePackage && !activePackage.isUnnamed ? activePackage.name : undefined,
+        activePackage?.project
+      ),
+    [activeCheckLegal, selectedClientName, currentUser, activePackage]
+  );
 
-      // Nếu đang upload vào gói chưa đặt tên, đọc nhanh nội dung file để tự động nhận diện Tên dự án
-      const rawTextPromise = shouldAutoDetectPackageName
-        ? extractTemplateTextFromFile(file).catch(() => '')
-        : Promise.resolve('');
+  const handleStandaloneBatchCompleted = (res: BatchCrossAuditResult) => {
+    const targetClientKey = activeClientKeyRef.current;
+    const targetPackageId = activePackageIdRef.current;
+    setPkgCountsTick((t) => t + 1);
 
-      const [aiRes, rawDocText] = await Promise.all([
-        runFourLayerDocumentCheckWithAi({
-          file,
-          docLabel: slot.title,
-          docGroup: meta.docGroup,
-          docRole: slot.category,
-          crossAuditReferences,
-          stageLabel: meta.stageLabel,
-          project: syntheticProject,
-          allProjects,
-          partnerProfile: activeCheckPartnerProfile,
-          users,
-          onProgress: (p) => setCheckProgressMsg(p.message),
-        }),
-        rawTextPromise,
-      ]);
-
-      if (!aiRes.ok || !aiRes.data) {
-        setCheckNotice({
-          type: 'err',
-          text: aiRes.error || `Không thể kiểm định "${file.name}".`,
-        });
-        return;
-      }
-      const res = aiRes.data;
-      const updatedSlots = currentSlotsSnapshot.map((s) =>
-        s.id === slot.id
-          ? {
-              ...s,
-              fileName: file.name,
-              checkedAt: res.checkedAt,
-              passed: res.passed,
-              errorCount: res.totalErrors,
-              summary: res.summary,
-              items: res.items,
-              auditSnapshot: res.extractedSnapshot ?? s.auditSnapshot,
-            }
-          : s
-      );
-
-      // Tự động chạy lại đối chiếu chéo 2 chiều cho toàn bộ hồ sơ khác TRONG CÙNG GÓI / DỰ ÁN
-      // (VD: upload BOQ sau khi đã upload Hợp đồng / ĐNTT / Nghiệm thu / Quyết toán, hoặc ngược lại)
-      let recheckedPeerCount = 0;
-      let recheckedPeerCrossIssues = 0;
-      const recheckedSlots = updatedSlots.map((s) => {
-        if (s.id === slot.id || !s.auditSnapshot) return s;
-        const peerOthers = updatedSlots.filter((o) => o.id !== s.id && o.auditSnapshot);
-        const peerRefs: CrossAuditReferenceBundle = {
-          boq: peerOthers.find((o) => o.category === 'BOQ')?.auditSnapshot ?? null,
-          contract: peerOthers.find((o) => o.category === 'CONTRACT')?.auditSnapshot ?? null,
-          settlement: peerOthers.find((o) => o.category === 'SETTLEMENT')?.auditSnapshot ?? null,
-          acceptance: peerOthers.find((o) => o.category === 'ACCEPTANCE')?.auditSnapshot ?? null,
-          appendices: peerOthers
-            .filter((o) => o.category === 'APPENDIX' && o.auditSnapshot)
-            .map((o) => o.auditSnapshot!),
-          priorDntts: peerOthers
-            .filter((o) => o.category === 'DNTT' && o.auditSnapshot)
-            .map((o) => o.auditSnapshot!),
-        };
-        const rec = recomputeCrossAuditItemsForDoc({
-          existingItems: s.items,
-          currentRole: s.category,
-          currentSnapshot: s.auditSnapshot,
-          refs: peerRefs,
-          baseSummary: s.summary,
-        });
-        recheckedPeerCount += 1;
-        recheckedPeerCrossIssues += rec.crossIssueCount;
-        return {
-          ...s,
-          items: rec.items,
-          errorCount: rec.items.length,
-          passed: rec.passed,
-          summary: rec.summary,
-        };
+    // Tự động nhận diện và đặt tên gói kiểm tra chưa đặt tên dựa trên Hợp đồng / BOQ đã nạp
+    if (
+      activePackage?.kind === 'CUSTOM_PACKAGE' &&
+      activePackage.isUnnamed &&
+      res.extractedRawTexts &&
+      res.extractedRawTexts.length > 0
+    ) {
+      const orderedTexts = [...res.extractedRawTexts].sort((a, b) => {
+        const rank = (r: CrossAuditDocRole) =>
+          r === 'CONTRACT' ? 0 : r === 'BOQ' ? 1 : r === 'APPENDIX' ? 2 : 3;
+        return rank(a.role) - rank(b.role);
       });
-
-      updateAndPersistSlots(recheckedSlots, targetClientKey, targetPackageId);
-
-      // Tự động đặt tên cho gói kiểm tra chưa đặt tên dựa trên Tên dự án đọc được từ Hợp đồng / BOQ
-      let autoNamedSuffix = '';
-      if (shouldAutoDetectPackageName) {
-        const detectedProjectName = extractProjectNameFromDocumentText({
-          rawText: rawDocText,
+      for (const rt of orderedTexts) {
+        const detected = extractProjectNameFromDocumentText({
+          rawText: rt.textHead,
           summary: res.summary,
-          fileName: file.name,
-          category: slot.category,
+          fileName: rt.fileName,
+          category: rt.role,
         });
-        if (detectedProjectName) {
+        if (detected) {
           const latestPkgs = loadStandalonePackages(targetClientKey);
           const nextPkgs = latestPkgs.map((p) =>
             p.id === targetPackageId && p.isUnnamed
               ? {
                   ...p,
-                  name: detectedProjectName,
+                  name: detected,
                   isUnnamed: false,
-                  autoDetectedFromFile: file.name,
+                  autoDetectedFromFile: rt.fileName,
                 }
               : p
           );
           saveStandalonePackages(targetClientKey, nextPkgs);
           if (activeClientKeyRef.current === targetClientKey) {
             setCustomPackages(nextPkgs);
+            setCheckNotice({
+              type: 'ok',
+              text: `✨ Đã tự động nhận diện và đặt tên gói kiểm tra: "${detected}" (từ file ${rt.fileName}).`,
+            });
           }
-          autoNamedSuffix = ` · ✨ Tự động đặt tên gói kiểm tra: "${detectedProjectName}".`;
+          break;
         }
       }
-
-      const recheckSuffix =
-        recheckedPeerCount > 0
-          ? recheckedPeerCrossIssues > 0
-            ? ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ trong gói (phát hiện ${recheckedPeerCrossIssues} sai lệch số liệu theo BOQ/HĐ).`
-            : ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ trong gói (khớp số liệu).`
-          : '';
-      setCheckNotice({
-        type: 'ok',
-        text: res.passed
-          ? `✅ "${file.name}" đạt chuẩn 0 lỗi (${res.charCount.toLocaleString('vi-VN')} ký tự).${recheckSuffix}${autoNamedSuffix}`
-          : `Đã kiểm định "${file.name}" (${res.charCount.toLocaleString('vi-VN')} ký tự) — phát hiện ${res.totalErrors} cảnh báo.${recheckSuffix}${autoNamedSuffix}`,
-      });
-    } catch (err) {
-      setCheckNotice({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Lỗi khi kiểm định tài liệu.',
-      });
-    } finally {
-      setCheckingSlotId(null);
-      setCheckProgressMsg('');
     }
-  };
-
-  const handleDownloadPdf = () => {
-    if (!selectedSlot) return;
-    const syntheticLegal: PartnerLegalInfo = {
-      ...activeCheckLegal,
-      companyName: activeCheckLegal.companyName || selectedClientName || 'Chủ đầu tư',
-    };
-    const syntheticProject = buildStandaloneSyntheticProject(
-      syntheticLegal.companyName || 'Chủ đầu tư',
-      syntheticLegal,
-      currentUser,
-      activePackage && !activePackage.isUnnamed ? activePackage.name : undefined,
-      activePackage?.project
-    );
-    exportAuditReportPdfLight({
-      project: syntheticProject,
-      clientName: syntheticLegal.companyName || selectedClientName || 'Chủ đầu tư',
-      docTitle: selectedSlot.title,
-      fileName: selectedSlot.fileName || selectedSlot.title,
-      checkedAt: selectedSlot.checkedAt,
-      summary: selectedSlot.summary,
-      items: selectedSlot.items,
-    });
   };
 
   const activeChangeNoticesCount = matchedPartner?.changeNotices?.length ?? 0;
@@ -3671,236 +4315,33 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           onClientRenamed={(nextName) => setSelectedClientName(nextName)}
         />
       ) : (
-        <div className="space-y-3" data-testid="standalone-check-view">
-          {(checkNotice || checkProgressMsg) && (
-            <div
-              className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center gap-2 ${
-                checkProgressMsg
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                  : checkNotice?.type === 'err'
-                  ? 'border-rose-200 bg-rose-50 text-rose-800'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              }`}
-            >
-              {checkProgressMsg ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>{checkProgressMsg}</span>
-                </>
-              ) : (
-                <span>{checkNotice?.text}</span>
-              )}
-            </div>
-          )}
-
-          {/* Dải trạng thái Gốc đối chiếu chéo 3 chiều */}
-          {(() => {
-            const refBoq = slots.find((s) => s.category === 'BOQ' && s.auditSnapshot)?.auditSnapshot;
-            const refContract = slots.find((s) => s.category === 'CONTRACT' && s.auditSnapshot)?.auditSnapshot;
-            const refAccept = slots.find((s) => s.category === 'ACCEPTANCE' && s.auditSnapshot)?.auditSnapshot;
-            const refSett = slots.find((s) => s.category === 'SETTLEMENT' && s.auditSnapshot)?.auditSnapshot;
-            const refItems = [
-              { label: 'BOQ gốc', snap: refBoq },
-              { label: 'Hợp đồng', snap: refContract },
-              { label: 'Nghiệm thu', snap: refAccept },
-              { label: 'Quyết toán', snap: refSett },
-            ];
-            return (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-                {activePackage && (
-                  <span
-                    className="inline-flex items-center gap-1 font-extrabold text-indigo-800 bg-indigo-100/80 border border-indigo-200 px-2 py-0.5 rounded-md"
-                    title={
-                      activePackage.autoDetectedFromFile
-                        ? `Tự động nhận diện từ file: ${activePackage.autoDetectedFromFile}`
-                        : activePackage.kind === 'SYSTEM_PROJECT'
-                        ? 'Dự án thực tế trên hệ thống (kho file kiểm tra tách biệt riêng)'
-                        : 'Gói kiểm tra độc lập (kho file đối chiếu chéo tách biệt riêng)'
-                    }
-                  >
-                    <FolderKanban className="w-3 h-3" />
-                    <span>
-                      {activePackage.code ? `[${activePackage.code}] ` : ''}
-                      {activePackage.name}
-                    </span>
-                  </span>
-                )}
-                <span className="font-bold text-slate-700">Đối chiếu chéo 3 chiều:</span>
-                {refItems.map((rf) => (
-                  <span
-                    key={rf.label}
-                    title={formatSnapshotDetailTooltip(rf.snap)}
-                    className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
-                  >
-                    {rf.snap ? '✓ ' : '○ '}
-                    {rf.label}
-                    {rf.snap ? ` (${formatSnapshotCompactSummary(rf.snap) || rf.snap.fileName})` : ''}
-                  </span>
-                ))}
-              </div>
-            );
-          })()}
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            {/* Cột trái: Danh sách đầu mục hồ sơ kiểm tra độc lập */}
-            <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-              <div className="px-3.5 py-2.5 bg-indigo-900 text-white flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
-                  <FileCheck2 className="w-3.5 h-3.5 text-indigo-200" />
-                  Hồ sơ cần soi lỗi ({slots.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAddSlotForm((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200 hover:text-white cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" /> Thêm hồ sơ
-                </button>
-              </div>
-
-              {showAddSlotForm && (
-                <div className="p-2.5 bg-slate-50 border-b border-slate-200 space-y-2">
-                  <input
-                    type="text"
-                    value={newSlotTitle}
-                    onChange={(e) => setNewSlotTitle(e.target.value)}
-                    placeholder="Tên hồ sơ (VD: ĐNTT Đợt 2, Phụ lục 01...)"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  />
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={newSlotCategory}
-                      onChange={(e) =>
-                        setNewSlotCategory(e.target.value as StandaloneDocCategory)
-                      }
-                      className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                    >
-                      {(Object.keys(STANDALONE_CATEGORY_META) as StandaloneDocCategory[]).map(
-                        (k) => (
-                          <option key={k} value={k}>
-                            {STANDALONE_CATEGORY_META[k].label}
-                          </option>
-                        )
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={handleAddSlot}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Thêm
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div>
-                {slots.map((slot) => {
-                  const isSelected = selectedSlot?.id === slot.id;
-                  const isChecking = checkingSlotId === slot.id;
-                  const hasFile = Boolean(slot.fileName || slot.checkedAt);
-                  return (
-                    <div
-                      key={slot.id}
-                      onClick={() => setSelectedSlotId(slot.id)}
-                      className={`flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100 last:border-b-0 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-indigo-50/80 border-l-4 border-l-indigo-600'
-                          : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-slate-900 truncate">
-                          {slot.title}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
-                          <span className="text-slate-400">
-                            {STANDALONE_CATEGORY_META[slot.category].label}
-                          </span>
-                          {isChecking ? (
-                            <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
-                              <Loader2 className="w-3 h-3 animate-spin" /> Đang kiểm định...
-                            </span>
-                          ) : slot.passed === true && hasFile ? (
-                            <span className="font-bold text-emerald-700">✅ Đạt chuẩn</span>
-                          ) : typeof slot.errorCount === 'number' && slot.errorCount > 0 ? (
-                            <span className="font-bold text-amber-700">
-                              ⚠️ Có {slot.errorCount} lỗi
-                            </span>
-                          ) : (
-                            <span className="font-medium text-slate-400">Chưa nộp</span>
-                          )}
-                        </div>
-                        {slot.auditSnapshot && formatSnapshotCompactSummary(slot.auditSnapshot) && (
-                          <div className="mt-0.5 text-[10px] text-slate-500 truncate">
-                            Gốc lưu: {formatSnapshotCompactSummary(slot.auditSnapshot)}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <label
-                          onClick={(e) => e.stopPropagation()}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                            isChecking
-                              ? 'bg-slate-100 border-slate-200 text-slate-400 pointer-events-none'
-                              : 'bg-white border-indigo-300 text-indigo-700 hover:bg-indigo-600 hover:text-white'
-                          }`}
-                        >
-                          <Upload className="w-3 h-3" />
-                          <span>Upload file</span>
-                          <input
-                            type="file"
-                            accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
-                            disabled={isChecking || checkingSlotId !== null}
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) void handleStandaloneUpload(slot, f);
-                              e.target.value = '';
-                            }}
-                            className="hidden"
-                          />
-                        </label>
-                        {!slot.isDefault && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteSlot(slot.id);
-                            }}
-                            className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer"
-                            title="Xóa dòng này"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Cột phải: Bảng cảnh báo lỗi 4 cột & Tải PDF nhẹ */}
-            {selectedSlot && (
-              <AuditFourLayerTablePanel
-                title={selectedSlot.title}
-                fileName={selectedSlot.fileName}
-                checkedAt={selectedSlot.checkedAt}
-                auditPassed={selectedSlot.passed}
-                summary={selectedSlot.summary}
-                items={selectedSlot.items}
-                changeNoticesCount={activeChangeNoticesCount}
-                emptyHint={`Upload bất kỳ file ${STANDALONE_CATEGORY_META[selectedSlot.category].label} (.docx, .xlsx, .pdf, ảnh) của "${activeEntityDisplayLabel}"${
-                  sanitizeClientTaxCode(activeCheckLegal.taxCode)
-                    ? ` (MST ${sanitizeClientTaxCode(activeCheckLegal.taxCode)})`
-                    : ''
-                }. AI sẽ đọc 100% nội dung (liền dấu NFC, trọn bảng biểu), đối chiếu đúng pháp nhân chủ thể đã chọn + kho DATA chung của CĐT và hiển thị bảng lỗi 4 cột tại đây.`}
-                onDownloadPdf={handleDownloadPdf}
-              />
-            )}
-          </div>
-        </div>
+        <BatchCrossCheckWorkspace
+          scopeKey={`${clientKey}::${activePackageId}`}
+          testId="standalone-check-view"
+          packageBadge={
+            activePackage
+              ? {
+                  label: `${activePackage.code ? `[${activePackage.code}] ` : ''}${activePackage.name}`,
+                  tooltip: activePackage.autoDetectedFromFile
+                    ? `Tự động nhận diện từ file: ${activePackage.autoDetectedFromFile}`
+                    : activePackage.kind === 'SYSTEM_PROJECT'
+                    ? 'Dự án thực tế trên hệ thống (kho file kiểm tra tách biệt riêng)'
+                    : 'Gói kiểm tra độc lập (kho file đối chiếu chéo tách biệt riêng)',
+                }
+              : undefined
+          }
+          project={standaloneSyntheticProject}
+          clientName={activeCheckLegal.companyName || selectedClientName}
+          allProjects={allProjects}
+          partnerProfile={activeCheckPartnerProfile}
+          users={users}
+          changeNoticesCount={activeChangeNoticesCount}
+          entityDisplayLabel={activeEntityDisplayLabel}
+          entityTaxCode={sanitizeClientTaxCode(activeCheckLegal.taxCode)}
+          externalNotice={checkNotice}
+          onBatchCompleted={handleStandaloneBatchCompleted}
+          onQueueChanged={() => setPkgCountsTick((t) => t + 1)}
+        />
       )}
     </div>
   );
@@ -3951,20 +4392,6 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   const [kbRefreshTick, setKbRefreshTick] = useState(0);
   const [syncingBannerMsg, setSyncingBannerMsg] = useState<string | null>(null);
 
-  // CHECK state
-  const [extraReports, setExtraReports] = useState<Record<string, StoredExtraCheckRecord>>(() =>
-    loadExtraCheckReports(project.id)
-  );
-  const [selectedRowId, setSelectedRowId] = useState<string>(MAIN_CONTRACT_ROW_ID);
-  const [checkingRowId, setCheckingRowId] = useState<string | null>(null);
-  const [checkProgressMsg, setCheckProgressMsg] = useState('');
-  const [checkNotice, setCheckNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [newAppendixTitle, setNewAppendixTitle] = useState('');
-  const [showAddAppendix, setShowAddAppendix] = useState(false);
-  const [newStageFormTitle, setNewStageFormTitle] = useState('');
-  const [newStageFormPhase, setNewStageFormPhase] = useState<'STAGE_2' | 'STAGE_3'>('STAGE_2');
-  const [showAddStageForm, setShowAddStageForm] = useState(false);
-
   const lastProjectIdRef = useRef(project.id);
 
   useEffect(() => {
@@ -3976,10 +4403,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   useEffect(() => {
     if (lastProjectIdRef.current !== project.id) {
       lastProjectIdRef.current = project.id;
-      setExtraReports(loadExtraCheckReports(project.id));
-      setSelectedRowId(MAIN_CONTRACT_ROW_ID);
       setActiveTile(metrics.activeStageId);
-      setCheckNotice(null);
       setSyncingBannerMsg(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4051,631 +4475,27 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     );
   };
 
-  // Xây dựng 3 nhóm hồ sơ CHECK 4 lớp
-  const contractRow: CheckRowMeta = useMemo(() => {
-    const draft = cm.draftWorkspace;
-    const extra = extraReports[MAIN_CONTRACT_ROW_ID];
-    const draftItems = inlineIssuesToCheckRows(draft?.inlineIssues);
-    const items = extra?.items ?? draftItems;
-    const fileName = extra?.fileName || draft?.fileName || cm.signedFileName;
-    const fileUrl = extra?.fileUrl || draft?.fileUrl || cm.signedFileUrl;
-    const checkedAt = extra?.checkedAt || draft?.lastAuditAt;
-    const hasChecked = Boolean(checkedAt);
-    return {
-      id: MAIN_CONTRACT_ROW_ID,
-      kind: 'CONTRACT',
-      group: 'CONTRACT',
-      title: 'Hợp đồng chính / Dự thảo',
-      subLabel: cm.contractNumber ? `Số HĐ: ${cm.contractNumber}` : undefined,
-      fileName,
-      fileUrl,
-      checkedAt,
-      auditPassed: hasChecked ? items.length === 0 : undefined,
-      errorCount: hasChecked ? items.length : undefined,
-      summary: extra?.summary || draft?.auditSummary,
-      items,
-      expectedAmount:
-        cm.winningQuotation?.totalAfterVat ||
-        cm.winningQuotation?.winningBidValue ||
-        project.contractValue,
-    };
-  }, [cm, extraReports, project.contractValue]);
-
-  const appendixRows: CheckRowMeta[] = useMemo(() => {
-    const list = cm.draftWorkspace?.appendices ?? [];
-    return list.map((ap, idx) => {
-      const rowId = `app:${ap.id}`;
-      const extra = extraReports[rowId];
-      return {
-        id: rowId,
-        kind: 'APPENDIX',
-        group: 'CONTRACT',
-        title: ap.title || `Phụ lục ${String(idx + 1).padStart(2, '0')}`,
-        fileName: extra?.fileName || ap.fileName,
-        fileUrl: extra?.fileUrl || ap.fileUrl,
-        checkedAt: extra?.checkedAt,
-        auditPassed: extra ? extra.passed : undefined,
-        errorCount: extra ? extra.errorCount : undefined,
-        summary: extra?.summary,
-        items: extra?.items ?? [],
-        appendixRef: ap,
-      };
-    });
-  }, [cm.draftWorkspace?.appendices, extraReports]);
-
-  const sourceRows: CheckRowMeta[] = useMemo(() => {
-    const boqExtra = extraReports[BOQ_ROW_ID];
-    const settExtra = extraReports[SETTLEMENT_ROW_ID];
-    return [
-      {
-        id: BOQ_ROW_ID,
-        kind: 'BOQ',
-        group: 'SOURCE',
-        title: 'Báo giá BOQ trúng thầu',
-        fileName: boqExtra?.fileName || cm.winningQuotation?.fileName,
-        fileUrl: boqExtra?.fileUrl || cm.winningQuotation?.fileUrl,
-        checkedAt: boqExtra?.checkedAt || cm.winningQuotation?.uploadedAt,
-        auditPassed: boqExtra ? boqExtra.passed : undefined,
-        errorCount: boqExtra ? boqExtra.errorCount : undefined,
-        summary: boqExtra?.summary || cm.winningQuotation?.summary,
-        items: boqExtra?.items ?? [],
-        expectedAmount: cm.winningQuotation?.totalAfterVat || project.contractValue,
-      },
-      {
-        id: SETTLEMENT_ROW_ID,
-        kind: 'SETTLEMENT',
-        group: 'SOURCE',
-        title: 'Bảng giá trị Quyết toán',
-        fileName: settExtra?.fileName || cm.settlementSheetName,
-        fileUrl: settExtra?.fileUrl || cm.settlementSheetUrl,
-        checkedAt: settExtra?.checkedAt || cm.settlementSheetExtractedAt,
-        auditPassed: settExtra ? settExtra.passed : undefined,
-        errorCount: settExtra ? settExtra.errorCount : undefined,
-        summary: settExtra?.summary || cm.settlementSheetSummary,
-        items: settExtra?.items ?? [],
-      },
-    ];
-  }, [cm, extraReports, project.contractValue]);
-
-  const stageFormRows: CheckRowMeta[] = useMemo(() => {
-    return (cm.stageForms ?? []).map((f) => {
-      const rowId = `form:${f.id}`;
-      const extra = extraReports[rowId];
-      const items = extra?.items ?? inlineIssuesToCheckRows(f.inlineIssues);
-      const checkedAt = extra?.checkedAt || f.lastAuditAt;
-      const hasChecked = Boolean(checkedAt);
-      const errorCount = hasChecked ? items.length : f.auditErrorCount;
-      return {
-        id: rowId,
-        kind: 'STAGE_FORM',
-        group: 'STAGE_FORM',
-        title: f.title,
-        subLabel: f.stageLabel,
-        fileName: extra?.fileName || f.sourceFileName,
-        fileUrl: extra?.fileUrl || f.sourceFileUrl,
-        checkedAt,
-        auditPassed: hasChecked ? (errorCount ?? 0) === 0 : f.auditPassed,
-        errorCount: hasChecked ? errorCount : undefined,
-        summary: extra?.summary || f.auditSummary,
-        items,
-        expectedAmount: f.amount,
-        stageFormRef: f,
-      };
-    });
-  }, [cm.stageForms, extraReports]);
-
-  const allCheckRows = useMemo(
-    () => [contractRow, ...appendixRows, ...sourceRows, ...stageFormRows],
-    [contractRow, appendixRows, sourceRows, stageFormRows]
-  );
-
-  const selectedRow = useMemo(
-    () => allCheckRows.find((r) => r.id === selectedRowId) ?? contractRow,
-    [allCheckRows, selectedRowId, contractRow]
-  );
-
-  const handleCheckFileUpload = async (row: CheckRowMeta, file?: File) => {
-    if (!file) return;
-    setSelectedRowId(row.id);
-    setCheckingRowId(row.id);
-    setCheckNotice(null);
-    setCheckProgressMsg(`Đang đọc 100% nội dung "${file.name}" (cả bảng biểu w:tbl)...`);
-
-    try {
-      let fileUrl = row.fileUrl;
-      try {
-        const up = await uploadFileToNikkohStorage(
-          file,
-          row.kind === 'CONTRACT' ? 'contract-drafts' : 'contract-templates'
-        );
-        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
-      } catch {
-        // Tiếp tục kiểm tra AI ngay cả khi storage tạm lỗi
-      }
-
-      // Tập hợp gốc đối chiếu chéo 3 chiều từ các hồ sơ đã kiểm tra trong dự án
-      const currentRole = inferCrossAuditRoleFromRow(row.kind, row.title, row.subLabel);
-      const otherRecords = Object.entries(extraReports).filter(
-        ([k, rec]) => k !== row.id && rec?.auditSnapshot
-      );
-      const crossAuditReferences: CrossAuditReferenceBundle = {
-        boq:
-          extraReports[BOQ_ROW_ID]?.auditSnapshot && row.id !== BOQ_ROW_ID
-            ? extraReports[BOQ_ROW_ID].auditSnapshot
-            : null,
-        contract:
-          extraReports[MAIN_CONTRACT_ROW_ID]?.auditSnapshot && row.id !== MAIN_CONTRACT_ROW_ID
-            ? extraReports[MAIN_CONTRACT_ROW_ID].auditSnapshot
-            : null,
-        settlement:
-          extraReports[SETTLEMENT_ROW_ID]?.auditSnapshot && row.id !== SETTLEMENT_ROW_ID
-            ? extraReports[SETTLEMENT_ROW_ID].auditSnapshot
-            : null,
-        acceptance:
-          otherRecords.find(([, rec]) => rec.auditSnapshot?.role === 'ACCEPTANCE')?.[1]
-            .auditSnapshot ?? null,
-        appendices: otherRecords
-          .filter(([, rec]) => rec.auditSnapshot?.role === 'APPENDIX' && rec.auditSnapshot)
-          .map(([, rec]) => rec.auditSnapshot!),
-        priorDntts: otherRecords
-          .filter(([, rec]) => rec.auditSnapshot?.role === 'DNTT' && rec.auditSnapshot)
-          .map(([, rec]) => rec.auditSnapshot!),
-      };
-
-      const aiRes = await runFourLayerDocumentCheckWithAi({
-        file,
-        docLabel: row.title,
-        docGroup:
-          row.kind === 'CONTRACT'
-            ? 'CONTRACT'
-            : row.kind === 'BOQ' || row.kind === 'SETTLEMENT'
-            ? 'SOURCE'
-            : 'STAGE_FORM',
-        docRole: currentRole,
-        crossAuditReferences,
-        stageLabel: row.subLabel,
-        expectedAmount: row.expectedAmount,
-        project,
-        allProjects,
-        partnerProfile: matchedPartner,
-        users,
-        onProgress: (p) => setCheckProgressMsg(p.message),
-      });
-
-      if (!aiRes.ok || !aiRes.data) {
-        setCheckNotice({
-          type: 'err',
-          text: aiRes.error || `Không thể kiểm định "${file.name}".`,
-        });
-        return;
-      }
-
-      const result = aiRes.data;
-      const nowIso = result.checkedAt;
-      const compactIssues = checkRowsToInlineIssues(result.items);
-
-      // Cập nhật bản ghi kiểm định hiện tại và tự động chạy lại đối chiếu chéo 2 chiều
-      // cho toàn bộ các hồ sơ khác đã nộp trong dự án (Hợp đồng, Nghiệm thu, ĐNTT, Quyết toán, Phụ lục)
-      const uploadedRecord: StoredExtraCheckRecord = {
-        fileName: file.name,
-        fileUrl,
-        checkedAt: nowIso,
-        passed: result.passed,
-        errorCount: result.totalErrors,
-        summary: result.summary,
-        items: result.items,
-        auditSnapshot: result.extractedSnapshot,
-      };
-      const baseExtraMap: Record<string, StoredExtraCheckRecord> = {
-        ...extraReports,
-        [row.id]: uploadedRecord,
-      };
-      let recheckedPeerCount = 0;
-      let recheckedPeerCrossIssues = 0;
-      const nextExtraMap: Record<string, StoredExtraCheckRecord> = { ...baseExtraMap };
-      Object.entries(baseExtraMap).forEach(([otherId, otherRec]) => {
-        if (otherId === row.id || !otherRec?.auditSnapshot) return;
-        const peerOthers = Object.entries(baseExtraMap).filter(
-          ([k, r]) => k !== otherId && r?.auditSnapshot
-        );
-        const peerRefs: CrossAuditReferenceBundle = {
-          boq:
-            otherId !== BOQ_ROW_ID && baseExtraMap[BOQ_ROW_ID]?.auditSnapshot
-              ? baseExtraMap[BOQ_ROW_ID].auditSnapshot
-              : null,
-          contract:
-            otherId !== MAIN_CONTRACT_ROW_ID && baseExtraMap[MAIN_CONTRACT_ROW_ID]?.auditSnapshot
-              ? baseExtraMap[MAIN_CONTRACT_ROW_ID].auditSnapshot
-              : null,
-          settlement:
-            otherId !== SETTLEMENT_ROW_ID && baseExtraMap[SETTLEMENT_ROW_ID]?.auditSnapshot
-              ? baseExtraMap[SETTLEMENT_ROW_ID].auditSnapshot
-              : null,
-          acceptance:
-            peerOthers.find(([, r]) => r.auditSnapshot?.role === 'ACCEPTANCE')?.[1]
-              .auditSnapshot ?? null,
-          appendices: peerOthers
-            .filter(([, r]) => r.auditSnapshot?.role === 'APPENDIX' && r.auditSnapshot)
-            .map(([, r]) => r.auditSnapshot!),
-          priorDntts: peerOthers
-            .filter(([, r]) => r.auditSnapshot?.role === 'DNTT' && r.auditSnapshot)
-            .map(([, r]) => r.auditSnapshot!),
-        };
-        const rec = recomputeCrossAuditItemsForDoc({
-          existingItems: otherRec.items,
-          currentRole: otherRec.auditSnapshot.role,
-          currentSnapshot: otherRec.auditSnapshot,
-          refs: peerRefs,
-          baseSummary: otherRec.summary,
-        });
-        recheckedPeerCount += 1;
-        recheckedPeerCrossIssues += rec.crossIssueCount;
-        nextExtraMap[otherId] = {
-          ...otherRec,
-          items: rec.items,
-          errorCount: rec.items.length,
-          passed: rec.passed,
-          summary: rec.summary,
-        };
-      });
-
-      setExtraReports(nextExtraMap);
-      saveExtraCheckReports(project.id, nextExtraMap);
-
-      // Đồng bộ lại inlineIssues của Hợp đồng chính & các biểu mẫu Đợt thanh toán nếu chúng vừa được đối chiếu chéo lại
-      const recheckedContractRec =
-        row.id !== MAIN_CONTRACT_ROW_ID ? nextExtraMap[MAIN_CONTRACT_ROW_ID] : undefined;
-      const syncRecheckedForms = (forms: ProjectPaymentStageForm[]): ProjectPaymentStageForm[] =>
-        forms.map((f) => {
-          const fid = `form:${f.id}`;
-          if (fid === row.id) return f;
-          const rec = nextExtraMap[fid];
-          if (!rec || !rec.auditSnapshot) return f;
-          return {
-            ...f,
-            auditPassed: rec.passed,
-            auditErrorCount: rec.errorCount,
-            inlineIssues: checkRowsToInlineIssues(rec.items),
-            auditSummary: rec.summary,
-            checked: rec.passed,
-          };
-        });
-
-      const recheckSuffix =
-        recheckedPeerCount > 0
-          ? recheckedPeerCrossIssues > 0
-            ? ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ đã nộp (phát hiện ${recheckedPeerCrossIssues} sai lệch số liệu theo BOQ/HĐ).`
-            : ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ đã nộp (khớp số liệu).`
-          : '';
-
-      if (row.kind === 'CONTRACT') {
-        const ext = result.extractedContractTerms;
-        const existingForms = syncRecheckedForms(cm.stageForms ?? []);
-        const existingTitleSet = new Set(existingForms.map((f) => f.title.trim().toLowerCase()));
-        const addedForms: ProjectPaymentStageForm[] = [];
-
-        if (ext?.requiredStage2Forms) {
-          ext.requiredStage2Forms.forEach((rf, idx) => {
-            if (!existingTitleSet.has(rf.title.trim().toLowerCase())) {
-              existingTitleSet.add(rf.title.trim().toLowerCase());
-              addedForms.push({
-                id: `auto-s2-${Date.now()}-${idx}`,
-                phase: 'STAGE_2',
-                stageKey: rf.stageKey,
-                stageLabel:
-                  rf.stageKey === 'ADVANCE_1' ? 'Đợt 1 — Tạm ứng' : 'Đợt 2 — Thanh toán giữa kỳ',
-                title: rf.title,
-                content: '',
-                checked: false,
-                updatedAt: nowIso,
-                updatedByName: currentUser.name,
-              });
-            }
-          });
-        }
-        if (ext?.requiredStage3Forms) {
-          ext.requiredStage3Forms.forEach((rf, idx) => {
-            if (!existingTitleSet.has(rf.title.trim().toLowerCase())) {
-              existingTitleSet.add(rf.title.trim().toLowerCase());
-              addedForms.push({
-                id: `auto-s3-${Date.now()}-${idx}`,
-                phase: 'STAGE_3',
-                stageKey: 'SETTLEMENT',
-                stageLabel: 'Đợt cuối — Quyết toán',
-                title: rf.title,
-                content: '',
-                checked: false,
-                updatedAt: nowIso,
-                updatedByName: currentUser.name,
-              });
-            }
-          });
-        }
-
-        await safeSaveCm(project.id, {
-          ...cm,
-          contractNumber: ext?.contractNumber || cm.contractNumber,
-          signedDate: ext?.signedDate || cm.signedDate,
-          partnerLegalSnapshot: ext?.partnerLegal ?? cm.partnerLegalSnapshot,
-          stageForms: [...existingForms, ...addedForms],
-          draftWorkspace: {
-            ...(cm.draftWorkspace ?? { content: '' }),
-            fileName: file.name,
-            fileUrl,
-            content: '',
-            inlineIssues: compactIssues,
-            lastAuditAt: nowIso,
-            auditSummary: result.summary,
-            updatedAt: nowIso,
-            updatedByName: currentUser.name,
-          },
-          updatedAt: nowIso,
-          updatedByName: currentUser.name,
-        });
-        if (addedForms.length > 0) {
-          setCheckNotice({
-            type: 'ok',
-            text: `Đã kiểm định Hợp đồng (${result.charCount.toLocaleString('vi-VN')} ký tự) & tự đề xuất ${addedForms.length} form biểu thanh toán vào Nhóm 3.${recheckSuffix}`,
-          });
-        }
-      } else if (row.kind === 'STAGE_FORM' && row.stageFormRef) {
-        const nextForms = syncRecheckedForms(cm.stageForms ?? []).map((f) =>
-          f.id === row.stageFormRef!.id
-            ? {
-                ...f,
-                sourceFileName: file.name,
-                sourceFileUrl: fileUrl,
-                content: '',
-                lastAuditAt: nowIso,
-                auditPassed: result.passed,
-                auditErrorCount: result.totalErrors,
-                inlineIssues: compactIssues,
-                auditSummary: result.summary,
-                checked: result.passed,
-                updatedAt: nowIso,
-                updatedByName: currentUser.name,
-              }
-            : f
-        );
-        await safeSaveCm(project.id, {
-          ...cm,
-          stageForms: nextForms,
-          ...(recheckedContractRec && cm.draftWorkspace
-            ? {
-                draftWorkspace: {
-                  ...cm.draftWorkspace,
-                  inlineIssues: checkRowsToInlineIssues(recheckedContractRec.items),
-                  auditSummary: recheckedContractRec.summary,
-                },
-              }
-            : {}),
-          updatedAt: nowIso,
-          updatedByName: currentUser.name,
-        });
-      } else {
-        const syncedForms = syncRecheckedForms(cm.stageForms ?? []);
-        const syncedDraftWorkspace =
-          recheckedContractRec && cm.draftWorkspace
-            ? {
-                ...cm.draftWorkspace,
-                inlineIssues: checkRowsToInlineIssues(recheckedContractRec.items),
-                auditSummary: recheckedContractRec.summary,
-              }
-            : cm.draftWorkspace;
-
-        if (row.kind === 'BOQ') {
-          const snap = result.extractedSnapshot;
-          await safeSaveCm(project.id, {
-            ...cm,
-            stageForms: syncedForms,
-            ...(syncedDraftWorkspace ? { draftWorkspace: syncedDraftWorkspace } : {}),
-            winningQuotation: {
-              ...(cm.winningQuotation ?? { boqItems: [] }),
-              fileName: file.name,
-              fileUrl,
-              uploadedAt: nowIso,
-              uploadedByName: currentUser.name,
-              subtotal: snap?.subtotal ?? cm.winningQuotation?.subtotal,
-              vatRate: snap?.vatRate ?? cm.winningQuotation?.vatRate,
-              vatAmount: snap?.vatAmount ?? cm.winningQuotation?.vatAmount,
-              totalAfterVat: snap?.totalAfterVat ?? cm.winningQuotation?.totalAfterVat,
-              winningBidValue:
-                snap?.totalAfterVat ?? snap?.subtotal ?? cm.winningQuotation?.winningBidValue,
-              summary: result.summary,
-            },
-            updatedAt: nowIso,
-            updatedByName: currentUser.name,
-          });
-        } else if (row.kind === 'SETTLEMENT') {
-          await safeSaveCm(project.id, {
-            ...cm,
-            stageForms: syncedForms,
-            ...(syncedDraftWorkspace ? { draftWorkspace: syncedDraftWorkspace } : {}),
-            settlementSheetName: file.name,
-            settlementSheetUrl: fileUrl,
-            settlementSheetExtractedAt: nowIso,
-            settlementSheetSummary: result.summary,
-            updatedAt: nowIso,
-            updatedByName: currentUser.name,
-          });
-        } else if (row.kind === 'APPENDIX' && row.appendixRef) {
-          const nextAppendices = (cm.draftWorkspace?.appendices ?? []).map((ap) =>
-            ap.id === row.appendixRef!.id
-              ? { ...ap, fileName: file.name, fileUrl, updatedAt: nowIso, updatedByName: currentUser.name }
-              : ap
-          );
-          await safeSaveCm(project.id, {
-            ...cm,
-            stageForms: syncedForms,
-            draftWorkspace: {
-              ...(syncedDraftWorkspace ?? { content: '' }),
-              appendices: nextAppendices,
-            },
-            updatedAt: nowIso,
-            updatedByName: currentUser.name,
-          });
-        }
-      }
-
-      if (result.passed) {
-        setCheckNotice({
-          type: 'ok',
-          text: `✅ "${file.name}" đạt chuẩn 0 lỗi sau khi kiểm định 4 lớp (${result.charCount.toLocaleString('vi-VN')} ký tự).${recheckSuffix}`,
-        });
-      } else if (recheckSuffix) {
-        setCheckNotice({
-          type: 'ok',
-          text: `Đã kiểm định "${file.name}" — phát hiện ${result.totalErrors} cảnh báo.${recheckSuffix}`,
-        });
-      }
-    } catch (err) {
-      setCheckNotice({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Lỗi khi kiểm định tài liệu.',
-      });
-    } finally {
-      setCheckingRowId(null);
-      setCheckProgressMsg('');
-    }
-  };
-
-  const handleAddAppendix = async () => {
-    const title = newAppendixTitle.trim();
-    if (!title) return;
-    const nowIso = new Date().toISOString();
-    const existing = cm.draftWorkspace?.appendices ?? [];
-    const nextItem: ContractAppendixItem = {
-      id: `ap-${Date.now()}`,
-      order: existing.length + 1,
-      title,
-      sourceType: 'UPLOADED_FILE',
-      content: '',
-      updatedAt: nowIso,
-      updatedByName: currentUser.name,
-    };
+  const handleProjectBatchCompleted = async (res: BatchCrossAuditResult) => {
+    const snap = res.boqSnapshot;
+    if (!snap || (!snap.totalAfterVat && !snap.subtotal)) return;
     await safeSaveCm(project.id, {
       ...cm,
-      draftWorkspace: {
-        ...(cm.draftWorkspace ?? { content: '' }),
-        appendices: [...existing, nextItem],
+      winningQuotation: {
+        ...(cm.winningQuotation ?? { boqItems: [] }),
+        fileName: snap.fileName || cm.winningQuotation?.fileName,
+        uploadedAt: res.checkedAt,
+        uploadedByName: currentUser.name,
+        subtotal: snap.subtotal ?? cm.winningQuotation?.subtotal,
+        vatRate: snap.vatRate ?? cm.winningQuotation?.vatRate,
+        vatAmount: snap.vatAmount ?? cm.winningQuotation?.vatAmount,
+        totalAfterVat: snap.totalAfterVat ?? cm.winningQuotation?.totalAfterVat,
+        winningBidValue:
+          snap.totalAfterVat ?? snap.subtotal ?? cm.winningQuotation?.winningBidValue,
+        summary: res.summary,
       },
-      updatedAt: nowIso,
+      updatedAt: res.checkedAt,
       updatedByName: currentUser.name,
     });
-    setNewAppendixTitle('');
-    setShowAddAppendix(false);
-    setSelectedRowId(`app:${nextItem.id}`);
-  };
-
-  const handleAddStageForm = async () => {
-    const title = newStageFormTitle.trim();
-    if (!title) return;
-    const nowIso = new Date().toISOString();
-    const nextForm: ProjectPaymentStageForm = {
-      id: `form-${Date.now()}`,
-      phase: newStageFormPhase,
-      stageKey: newStageFormPhase === 'STAGE_3' ? 'SETTLEMENT' : 'PAYMENT_2',
-      stageLabel:
-        newStageFormPhase === 'STAGE_3' ? 'Đợt cuối — Quyết toán' : 'Đợt thanh toán',
-      title,
-      content: '',
-      checked: false,
-      updatedAt: nowIso,
-      updatedByName: currentUser.name,
-    };
-    await safeSaveCm(project.id, {
-      ...cm,
-      stageForms: [...(cm.stageForms ?? []), nextForm],
-      updatedAt: nowIso,
-      updatedByName: currentUser.name,
-    });
-    setNewStageFormTitle('');
-    setShowAddStageForm(false);
-    setSelectedRowId(`form:${nextForm.id}`);
-  };
-
-  const handleDownloadPdfReport = () => {
-    exportAuditReportPdfLight({
-      project,
-      clientName: matchedPartner?.partnerLegal?.companyName || matchedPartner?.partnerName || project.client,
-      docTitle: selectedRow.title,
-      fileName: selectedRow.fileName || selectedRow.title,
-      checkedAt: selectedRow.checkedAt,
-      summary: selectedRow.summary,
-      items: selectedRow.items,
-    });
-  };
-
-  const renderCheckRow = (row: CheckRowMeta) => {
-    const isSelected = selectedRow.id === row.id;
-    const isChecking = checkingRowId === row.id;
-    const hasFile = Boolean(row.fileName || row.checkedAt);
-
-    return (
-      <div
-        key={row.id}
-        onClick={() => setSelectedRowId(row.id)}
-        className={`flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-100 last:border-b-0 transition-colors cursor-pointer ${
-          isSelected ? 'bg-indigo-50/80 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50'
-        }`}
-      >
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-bold text-slate-900 truncate">{row.title}</div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
-            {isChecking ? (
-              <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
-                <Loader2 className="w-3 h-3 animate-spin" /> Đang kiểm định...
-              </span>
-            ) : row.auditPassed === true && hasFile ? (
-              <span className="font-bold text-emerald-700">✅ Đạt chuẩn</span>
-            ) : typeof row.errorCount === 'number' && row.errorCount > 0 ? (
-              <span className="font-bold text-amber-700">⚠️ Có {row.errorCount} lỗi</span>
-            ) : hasFile ? (
-              <span className="font-medium text-slate-500">Đã nộp</span>
-            ) : (
-              <span className="font-medium text-slate-400">Chưa nộp</span>
-            )}
-            {row.fileName && (
-              <span className="text-slate-400 truncate max-w-[150px]" title={row.fileName}>
-                {row.fileName}
-              </span>
-            )}
-          </div>
-          {extraReports[row.id]?.auditSnapshot &&
-            formatSnapshotCompactSummary(extraReports[row.id]?.auditSnapshot) && (
-              <div
-                className="mt-0.5 text-[10px] text-slate-500 truncate"
-                title={formatSnapshotDetailTooltip(extraReports[row.id]?.auditSnapshot)}
-              >
-                Gốc lưu: {formatSnapshotCompactSummary(extraReports[row.id]?.auditSnapshot)}
-              </div>
-            )}
-        </div>
-
-        <label
-          onClick={(e) => e.stopPropagation()}
-          className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-            isChecking
-              ? 'bg-slate-100 border-slate-200 text-slate-400 pointer-events-none'
-              : 'bg-white border-indigo-300 text-indigo-700 hover:bg-indigo-600 hover:text-white'
-          }`}
-        >
-          <Upload className="w-3 h-3" />
-          <span>Upload file</span>
-          <input
-            type="file"
-            accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
-            disabled={isChecking || checkingRowId !== null}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleCheckFileUpload(row, f);
-              e.target.value = '';
-            }}
-            className="hidden"
-          />
-        </label>
-      </div>
-    );
   };
 
   const stageTiles: {
@@ -4983,184 +4803,35 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
         />
       )}
 
-      {/* VIEW 3: CHECK 4 LỚP & XUẤT BÁO CÁO PDF NHẸ */}
+      {/* VIEW 3: CHECK CHÉO TỔNG HỢP & XUẤT BÁO CÁO PDF NHẸ */}
       {subView === 'CHECK' && (
-        <div className="space-y-3" data-testid="contract-check-view">
-          {(checkNotice || checkProgressMsg) && (
-            <div
-              className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center gap-2 ${
-                checkProgressMsg
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                  : checkNotice?.type === 'err'
-                  ? 'border-rose-200 bg-rose-50 text-rose-800'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              }`}
-            >
-              {checkProgressMsg ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>{checkProgressMsg}</span>
-                </>
-              ) : (
-                <span>{checkNotice?.text}</span>
-              )}
-            </div>
+        <BatchCrossCheckWorkspace
+          scopeKey={`project::${project.id}`}
+          testId="contract-check-view"
+          packageBadge={{
+            label: `${project.code ? `[${project.code}] ` : ''}${project.name}`,
+            tooltip: 'Kho hồ sơ kiểm tra chéo riêng của dự án này',
+          }}
+          project={project}
+          clientName={
+            matchedPartner?.partnerLegal?.companyName ||
+            matchedPartner?.partnerName ||
+            project.client
+          }
+          allProjects={allProjects}
+          partnerProfile={matchedPartner}
+          users={users}
+          changeNoticesCount={sortedChangeNotices.length}
+          entityDisplayLabel={
+            matchedPartner?.partnerLegal?.companyName ||
+            matchedPartner?.partnerName ||
+            project.client
+          }
+          entityTaxCode={sanitizeClientTaxCode(
+            matchedPartner?.partnerLegal?.taxCode || cm.clientTaxCode
           )}
-
-          {/* Dải trạng thái Gốc đối chiếu chéo 3 chiều trong dự án */}
-          {(() => {
-            const refBoq = extraReports[BOQ_ROW_ID]?.auditSnapshot;
-            const refContract = extraReports[MAIN_CONTRACT_ROW_ID]?.auditSnapshot;
-            const refSett = extraReports[SETTLEMENT_ROW_ID]?.auditSnapshot;
-            const refAccept = Object.values(extraReports).find(
-              (rec) => rec?.auditSnapshot?.role === 'ACCEPTANCE'
-            )?.auditSnapshot;
-            const refItems = [
-              { label: 'BOQ gốc', snap: refBoq },
-              { label: 'Hợp đồng', snap: refContract },
-              { label: 'Nghiệm thu', snap: refAccept },
-              { label: 'Quyết toán', snap: refSett },
-            ];
-            return (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-                <span className="font-bold text-slate-700">Đối chiếu chéo 3 chiều:</span>
-                {refItems.map((rf) => (
-                  <span
-                    key={rf.label}
-                    title={formatSnapshotDetailTooltip(rf.snap)}
-                    className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
-                  >
-                    {rf.snap ? '✓ ' : '○ '}
-                    {rf.label}
-                    {rf.snap ? ` (${formatSnapshotCompactSummary(rf.snap) || rf.snap.fileName})` : ''}
-                  </span>
-                ))}
-              </div>
-            );
-          })()}
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-5 space-y-3">
-              {/* Nhóm 1: Hợp đồng & Phụ lục */}
-              <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-                <div className="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
-                    <FileCheck2 className="w-3.5 h-3.5 text-indigo-300" />
-                    (1) Hợp đồng &amp; Phụ lục
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddAppendix((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200 hover:text-white cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Thêm phụ lục
-                  </button>
-                </div>
-
-                {showAddAppendix && (
-                  <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={newAppendixTitle}
-                      onChange={(e) => setNewAppendixTitle(e.target.value)}
-                      placeholder="Tên phụ lục (VD: Phụ lục 01 — Tiến độ)"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleAddAppendix()}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Lưu
-                    </button>
-                  </div>
-                )}
-
-                <div>
-                  {renderCheckRow(contractRow)}
-                  {appendixRows.map(renderCheckRow)}
-                </div>
-              </div>
-
-              {/* Nhóm 2: Hồ sơ nguồn đối chiếu */}
-              <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-                <div className="px-3.5 py-2.5 bg-slate-800 text-white flex items-center gap-1.5 text-xs font-extrabold">
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
-                  (2) Hồ sơ nguồn đối chiếu (BOQ, Quyết toán)
-                </div>
-                <div>{sourceRows.map(renderCheckRow)}</div>
-              </div>
-
-              {/* Nhóm 3: Form biểu nghiệm thu & thanh toán */}
-              <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-                <div className="px-3.5 py-2.5 bg-indigo-900 text-white flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
-                    <FileText className="w-3.5 h-3.5 text-indigo-200" />
-                    (3) Form nghiệm thu &amp; thanh toán ({stageFormRows.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddStageForm((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-200 hover:text-white cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Thêm form
-                  </button>
-                </div>
-
-                {showAddStageForm && (
-                  <div className="p-2.5 bg-slate-50 border-b border-slate-200 space-y-2">
-                    <input
-                      type="text"
-                      value={newStageFormTitle}
-                      onChange={(e) => setNewStageFormTitle(e.target.value)}
-                      placeholder="Tên form (VD: ĐNTT Đợt 2, BB Nghiệm thu 70%...)"
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                    />
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={newStageFormPhase}
-                        onChange={(e) =>
-                          setNewStageFormPhase(e.target.value as 'STAGE_2' | 'STAGE_3')
-                        }
-                        className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                      >
-                        <option value="STAGE_2">Thanh toán đợt</option>
-                        <option value="STAGE_3">Quyết toán / Thanh lý</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => void handleAddStageForm()}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold cursor-pointer"
-                      >
-                        Thêm
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {stageFormRows.length === 0 ? (
-                  <div className="px-4 py-5 text-center text-xs text-slate-500">
-                    Upload <strong>Hợp đồng chính</strong> để AI tự đề xuất danh sách form biểu, hoặc bấm <strong>+ Thêm form</strong>.
-                  </div>
-                ) : (
-                  <div>{stageFormRows.map(renderCheckRow)}</div>
-                )}
-              </div>
-            </div>
-
-            <AuditFourLayerTablePanel
-              title={selectedRow.title}
-              fileName={selectedRow.fileName}
-              checkedAt={selectedRow.checkedAt}
-              auditPassed={selectedRow.auditPassed}
-              summary={selectedRow.summary}
-              items={selectedRow.items}
-              changeNoticesCount={sortedChangeNotices.length}
-              emptyHint={`Bấm Upload file ở dòng "${selectedRow.title}" bên trái (.docx, .xlsx, .pdf, ảnh). AI sẽ đọc 100% nội dung (bao gồm mọi bảng biểu), đối chiếu chéo với kho DATA CĐT + BOQ/Quyết toán và hiển thị bảng cảnh báo 4 cột tại đây.`}
-              onDownloadPdf={handleDownloadPdfReport}
-            />
-          </div>
-        </div>
+          onBatchCompleted={handleProjectBatchCompleted}
+        />
       )}
     </div>
   );
