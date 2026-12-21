@@ -1554,26 +1554,40 @@ function getTopicLabelVi(topicId: string): string {
   return BILINGUAL_CLAUSE_TOPICS.find((t) => t.id === topicId)?.labelVi || topicId;
 }
 
-/** Nhận diện tiêu đề khối Bên A / Bên B rõ ràng (tránh lật nhầm từ câu văn mô tả trong điều khoản) */
+/**
+ * Kiểm tra dòng có phải là mốc bắt đầu khối Bên B (Nikkoh) thực sự hay không.
+ * TUYỆT ĐỐI KHÔNG dùng từ khóa "CONTRACTOR:" để tránh nhận nhầm Bên A (tổng thầu) thành Nikkoh.
+ */
+function isStrictPartyBMarker(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t || t.length > 220) return false;
+  return (
+    /\bBÊN\s*NHẬN\s*THẦU\b/i.test(t) ||
+    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?BÊN\s*B\s*(?:[:–(/-]|\s*$)/i.test(t) ||
+    /\bĐẠI\s*DIỆN\s*BÊN\s*B\b/i.test(t) ||
+    /^(?:[IVX\d]+[.)]\s*)?(?:FOR\s+AND\s+ON\s+BEHALF\s+OF\s+)?PARTY\s*B\s*(?:[:–(/-]|\s*$)/i.test(
+      t
+    ) ||
+    /\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*B\b/i.test(t) ||
+    /CÔNG\s*TY\s*CỔ\s*PHẦN\s*XÂY\s*DỰNG\s*(?:&|VÀ)\s*THƯƠNG\s*MẠI\s*NIKKOH/i.test(t) ||
+    /\bNIKKOH\s*(?:VIỆT\s*NAM|VIET\s*NAM|CONSTRUCTION)\b/i.test(t)
+  );
+}
+
+/** Nhận diện tiêu đề khối Bên A / Bên B rõ ràng (TUYỆT ĐỐI KHÔNG dùng CONTRACTOR: cho Bên B) */
 function detectStrictPartyHeader(text: string): OfflinePartySide {
   const t = (text || '').trim();
-  if (!t || t.length > 160) return 'NONE';
+  if (!t || t.length > 180) return 'NONE';
 
   const hasPartyA =
-    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?(?:BÊN\s*A|PARTY\s*A|EMPLOYER|CLIENT|CHỦ\s*ĐẦU\s*TƯ|BÊN\s*GIAO\s*THẦU)\b(?:\s*[:–(/-]|\s*$|\s+FOR\s+AND\s+ON\s+BEHALF)/i.test(
-      t
-    ) || /\bĐẠI\s*DIỆN\s*BÊN\s*A\b|\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*A\b/i.test(t);
-
-  const hasPartyB =
-    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?(?:BÊN\s*B|PARTY\s*B|BÊN\s*NHẬN\s*THẦU|CONTRACTOR)\b(?:\s*[:–(/-]|\s*$|\s+FOR\s+AND\s+ON\s+BEHALF)/i.test(
+    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?(?:BÊN\s*A|PARTY\s*A|EMPLOYER|CLIENT|CHỦ\s*ĐẦU\s*TƯ|BÊN\s*GIAO\s*THẦU|CONTRACTOR)\b(?:\s*[:–(/-]|\s*$|\s+FOR\s+AND\s+ON\s+BEHALF)/i.test(
       t
     ) ||
-    /\bĐẠI\s*DIỆN\s*BÊN\s*B\b|\bBÊN\s*NHẬN\s*THẦU\s*[:–(]|\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*B\b/i.test(
-      t
-    ) ||
-    /\b(?:CÔNG\s*TY\s*(?:CỔ\s*PHẦN|CP|TNHH)?\s*NIKKOH|NIKKOH\s*VIET\s*NAM|NIKKOH\s*VIỆT\s*NAM)\b/i.test(
+    /\bĐẠI\s*DIỆN\s*BÊN\s*A\b|\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*A\b|\bBÊN\s*A\s*[:–]/i.test(
       t
     );
+
+  const hasPartyB = isStrictPartyBMarker(t);
 
   if (hasPartyA && !hasPartyB) return 'A';
   if (hasPartyB && !hasPartyA) return 'B';
@@ -1725,6 +1739,25 @@ export function runOfflineRuleBasedDocumentCheck(params: {
   const nikkohBank = normalizeDigitsOnly(String(nikkohObj.bankAccount || ''));
   const nikkohRep = String(nikkohObj.representative || '').trim();
 
+  // Xác định mốc bắt đầu khối Bên B (Nikkoh) trong phần mở đầu hợp đồng.
+  // Mọi thông tin phía trên mốc này (trước khi vào Điều 1 / Article 1) TUYỆT ĐỐI thuộc về Bên A.
+  let firstClauseLineIdx = lines.length;
+  let partyBStartLineIdx = -1;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const ln = (lines[idx] || '').trim();
+    if (!ln) continue;
+    if (
+      firstClauseLineIdx === lines.length &&
+      /^(?:ĐIỀU|Điều|ARTICLE|Article)\s+1\b/i.test(ln)
+    ) {
+      firstClauseLineIdx = idx;
+      break;
+    }
+    if (partyBStartLineIdx === -1 && isStrictPartyBMarker(ln)) {
+      partyBStartLineIdx = idx;
+    }
+  }
+
   // Tách riêng bộ đếm điều khoản Việt / Anh để KHÔNG báo trùng lặp song ngữ ĐIỀU 1 vs ARTICLE 1
   const viClauseNumbersSeen = new Map<string, number>();
   const enClauseNumbersSeen = new Map<string, number>();
@@ -1735,7 +1768,10 @@ export function runOfflineRuleBasedDocumentCheck(params: {
   let vatFound = 0;
   let vatRateFound = 0;
   let totalFound = 0;
-  const installmentPcts: Array<{ label: string; pct: number; line: string; location: string }> = [];
+  let inPaymentTermsClause = false;
+  let hasRemainingValuePayment = false;
+  const viInstallmentPcts: Array<{ label: string; pct: number; line: string; location: string }> = [];
+  const enInstallmentPcts: Array<{ label: string; pct: number; line: string; location: string }> = [];
   const installmentMoneyChecks: Array<{
     label: string;
     pct: number;
@@ -1764,9 +1800,19 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     const seg = segmentText.trim();
     if (!seg) return;
 
-    // Tuyệt đối không kiểm tra thông tin Nikkoh trên đoạn thuộc Bên A / ADM / ĐẠI DIỆN BÊN A
-    const effectiveSide: OfflinePartySide =
-      side === 'B' && textBelongsToClientNotNikkoh(seg) ? 'A' : side;
+    const lineIdx = lineNo - 1;
+    // Mọi dòng nằm trong phần mở đầu PHÍA TRƯỚC mốc Bên B (trừ ô bảng ghi rõ Bên B / Nikkoh) đều thuộc Bên A
+    const isStrictlyBeforePartyBInPreamble =
+      lineIdx < firstClauseLineIdx &&
+      (partyBStartLineIdx === -1 || lineIdx < partyBStartLineIdx) &&
+      !isStrictPartyBMarker(seg);
+
+    // Tuyệt đối không kiểm tra thông tin Nikkoh trên đoạn thuộc Bên A / phía trên mốc Bên B
+    const effectiveSide: OfflinePartySide = isStrictlyBeforePartyBInPreamble
+      ? 'A'
+      : side === 'B' && textBelongsToClientNotNikkoh(seg)
+      ? 'A'
+      : side;
 
     const taxMatch = seg.match(/(?:MST|Mã\s*số\s*thuế|Tax\s*code)[^0-9]{0,18}(\d[\d\s-]{8,16}\d)/i);
     if (taxMatch) {
@@ -1897,6 +1943,27 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       // Sang điều khoản nội dung mới -> thoát khối pháp nhân Bên A / Bên B để không bắt nhầm trong nội dung điều khoản
       currentParty = 'NONE';
       tableColParty = [];
+
+      // Chỉ bật quét tỷ lệ % thanh toán bên trong Điều khoản Giá trị / Phương thức thanh toán (thường là Điều 3)
+      const headingTitleCheck = (
+        (inlineViMatch ? inlineViMatch[2] : '') +
+        ' ' +
+        (inlineEnMatch ? inlineEnMatch[2] : '') +
+        ' ' +
+        (startViHeading?.[3] || '') +
+        ' ' +
+        (startEnHeading?.[3] || '')
+      ).trim();
+      const isPenaltyOrWarrantyHeading =
+        /bảo\s*hành|phạt\s*vi\s*phạm|chế\s*tài|bồi\s*thường|bất\s*khả\s*kháng|tranh\s*chấp|warranty|penalty|breach|force\s*majeure|dispute/i.test(
+          headingTitleCheck
+        );
+      const isPaymentHeading =
+        !isPenaltyOrWarrantyHeading &&
+        /thanh\s*toán|phương\s*thức\s*thanh\s*toán|giá\s*trị\s*hợp\s*đồng|giá\s*hợp\s*đồng|tạm\s*ứng|payment|terms\s*of\s*payment|contract\s*price|contract\s*value/i.test(
+          headingTitleCheck
+        );
+      inPaymentTermsClause = isPaymentHeading;
 
       if (startViHeading && /^\d+$/.test(startViHeading[2])) {
         const numKey = startViHeading[2];
@@ -2102,35 +2169,53 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       }
     }
 
-    // Theo dõi tỷ lệ % & số tiền tương ứng của các đợt tạm ứng / thanh toán
-    const pctMatch = trimmed.match(
-      /(?:đợt\s*(\d)|tạm\s*ứng|quyết\s*toán|lần\s*(\d)|advance|deposit|installment)[^%\n]{0,55}?(\d{1,3}(?:[.,]\d+)?)\s*%/i
-    );
-    if (pctMatch && !/bảo\s*hành|phạt|penalty|vat|gtgt/i.test(trimmed)) {
-      const pct = Number(pctMatch[3].replace(',', '.'));
-      if (pct > 0 && pct <= 100) {
-        installmentPcts.push({
-          label: pctMatch[0].slice(0, 40),
-          pct,
-          line: trimmed.slice(0, 200),
-          location: `${currentSection} (Dòng ${i + 1})`,
-        });
+    // Theo dõi tỷ lệ % & số tiền CHỈ bên trong Điều khoản Phương thức thanh toán (tránh cộng nhầm 0.05%/ngày tiền phạt hay 5% bảo hành)
+    if (inPaymentTermsClause) {
+      if (
+        /giá\s*trị\s*còn\s*lại|số\s*tiền\s*còn\s*lại|phần\s*còn\s*lại|còn\s*lại\s*của\s*hợp\s*đồng|remaining\s*(?:contract\s*)?(?:value|amount|balance)|the\s*balance\s*of\s*(?:the\s*)?contract/i.test(
+          trimmed
+        )
+      ) {
+        hasRemainingValuePayment = true;
+      }
 
-        // Tìm số tiền ghi kèm ở cùng dòng (ưu tiên số tiền nhỏ hơn tổng giá trị HĐ)
-        const amtMatchesOnLine = trimmed.match(/(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)/g);
-        if (amtMatchesOnLine && amtMatchesOnLine.length > 0 && pct < 100) {
-          const parsedAmts = amtMatchesOnLine
-            .map((m) => ({ raw: m, val: parseVnMoneyToken(m) }))
-            .filter((x) => x.val >= 100_000);
-          const candidate = parsedAmts[parsedAmts.length - 1];
-          if (candidate) {
-            installmentMoneyChecks.push({
-              label: pctMatch[0].slice(0, 50),
-              pct,
-              statedAmount: candidate.val,
-              line: trimmed.slice(0, 240),
-              location: `${currentSection} (Dòng ${i + 1})`,
-            });
+      const isNonInstallmentRate =
+        /bảo\s*hành|phạt|chậm\s*trả|chậm\s*thanh\s*toán|lãi\s*suất|lãi\s*chậm|penalty|liquidated|late\s*(?:payment|interest)|interest|default\s*rate|vat|gtgt|\/\s*(?:ngày|day|tháng|month|năm|year)|mỗi\s*ngày|per\s*day|per\s*annum/i.test(
+          trimmed
+        );
+      const pctMatch = trimmed.match(
+        /(?:đợt\s*(\d)|tạm\s*ứng|thanh\s*toán|quyết\s*toán|lần\s*(\d)|advance|deposit|installment|final\s*payment)[^%\n]{0,55}?(\d{1,3}(?:[.,]\d+)?)\s*%/i
+      );
+      if (pctMatch && !isNonInstallmentRate) {
+        const pct = Number(pctMatch[3].replace(',', '.'));
+        // Bỏ qua các tỷ lệ quá nhỏ (< 1%, ví dụ 0.05%/ngày là tiền phạt chậm thanh toán)
+        if (pct >= 1 && pct <= 100) {
+          const isEnLine = /\b(?:advance|deposit|installment|final\s*payment|payment)\b/i.test(trimmed) &&
+            !/[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i.test(trimmed);
+          const targetBucket = isEnLine ? enInstallmentPcts : viInstallmentPcts;
+          targetBucket.push({
+            label: pctMatch[0].slice(0, 40),
+            pct,
+            line: trimmed.slice(0, 200),
+            location: `${currentSection} (Dòng ${i + 1})`,
+          });
+
+          // Tìm số tiền ghi kèm ở cùng dòng
+          const amtMatchesOnLine = trimmed.match(/(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)/g);
+          if (amtMatchesOnLine && amtMatchesOnLine.length > 0 && pct < 100) {
+            const parsedAmts = amtMatchesOnLine
+              .map((m) => ({ raw: m, val: parseVnMoneyToken(m) }))
+              .filter((x) => x.val >= 100_000);
+            const candidate = parsedAmts[parsedAmts.length - 1];
+            if (candidate) {
+              installmentMoneyChecks.push({
+                label: pctMatch[0].slice(0, 50),
+                pct,
+                statedAmount: candidate.val,
+                line: trimmed.slice(0, 240),
+                location: `${currentSection} (Dòng ${i + 1})`,
+              });
+            }
           }
         }
       }
@@ -2278,10 +2363,14 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     }
   }
 
-  // Đối chiếu tổng % các đợt thanh toán
+  // Đối chiếu tổng % các đợt thanh toán (chỉ trong Điều khoản Phương thức thanh toán, tách riêng VI/EN)
+  const installmentPcts =
+    viInstallmentPcts.length > 0 ? viInstallmentPcts : enInstallmentPcts;
   if (installmentPcts.length >= 2) {
-    const pctSum = installmentPcts.reduce((acc, it) => acc + it.pct, 0);
-    if (pctSum !== 100 && pctSum >= 50 && pctSum <= 150) {
+    const pctSum = Math.round(installmentPcts.reduce((acc, it) => acc + it.pct, 0) * 100) / 100;
+    // Nếu có cụm "thanh toán giá trị còn lại của hợp đồng" / "remaining contract value" thì đợt cuối = 100% - tổng các đợt trước
+    const coveredByRemaining = hasRemainingValuePayment && pctSum > 0 && pctSum < 100;
+    if (!coveredByRemaining && pctSum !== 100 && pctSum >= 50 && pctSum <= 150) {
       pushUnique(mismatchErrors, {
         location: 'Điều khoản Thanh toán (Tổng %)',
         excerpt: `Các đợt phát hiện: ${installmentPcts.map((x) => `${x.pct}%`).join(' + ')} = ${pctSum}%`,
@@ -2400,6 +2489,12 @@ async function callAnalyzeDocumentApi<T>(payload: {
     if (groqRes.ok && groqRes.data) {
       return { ok: true, data: groqRes.data };
     }
+    // Nếu trình duyệt gọi trực tiếp bị lỗi mạng/CORS -> tự chuyển tiếp qua /api/gemini-analyze để server gọi Groq
+    payload.onProgress?.({
+      stage: 'analyzing',
+      message: 'Đang chuyển tiếp yêu cầu Groq AI qua máy chủ /api/gemini-analyze...',
+      percent: 68,
+    });
   }
 
   // Fallback qua backend proxy /api/gemini-analyze (server cũng ưu tiên Groq gsk_ trước & không bao giờ trả 402)
