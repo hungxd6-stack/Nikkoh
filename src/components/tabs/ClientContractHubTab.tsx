@@ -618,9 +618,7 @@ function branchToPartnerLegal(branch: ClientLegalBranchRecord, fallbackName: str
 // ĐỒNG BỘ TRỰC TIẾP KHO 🗄️ DATA CHỦ ĐẦU TƯ TRÊN BẢNG RIÊNG `chu_dau_tu` (SUPABASE)
 // - Đọc / ghi / xóa trực tiếp trên bảng `chu_dau_tu` (id, ten_cdt, ma_so_thue,
 //   du_lieu_chi_tiet, updated_at) dùng chung toàn công ty (Giám đốc, Kế toán, PM)
-// - Tuyệt đối KHÔNG lấy dữ liệu từ bảng đối tác đầu vào / thợ nhân công (`khach_hang`)
-// - Tự động di chuyển 1 lần các CĐT cũ từ localStorage + tên CĐT trong `du_an`
-//   vào bảng `chu_dau_tu` nếu bảng đang trống
+// - Tuyệt đối KHÔNG lấy hay tự đổ dữ liệu từ `khach_hang` / `contractWorkflow` vào `chu_dau_tu`
 // ============================================================================
 const LEGACY_CLIENT_STORAGE_PREFIXES = [
   'nikkoh_client_master_data',
@@ -631,14 +629,18 @@ const LEGACY_CLIENT_STORAGE_PREFIXES = [
 const PARTNER_KB_LOCAL_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';
 
 let legacyLocalRecoveryDone = false;
-let chuDauTuInitialMigrationDone = false;
 let chuDauTuSyncedFromSupabase = false;
 let lastSharedPullAtMs = 0;
 let sharedPullInFlight: Promise<boolean> | null = null;
 
+function isAllowedChuDauTuProfileId(id?: string): boolean {
+  if (!id) return false;
+  return id.startsWith('cdt-') || id.startsWith('partner-kb-');
+}
+
 function isPollutedInputPartnerProfile(profile: PartnerKnowledgeProfileWithBranches): boolean {
   if (!profile || !profile.id) return true;
-  if (profile.id.startsWith('kh-supabase-')) return true;
+  if (!isAllowedChuDauTuProfileId(profile.id)) return true;
   if (profile.partnerType && profile.partnerType !== 'CLIENT') return true;
   return false;
 }
@@ -1282,93 +1284,6 @@ async function pushSharedClientDataToSupabase(options?: {
   return upsertChuDauTuBatch(list);
 }
 
-function buildOneTimeMigrationClientsForChuDauTu(
-  projects: Project[] | undefined,
-  actorName?: string
-): PartnerKnowledgeProfileWithBranches[] {
-  // 1. Khôi phục các khóa localStorage cũ (1 lần/phiên)
-  recoverAndMergeLegacyClientDataFromLocalStorage(actorName);
-
-  const hiddenKeys = loadHiddenClientKeys();
-  const branchesMap = loadClientBranchesMap();
-  const localCleanProfiles = (
-    loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
-  ).filter((p) => !isPollutedInputPartnerProfile(p));
-
-  const deduped: PartnerKnowledgeProfileWithBranches[] = [];
-
-  const registerCandidate = (candidate: PartnerKnowledgeProfileWithBranches) => {
-    const cleanName = (candidate.partnerLegal?.companyName || candidate.partnerName || '').trim();
-    const key = normalizeClientKey(cleanName);
-    if (!key || hiddenKeys.has(key)) return;
-    const altKey = normalizeClientKey(candidate.partnerName);
-    if (altKey && hiddenKeys.has(altKey)) return;
-
-    const candTax = normalizeTaxDigitsForMerge(candidate.partnerLegal?.taxCode);
-    const existingIdx = deduped.findIndex((cur) => {
-      const curTax = normalizeTaxDigitsForMerge(cur.partnerLegal?.taxCode);
-      if (candTax && curTax && candTax === curTax) return true;
-      return namesLikelySameClient(
-        cur.partnerLegal?.companyName || cur.partnerName,
-        cleanName
-      );
-    });
-
-    const enriched = enrichProfileWithLocalBranches(
-      {
-        ...candidate,
-        partnerType: 'CLIENT',
-        partnerLegal: {
-          ...(candidate.partnerLegal ?? {}),
-          companyName: cleanName,
-          taxCode: sanitizeClientTaxCode(candidate.partnerLegal?.taxCode),
-        },
-        updatedByName: candidate.updatedByName || actorName,
-      },
-      actorName
-    );
-
-    if (existingIdx >= 0) {
-      deduped[existingIdx] = mergeTwoPartnerProfiles(deduped[existingIdx], enriched);
-    } else {
-      deduped.push(enriched);
-    }
-  };
-
-  for (const lp of localCleanProfiles) {
-    registerCandidate(lp);
-  }
-
-  // 2. Gom thêm tên CĐT từ bảng du_an (chỉ khi bảng chu_dau_tu đang trống)
-  const nowIso = new Date().toISOString();
-  for (const proj of projects ?? []) {
-    const rawName = (proj.client || '').trim();
-    const key = normalizeClientKey(rawName);
-    if (!key || hiddenKeys.has(key)) continue;
-    const taxCode = sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode);
-    const branchList = branchesMap[key] ?? [];
-    registerCandidate({
-      id: `cdt-${key.slice(0, 48)}`,
-      partnerName: rawName,
-      partnerType: 'CLIENT',
-      partnerLegal: {
-        companyName: rawName,
-        taxCode,
-      },
-      nikkohLegal: { ...DEFAULT_NIKKOH_LEGAL_INFO },
-      signatories: [],
-      changeNotices: [],
-      templates: [],
-      referenceStandards: [],
-      legalBranches: branchList.length > 0 ? branchList : undefined,
-      updatedAt: nowIso,
-      updatedByName: actorName,
-    });
-  }
-
-  return deduped;
-}
-
 async function pullLatestSharedClientDataFromSupabase(options?: {
   force?: boolean;
   actorName?: string;
@@ -1394,44 +1309,32 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
       }
 
       // 1. Đọc trực tiếp toàn bộ danh sách từ bảng riêng `chu_dau_tu` trên Supabase
+      //    (chỉ giữ bản ghi hợp lệ có id bắt đầu bằng `cdt-` hoặc `partner-kb-`)
       const res = await fetchChuDauTuList();
       if (!res.ok) {
         lastSharedPullAtMs = Date.now();
         return false;
       }
 
-      let authoritativeProfiles: PartnerKnowledgeProfileWithBranches[] = res.data.map((p) => ({
-        ...p,
-        partnerType: 'CLIENT',
-        partnerLegal: {
-          ...(p.partnerLegal ?? {}),
-          companyName: (p.partnerLegal?.companyName || p.partnerName || '').trim(),
-          taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode),
-        },
-        nikkohLegal:
-          p.nikkohLegal && Object.keys(p.nikkohLegal).length > 0
-            ? p.nikkohLegal
-            : { ...DEFAULT_NIKKOH_LEGAL_INFO },
-      }));
-
-      // 2. Nếu bảng `chu_dau_tu` đang trống: tự động di chuyển 1 lần các CĐT cũ từ localStorage + du_an
-      if (authoritativeProfiles.length === 0 && !chuDauTuInitialMigrationDone) {
-        chuDauTuInitialMigrationDone = true;
-        const migrated = buildOneTimeMigrationClientsForChuDauTu(
-          options?.projects,
-          options?.actorName
-        );
-        if (migrated.length > 0) {
-          const batchRes = await upsertChuDauTuBatch(migrated);
-          if (batchRes.ok) {
-            authoritativeProfiles = migrated;
-          }
-        }
-      }
+      const authoritativeProfiles: PartnerKnowledgeProfileWithBranches[] = res.data
+        .filter((p) => isAllowedChuDauTuProfileId(p.id))
+        .map((p) => ({
+          ...p,
+          partnerType: 'CLIENT',
+          partnerLegal: {
+            ...(p.partnerLegal ?? {}),
+            companyName: (p.partnerLegal?.companyName || p.partnerName || '').trim(),
+            taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode),
+          },
+          nikkohLegal:
+            p.nikkohLegal && Object.keys(p.nikkohLegal).length > 0
+              ? p.nikkohLegal
+              : { ...DEFAULT_NIKKOH_LEGAL_INFO },
+        }));
 
       chuDauTuSyncedFromSupabase = true;
 
-      // 3. Đồng bộ toàn bộ danh sách chi nhánh / chủ thể từ bảng `chu_dau_tu` về cache cục bộ
+      // 2. Đồng bộ toàn bộ danh sách chi nhánh / chủ thể từ bảng `chu_dau_tu` về cache cục bộ
       const nextBranchesMap: Record<string, ClientLegalBranchRecord[]> = {};
       for (const prof of authoritativeProfiles) {
         const branches = prof.legalBranches ?? [];
@@ -1445,8 +1348,8 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
       }
       saveClientBranchesMap(nextBranchesMap);
 
-      // 4. Ghi đè cache cục bộ bằng đúng dữ liệu sạch từ bảng `chu_dau_tu`
-      // (tự động loại sạch mọi bản ghi đối tác đầu vào / thợ nhân công từ bảng `khach_hang` cũ)
+      // 3. Ghi đè cache cục bộ bằng đúng danh sách từ bảng `chu_dau_tu`
+      //    (khi bảng trống giữ nguyên danh sách trống, tuyệt đối không tự đổ dữ liệu bẩn vào `chu_dau_tu`)
       replaceLocalPartnerKnowledgeCache(authoritativeProfiles);
 
       lastSharedPullAtMs = Date.now();
@@ -4566,7 +4469,12 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   const clientOptions = useMemo<MergedClientDropdownOption[]>(() => {
     const kbProfiles = (
       loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
-    ).filter((p) => !isPollutedInputPartnerProfile(p));
+    ).filter(
+      (p) =>
+        Boolean(p?.id) &&
+        (p.id.startsWith('cdt-') || p.id.startsWith('partner-kb-')) &&
+        !isPollutedInputPartnerProfile(p)
+    );
 
     type RawEntry = {
       name: string;
@@ -4595,8 +4503,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       });
     }
 
-    // Chỉ lấy bổ sung từ `allProjects` khi chưa đồng bộ xong bảng `chu_dau_tu` (offline/chưa kết nối)
-    if (!chuDauTuSyncedFromSupabase) {
+    // Chỉ lấy thêm tên `project.client` từ `allProjects` để hiển thị trong dropdown nếu bảng `chu_dau_tu` chưa có dữ liệu
+    // (chỉ hiển thị, tuyệt đối không tự ghi đè vào bảng `chu_dau_tu`)
+    if (rawEntries.length === 0) {
       for (const proj of allProjects) {
         const name = (proj.client || '').trim();
         const key = normalizeClientKey(name);
