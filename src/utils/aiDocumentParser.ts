@@ -2341,6 +2341,64 @@ function classifySpreadsheetHeaderField(
 }
 
 /**
+ * Định dạng trực tiếp giá trị số gốc (`cell.v`) từ ô Excel thành chuỗi số chuẩn
+ * dùng dấu chấm thập phân (TUYỆT ĐỐI KHÔNG dùng chuỗi định dạng hiển thị `cell.w`).
+ */
+function formatExcelRawNumber(val: number): string {
+  if (!Number.isFinite(val)) return '';
+  if (Object.is(val, -0)) return '0';
+  if (Number.isInteger(val)) return String(val);
+  // Khử nhiễu số thực IEEE-754 (VD: 24.832000000000004 -> "24.832", 10.730000000000001 -> "10.73")
+  if (Math.abs(val) < 1e12) {
+    return String(Number(val.toPrecision(12)));
+  }
+  return String(val);
+}
+
+/**
+ * Đọc giá trị chuỗi an toàn từ một ô Excel (`XLSX.CellObject`):
+ * - Nếu `typeof cell.v === 'number'` (trừ ô ngày tháng & phần trăm `%`), BẮT BUỘC trả về
+ *   trực tiếp giá trị số gốc `cell.v` để không bao giờ bị biến `24.832` thành `24832`.
+ */
+function readExcelCellRawText(
+  cell: XLSX.CellObject | undefined,
+  fallbackVal?: unknown
+): string {
+  if (cell) {
+    if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+      const wStr = typeof cell.w === 'string' ? cell.w.trim() : '';
+      const rawFmt = typeof cell.z === 'string' ? cell.z : '';
+      const cleanFmt = rawFmt.replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '');
+      const isDateCell =
+        wStr.length > 0 &&
+        /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(wStr) &&
+        /[ymd]/i.test(cleanFmt);
+      const isPercentCell =
+        wStr.length > 0 && /%$/.test(wStr) && /%/.test(cleanFmt);
+      if (isDateCell || isPercentCell) {
+        return wStr;
+      }
+      return formatExcelRawNumber(cell.v);
+    }
+    if (typeof cell.v === 'boolean') {
+      return cell.v ? 'TRUE' : 'FALSE';
+    }
+    if (cell.v instanceof Date && !Number.isNaN(cell.v.getTime())) {
+      const y = cell.v.getFullYear();
+      const m = String(cell.v.getMonth() + 1).padStart(2, '0');
+      const d = String(cell.v.getDate()).padStart(2, '0');
+      return `${d}/${m}/${y}`;
+    }
+    const textVal = cell.v ?? cell.w ?? fallbackVal ?? '';
+    return String(textVal);
+  }
+  if (typeof fallbackVal === 'number' && Number.isFinite(fallbackVal)) {
+    return formatExcelRawNumber(fallbackVal);
+  }
+  return String(fallbackVal ?? '');
+}
+
+/**
  * Đọc Excel (.xlsx / .xls / .csv) giữ nguyên công thức, cấu trúc cột BOQ/Quyết toán
  * VÀ tự động phát hiện các ô tô màu nền highlight qua xl/styles.xml + xl/worksheets/sheet*.xml.
  */
@@ -2371,7 +2429,7 @@ export async function extractSpreadsheetWithHighlights(
     const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
       header: 1,
       defval: '',
-      raw: false,
+      raw: true,
     });
 
     // Tìm dòng header bảng BOQ / Quyết toán (dòng có >= 3 cột khớp từ khóa)
@@ -2473,7 +2531,7 @@ export async function extractSpreadsheetWithHighlights(
               if (!color) continue;
               const cellRef = rMatch[1];
               const cellObj = sheet[cellRef] as XLSX.CellObject | undefined;
-              const valStr = String(cellObj?.w ?? cellObj?.v ?? '').trim();
+              const valStr = readExcelCellRawText(cellObj).trim();
               if (!valStr || valStr.length < 2) continue;
               const key = `${sheetName}::${cellRef}::${valStr.toLowerCase()}`;
               if (seenHl.has(key)) continue;
@@ -2834,7 +2892,7 @@ function isSpreadsheetFileName(nameOrUrl: string): boolean {
  * - Ưu tiên tối đa 3 sheet hợp lệ đầu tiên và xóa sạch mọi dòng trống/cột trống thừa (,,,).
  */
 export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
-  const workbook = XLSX.read(buf, { type: 'array' });
+  const workbook = XLSX.read(buf, { type: 'array', cellNF: true });
   const sheetMeta = workbook.Workbook?.Sheets ?? [];
 
   const allCandidates = workbook.SheetNames.map((name, idx) => {
@@ -2873,25 +2931,23 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
     const sheetRange = sheet['!ref']
       ? XLSX.utils.decode_range(sheet['!ref'])
       : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
-    const startRowOffset = sheetRange.s.r;
-
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-      header: 1,
-      defval: '',
-      blankrows: true,
-      raw: false,
-    });
+    const startRow = sheetRange.s.r;
+    const endRow = sheetRange.e.r;
+    const startCol = sheetRange.s.c;
+    const endCol = sheetRange.e.c;
 
     const cleanedLines: string[] = [];
-    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-      const row = rows[rIdx];
-      if (!Array.isArray(row)) continue;
-      const cells = row.map((cell) =>
-        String(cell ?? '')
+    for (let r = startRow; r <= endRow; r++) {
+      const cells: string[] = [];
+      for (let c = startCol; c <= endCol; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cellObj = sheet[addr] as XLSX.CellObject | undefined;
+        const rawText = readExcelCellRawText(cellObj)
           .replace(/[\r\n]+/g, ' ')
           .replace(/\s+/g, ' ')
-          .trim()
-      );
+          .trim();
+        cells.push(rawText);
+      }
       // Chỉ cắt cột trống ở CUỐI hàng để giữ nguyên 100% vị trí cột A/B/C... khớp với dòng tiêu đề
       while (cells.length > 0 && !cells[cells.length - 1]) {
         cells.pop();
@@ -2899,7 +2955,7 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
       if (cells.length === 0 || !cells.some((c) => c.length > 0)) continue;
       const line = cells.join(' | ').trim();
       if (!line || /^[,;\-|\s]+$/.test(line)) continue;
-      const excelRowNumber = startRowOffset + rIdx + 1;
+      const excelRowNumber = r + 1;
       cleanedLines.push(`[ROW:${excelRowNumber}] ${line}`);
     }
 

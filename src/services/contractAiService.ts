@@ -1376,29 +1376,79 @@ function normalizeDigitsOnly(raw: string): string {
   return (raw || '').replace(/\D/g, '');
 }
 
-function parseVnMoneyToken(raw: string): number {
-  const cleaned = (raw || '').replace(/[^\d.,]/g, '').trim();
-  if (!cleaned) return 0;
-  // Format VN: 1.234.567 hoặc 1,234,567 hoặc 1.234.567,00
-  const onlyDotsAndCommas = cleaned.match(/[.,]/g)?.length ?? 0;
-  let normalized = cleaned;
-  if (onlyDotsAndCommas >= 2) {
-    const lastComma = cleaned.lastIndexOf(',');
-    const lastDot = cleaned.lastIndexOf('.');
-    const decPos = Math.max(lastComma, lastDot);
-    const tailLen = cleaned.length - decPos - 1;
-    if (tailLen === 2) {
-      normalized = cleaned.slice(0, decPos).replace(/[.,]/g, '') + '.' + cleaned.slice(decPos + 1);
-    } else {
-      normalized = cleaned.replace(/[.,]/g, '');
-    }
-  } else if (onlyDotsAndCommas === 1) {
-    const sepPos = Math.max(cleaned.indexOf(','), cleaned.indexOf('.'));
-    const tailLen = cleaned.length - sepPos - 1;
-    normalized = tailLen === 3 ? cleaned.replace(/[.,]/g, '') : cleaned.replace(',', '.');
+function detectCommaThousandsContext(text: string): boolean {
+  if (!text) return false;
+  // Khớp các số ngăn cách hàng nghìn bằng dấu phẩy như 675,000 | 16,761,600 | 1,234.56
+  return /(?:^|[^\d.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[^\d]|$)/.test(text);
+}
+
+/**
+ * Chuẩn hóa chuyển đổi chuỗi số hoặc giá trị số thành `number`:
+ * - Nếu đầu vào đã là `number` -> dùng trực tiếp.
+ * - Nếu chuỗi hoặc ngữ cảnh dùng dấu phẩy `,` ngăn cách hàng nghìn (VD: `675,000`, `16,761,600`)
+ *   thì dấu chấm `.` LUÔN là dấu thập phân (`24.832` -> `24.832`, `10.730` -> `10.73`, KHÔNG xóa dấu chấm).
+ * - Nếu `preferDecimalSingleDot = true` (mặc định cho cột Số lượng `SL`/`Qty`), 1 dấu chấm `.`
+ *   duy nhất (VD: `24.832`, `126.832`, `10.730`) LUÔN là dấu thập phân.
+ */
+function parseNumericValue(
+  raw: string | number,
+  options?: { useCommaThousands?: boolean; preferDecimalSingleDot?: boolean }
+): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
   }
+  const s = (raw || '').trim();
+  if (!s) return 0;
+  const isParenNeg = /^\s*\(.*\)\s*$/.test(s);
+  const isMinusNeg = /^\s*[-−–]/.test(s);
+  const cleaned = s.replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return 0;
+
+  const dotCount = (cleaned.match(/\./g) || []).length;
+  const commaCount = (cleaned.match(/,/g) || []).length;
+  let normalized = cleaned;
+
+  if (dotCount > 0 && commaCount > 0) {
+    // Dấu xuất hiện cuối cùng là dấu thập phân
+    if (cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')) {
+      normalized = cleaned.replace(/,/g, '');
+    } else {
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    }
+  } else if (dotCount > 1) {
+    // Nhiều dấu chấm -> ngăn cách hàng nghìn kiểu VN (16.761.600)
+    normalized = cleaned.replace(/\./g, '');
+  } else if (commaCount > 1) {
+    // Nhiều dấu phẩy -> ngăn cách hàng nghìn kiểu EN (16,761,600)
+    normalized = cleaned.replace(/,/g, '');
+  } else if (dotCount === 1) {
+    const tailLen = cleaned.length - cleaned.indexOf('.') - 1;
+    if (options?.useCommaThousands || options?.preferDecimalSingleDot || tailLen !== 3) {
+      // Giữ nguyên dấu chấm thập phân (24.832 -> 24.832, 10.730 -> 10.73)
+      normalized = cleaned;
+    } else {
+      // Ngữ cảnh VN không có dấu phẩy nghìn và đúng 3 số sau dấu chấm (VD: 675.000)
+      normalized = cleaned.replace(/\./g, '');
+    }
+  } else if (commaCount === 1) {
+    const tailLen = cleaned.length - cleaned.indexOf(',') - 1;
+    if (options?.useCommaThousands && tailLen === 3) {
+      normalized = cleaned.replace(/,/g, '');
+    } else if (tailLen === 3 && !options?.preferDecimalSingleDot) {
+      normalized = cleaned.replace(/,/g, '');
+    } else {
+      normalized = cleaned.replace(',', '.');
+    }
+  }
+
   const num = Number(normalized);
-  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
+  if (!Number.isFinite(num)) return 0;
+  return isParenNeg || isMinusNeg ? -num : num;
+}
+
+function parseVnMoneyToken(raw: string, useCommaThousands = false): number {
+  const num = Math.abs(parseNumericValue(raw, { useCommaThousands }));
+  return Number.isFinite(num) && num > 0 ? (useCommaThousands && !Number.isInteger(num) ? num : Math.round(num)) : 0;
 }
 
 function normalizeSimpleCompare(text: string): string {
@@ -1742,7 +1792,7 @@ function normalizeBoqExactLabel(raw: string): string {
     .trim();
 }
 
-function parseBoqSignedMoneyCell(raw: string): number | null {
+function parseBoqSignedMoneyCell(raw: string, useCommaThousands = false): number | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
   if (/^[-–—]$/.test(trimmed)) return 0;
@@ -1764,19 +1814,19 @@ function parseBoqSignedMoneyCell(raw: string): number | null {
     .trim();
   if (!unsigned || /\s/.test(unsigned)) return null;
   if (/^0(?:[.,]0+)?$/.test(unsigned)) return 0;
-  const mag = parseVnMoneyToken(unsigned);
+  const mag = Math.abs(parseNumericValue(unsigned, { useCommaThousands }));
   if (!Number.isFinite(mag)) return null;
   return isParenNeg || isMinusNeg ? -mag : mag;
 }
 
-function parseBoqExplicitQtyCell(raw: string): number | null {
+function parseBoqExplicitQtyCell(raw: string, useCommaThousands = false): number | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
   if (/^[-–—]$/.test(trimmed)) return 0;
   if (/%/.test(trimmed)) return null;
   if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(trimmed)) return null;
   if (/^0(?:[.,]0+)?$/.test(trimmed)) return 0;
-  const val = parseBoqQtyCell(trimmed);
+  const val = parseBoqQtyCell(trimmed, useCommaThousands);
   return val > 0 ? val : null;
 }
 
@@ -1840,7 +1890,7 @@ function normalizeBoqUnitKey(rawUnit: string): string {
   return '';
 }
 
-function parseBoqPureMoneyCell(raw: string): number {
+function parseBoqPureMoneyCell(raw: string, useCommaThousands = false): number {
   const trimmed = (raw || '').trim();
   if (!trimmed) return 0;
   // Reject %, dates, ratios, specs with letters other than currency suffixes
@@ -1855,7 +1905,7 @@ function parseBoqPureMoneyCell(raw: string): number {
     .replace(/\s+(?=\d{3}\b)/g, '')
     .trim();
   if (!withoutCurrency || /\s/.test(withoutCurrency)) return 0;
-  return parseVnMoneyToken(withoutCurrency);
+  return parseVnMoneyToken(withoutCurrency, useCommaThousands);
 }
 
 function extractBoqSpecTokens(text: string): Set<string> {
@@ -2250,18 +2300,20 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
     let unitPrice = 0;
     let quantity: number | null = null;
 
+    const rowCommaThousands = detectCommaThousandsContext(rawLine);
+
     if (hasMappedHeader && descCol !== -1 && unitPriceCol !== -1) {
       const candDesc = (cells[descCol] || '').trim();
       enOverride = enCol !== -1 ? (cells[enCol] || '').trim() : '';
       viOverride = viCol !== -1 ? (cells[viCol] || '').trim() : '';
       const candUnit = unitCol !== -1 ? (cells[unitCol] || '').trim() : '';
-      const candPrice = parseBoqPureMoneyCell(cells[unitPriceCol] || '');
+      const candPrice = parseBoqPureMoneyCell(cells[unitPriceCol] || '', rowCommaThousands);
       const candUnitKey = normalizeBoqUnitKey(candUnit);
 
-      // Xác định số lượng thật (ưu tiên SLTT / Thực tế -> Qty -> SLHĐ)
-      const candSltt = slttCol !== -1 ? parseBoqExplicitQtyCell(cells[slttCol] || '') : null;
-      const candQty = qtyCol !== -1 ? parseBoqExplicitQtyCell(cells[qtyCol] || '') : null;
-      const candSlhd = slhdCol !== -1 ? parseBoqExplicitQtyCell(cells[slhdCol] || '') : null;
+      // Xác định số lượng thật (ưu tiên SLTT / Thực tế -> Qty -> SLHĐ, giữ nguyên thập phân như 24.832 / 10.730)
+      const candSltt = slttCol !== -1 ? parseBoqExplicitQtyCell(cells[slttCol] || '', rowCommaThousands) : null;
+      const candQty = qtyCol !== -1 ? parseBoqExplicitQtyCell(cells[qtyCol] || '', rowCommaThousands) : null;
+      const candSlhd = slhdCol !== -1 ? parseBoqExplicitQtyCell(cells[slhdCol] || '', rowCommaThousands) : null;
 
       if (slttCol !== -1 && candSltt !== null) {
         quantity = candSltt;
@@ -2270,14 +2322,14 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       } else if (slhdCol !== -1 && candSlhd !== null) {
         quantity = candSlhd;
       } else if (amountCol !== -1 && candPrice > 0) {
-        const amtSigned = parseBoqSignedMoneyCell(cells[amountCol] || '');
+        const amtSigned = parseBoqSignedMoneyCell(cells[amountCol] || '', rowCommaThousands);
         if (amtSigned === 0) quantity = 0;
       }
 
       // Nếu dòng có mapped header thì phải bỏ qua ngay khi SL = 0 (hoặc không có SL > 0)
       if (quantity !== null && quantity <= 0) continue;
       if (amountCol !== -1 && cells[amountCol] !== undefined) {
-        const amtSigned = parseBoqSignedMoneyCell(cells[amountCol] || '');
+        const amtSigned = parseBoqSignedMoneyCell(cells[amountCol] || '', rowCommaThousands);
         if (amtSigned === 0) continue;
       }
 
@@ -2328,14 +2380,23 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         // Thu thập các ô số sau ĐVT (giữ cả số 0 để loại bỏ chính xác dòng SL = 0)
         const rawNumsAfter: Array<{ idx: number; val: number; raw: string }> = [];
         let lastMoneyIdx = -1;
+        const hasDotThousands = /\d{1,3}(?:\.\d{3}){2,}/.test(rawLine);
         for (let c = foundUnitIdx + 1; c < cells.length; c++) {
           const rawCell = (cells[c] || '').trim();
           if (!rawCell) continue;
-          const mSigned = parseBoqSignedMoneyCell(rawCell);
-          const qVal = parseBoqExplicitQtyCell(rawCell);
+          const mSigned = parseBoqSignedMoneyCell(rawCell, rowCommaThousands);
+          const qVal = parseBoqExplicitQtyCell(rawCell, rowCommaThousands);
           if (mSigned !== null) {
-            rawNumsAfter.push({ idx: c, val: mSigned, raw: rawCell });
-            if (Math.abs(mSigned) >= 1000) lastMoneyIdx = c;
+            // Với số thập phân như 24.832 / 10.731 ở cột SLHĐ/SLTT (khi dòng không dùng dấu chấm hàng nghìn)
+            const chosen =
+              qVal !== null &&
+              !hasDotThousands &&
+              rawNumsAfter.length <= 1 &&
+              /^\d+\.\d{1,4}$/.test(rawCell)
+                ? qVal
+                : mSigned;
+            rawNumsAfter.push({ idx: c, val: chosen, raw: rawCell });
+            if (Math.abs(chosen) >= 1000) lastMoneyIdx = c;
           } else if (qVal !== null) {
             rawNumsAfter.push({ idx: c, val: qVal, raw: rawCell });
           }
@@ -3188,35 +3249,17 @@ export interface CrossAuditReferenceBundle {
   priorDntts?: CrossAuditDocSnapshot[];
 }
 
-function parseBoqQtyCell(raw: string): number {
+function parseBoqQtyCell(raw: string, useCommaThousands = false): number {
   const cleaned = (raw || '').replace(/[^\d.,-]/g, '').trim();
   if (!cleaned || cleaned === '-') return 0;
   if (/%/.test(raw || '')) return 0;
   if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(cleaned)) return 0;
-  let norm = cleaned;
-  const seps = cleaned.match(/[.,]/g)?.length ?? 0;
-  if (seps >= 2) {
-    const decPos = Math.max(cleaned.lastIndexOf(','), cleaned.lastIndexOf('.'));
-    const tailLen = cleaned.length - decPos - 1;
-    if (tailLen >= 1 && tailLen <= 3) {
-      norm = cleaned.slice(0, decPos).replace(/[.,]/g, '') + '.' + cleaned.slice(decPos + 1);
-    } else {
-      norm = cleaned.replace(/[.,]/g, '');
-    }
-  } else if (seps === 1) {
-    const sepIdx = Math.max(cleaned.indexOf(','), cleaned.indexOf('.'));
-    const tailLen = cleaned.length - sepIdx - 1;
-    // Handle VN decimal "2,5" vs thousands "1,250"
-    if (cleaned[sepIdx] === ',' && tailLen <= 2) {
-      norm = cleaned.replace(',', '.');
-    } else if (tailLen === 3 && Number(cleaned.slice(0, sepIdx)) >= 1) {
-      // Ambiguous: treat as thousands if integer part >= 10, else check magnitude
-      norm = Number(cleaned.slice(0, sepIdx)) >= 10 ? cleaned.replace(/[.,]/g, '') : cleaned.replace(',', '.');
-    } else {
-      norm = cleaned.replace(',', '.');
-    }
-  }
-  const num = Number(norm);
+  const num = parseNumericValue(cleaned, {
+    useCommaThousands,
+    // Trong cột Số lượng (SL/Qty), một dấu chấm duy nhất (24.832, 126.832, 10.730)
+    // LUÔN được hiểu là dấu thập phân — TUYỆT ĐỐI không xóa dấu chấm biến thành 24832.
+    preferDecimalSingleDot: true,
+  });
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
@@ -3424,22 +3467,24 @@ export function extractStructuredBoqItemsFromText(rawText: string): CrossAuditLi
     let amount = 0;
     let isVarRow = inVariationSection;
 
+    const rowCommaThousands = detectCommaThousandsContext(rawLine);
+
     if (hasMappedHeader && descCol !== -1 && unitPriceCol !== -1) {
       const candDesc = (cells[descCol] || '').trim();
       const candUnit = unitCol !== -1 ? (cells[unitCol] || '').trim() : '';
-      const candPrice = parseBoqPureMoneyCell(cells[unitPriceCol] || '');
+      const candPrice = parseBoqPureMoneyCell(cells[unitPriceCol] || '', rowCommaThousands);
       const candUk = normalizeBoqUnitKey(candUnit);
-      const candSlhd = slhdCol !== -1 ? parseBoqQtyCell(cells[slhdCol] || '') : -1;
-      const candSltt = slttCol !== -1 ? parseBoqQtyCell(cells[slttCol] || '') : -1;
+      const candSlhd = slhdCol !== -1 ? parseBoqQtyCell(cells[slhdCol] || '', rowCommaThousands) : -1;
+      const candSltt = slttCol !== -1 ? parseBoqQtyCell(cells[slttCol] || '', rowCommaThousands) : -1;
       const candQty =
         candSltt > 0
           ? candSltt
           : qtyCol !== -1
-          ? parseBoqQtyCell(cells[qtyCol] || '')
+          ? parseBoqQtyCell(cells[qtyCol] || '', rowCommaThousands)
           : candSlhd > 0
           ? candSlhd
           : 0;
-      const candAmt = amountCol !== -1 ? parseBoqPureMoneyCell(cells[amountCol] || '') : 0;
+      const candAmt = amountCol !== -1 ? parseBoqPureMoneyCell(cells[amountCol] || '', rowCommaThousands) : 0;
 
       if (candSlhd === 0 && candSltt > 0) isVarRow = true;
       if (candDesc && candPrice >= 1000 && (candUk || candAmt >= 1000)) {
@@ -3475,13 +3520,23 @@ export function extractStructuredBoqItemsFromText(rawText: string): CrossAuditLi
         if (/^(?:[A-Z]\.?|[IVX]+\.?|\d{1,3}(?:\.\d{1,3})*\.?)$/.test(firstCell)) {
           code = firstCell;
         }
+        const hasDotThousands = /\d{1,3}(?:\.\d{3}){2,}/.test(rawLine);
         const qtyNums: number[] = [];
         for (let c = foundUnitIdx + 1; c < cells.length; c++) {
-          const rawCell = cells[c];
+          const rawCell = (cells[c] || '').trim();
           if (!rawCell) continue;
-          const mVal = parseBoqPureMoneyCell(rawCell);
-          const qVal = parseBoqQtyCell(rawCell);
-          const val = mVal > 0 ? mVal : qVal;
+          const mVal = parseBoqPureMoneyCell(rawCell, rowCommaThousands);
+          const qVal = parseBoqQtyCell(rawCell, rowCommaThousands);
+          // Ưu tiên số thập phân (VD: 24.832, 126.832, 10.730) cho cột SLHĐ/SLTT khi dòng không dùng chấm hàng nghìn
+          const val =
+            qVal > 0 &&
+            !hasDotThousands &&
+            qtyNums.length <= 1 &&
+            /^\d+\.\d{1,4}$/.test(rawCell)
+              ? qVal
+              : mVal > 0
+              ? mVal
+              : qVal;
           if (val > 0) qtyNums.push(val);
         }
         if (qtyNums.length >= 3) {
@@ -3554,7 +3609,7 @@ export function extractStructuredBoqItemsFromText(rawText: string): CrossAuditLi
       name: name.slice(0, 140),
       unit: rawUnit.slice(0, 24),
       unitKey: unitKey || undefined,
-      quantity: Math.round(quantity * 1000) / 1000,
+      quantity: Math.round(quantity * 10000) / 10000,
       unitPrice: Math.round(unitPrice),
       amount: Math.round(amount),
       isVariation: isVarRow || undefined,
@@ -3819,9 +3874,12 @@ export function runThreeWayCrossDocumentAudit(params: {
   // =========================================================================
   for (const row of currentSnapshot.lineItems) {
     if (row.quantity > 0 && row.unitPrice > 0 && row.amount > 0) {
-      const expected = Math.round(row.quantity * row.unitPrice);
+      const expectedExact = row.quantity * row.unitPrice;
+      const expected = Math.round(expectedExact);
+      const diffExact = Math.abs(expectedExact - row.amount);
       const diff = Math.abs(expected - row.amount);
-      if (diff > Math.max(500, Math.round(expected * 0.005))) {
+      // Không báo lỗi phép nhân SL × Đơn giá nếu chênh lệch chỉ do làm tròn số thập phân (< 5 đồng)
+      if (diffExact >= 5 && diff >= 5 && diff > Math.max(500, Math.round(expected * 0.005))) {
         const loc = formatExcelAwareLocation({
           sheet: row.sheet,
           section: row.section || 'Bảng hạng mục',
@@ -7830,37 +7888,12 @@ export async function extractTemplateTextFromFile(file: File): Promise<string> {
   return `Biểu mẫu tải lên từ file: ${file.name}\n\n[Vui lòng nhập hoặc dán nội dung mẫu kèm các biến {{Ten_CDT}}, {{So_HD}}, {{Gia_Tri_Dot}}, {{Bang_Chu}}...]`;
 }
 
-function parseFlexibleVndNumber(raw: unknown): number {
+function parseFlexibleVndNumber(raw: unknown, useCommaThousands = false): number {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) ? raw : 0;
   }
   if (typeof raw !== 'string') return 0;
-  const cleaned = raw
-    .trim()
-    .replace(/[^\d.,-]/g, '');
-  if (!cleaned) return 0;
-  // Nếu có cả dấu chấm và dấu phẩy hoặc nhiều hơn 1 dấu ngăn cách hàng nghìn
-  const dotCount = (cleaned.match(/\./g) || []).length;
-  const commaCount = (cleaned.match(/,/g) || []).length;
-  let normalized = cleaned;
-  if (dotCount > 1 && commaCount === 0) {
-    normalized = cleaned.replace(/\./g, '');
-  } else if (commaCount > 1 && dotCount === 0) {
-    normalized = cleaned.replace(/,/g, '');
-  } else if (dotCount === 1 && commaCount === 0 && /\.\d{3}$/.test(cleaned)) {
-    normalized = cleaned.replace(/\./g, '');
-  } else if (commaCount === 1 && dotCount === 0 && /,\d{3}$/.test(cleaned)) {
-    normalized = cleaned.replace(/,/g, '');
-  } else if (dotCount > 0 && commaCount > 0) {
-    normalized =
-      cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
-        ? cleaned.replace(/\./g, '').replace(',', '.')
-        : cleaned.replace(/,/g, '');
-  } else {
-    normalized = cleaned.replace(',', '.');
-  }
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : 0;
+  return parseNumericValue(raw, { useCommaThousands });
 }
 
 export async function extractWinningQuotationWithAi(
