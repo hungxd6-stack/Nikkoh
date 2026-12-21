@@ -9,9 +9,11 @@ import {
   FileCheck2,
   FileSpreadsheet,
   FileText,
+  FolderKanban,
   Layers,
   Loader2,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -59,10 +61,12 @@ import {
   CrossAuditDocSnapshot,
   CrossAuditReferenceBundle,
   exportAuditReportPdfLight,
+  extractTemplateTextFromFile,
   ingestHistoricalClientReferenceDocsWithAi,
   isNikkohTaxCode,
   lookupBusinessByTaxCode,
   NIKKOH_TAX_CODE,
+  recomputeCrossAuditItemsForDoc,
   runFourLayerDocumentCheckWithAi,
   sanitizeClientTaxCode,
 } from '../../services/contractAiService';
@@ -129,6 +133,13 @@ interface StandaloneCheckSlot {
   auditSnapshot?: CrossAuditDocSnapshot;
 }
 
+function formatIsoDateVnShort(isoDate?: string): string {
+  if (!isoDate) return '';
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return isoDate;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
 function formatSnapshotCompactSummary(snap?: CrossAuditDocSnapshot): string {
   if (!snap) return '';
   const parts: string[] = [];
@@ -143,7 +154,32 @@ function formatSnapshotCompactSummary(snap?: CrossAuditDocSnapshot): string {
   if (snap.docNumber) {
     parts.push(`Số ${snap.docNumber}`);
   }
+  if (snap.docDate) {
+    parts.push(`Ngày ${formatIsoDateVnShort(snap.docDate)}`);
+  }
   return parts.join(' · ');
+}
+
+function formatSnapshotDetailTooltip(snap?: CrossAuditDocSnapshot): string {
+  if (!snap) return 'Chưa tải lên';
+  const lines: string[] = [`File: ${snap.fileName}`];
+  if (snap.docNumber) lines.push(`Số chứng từ / báo giá: ${snap.docNumber}`);
+  if (snap.docDate) lines.push(`Ngày: ${formatIsoDateVnShort(snap.docDate)}`);
+  if (snap.subtotal && snap.subtotal > 0) {
+    lines.push(`Trước VAT: ${snap.subtotal.toLocaleString('vi-VN')} đ`);
+  }
+  if (snap.vatRate !== undefined || (snap.vatAmount && snap.vatAmount > 0)) {
+    const rateTxt = snap.vatRate !== undefined ? ` (${snap.vatRate}%)` : '';
+    const amtTxt = snap.vatAmount ? `: ${snap.vatAmount.toLocaleString('vi-VN')} đ` : '';
+    lines.push(`Thuế VAT${rateTxt}${amtTxt}`);
+  }
+  if (snap.totalAfterVat && snap.totalAfterVat > 0) {
+    lines.push(`Tổng sau VAT: ${snap.totalAfterVat.toLocaleString('vi-VN')} đ`);
+  }
+  if (snap.lineItems && snap.lineItems.length > 0) {
+    lines.push(`Số hạng mục bóc tách: ${snap.lineItems.length} mục`);
+  }
+  return lines.join('\n');
 }
 
 function inferCrossAuditRoleFromRow(
@@ -209,9 +245,32 @@ interface ClientContractHubTabProps {
 
 const CHECK_REPORTS_STORAGE_PREFIX = 'nikkoh_contract_4layer_checks_v1:';
 const STANDALONE_CHECKS_STORAGE_PREFIX = 'nikkoh_standalone_doc_checks_v1:';
+const STANDALONE_PACKAGES_STORAGE_PREFIX = 'nikkoh_standalone_check_packages_v1:';
+const STANDALONE_LAST_PACKAGE_STORAGE_PREFIX = 'nikkoh_standalone_last_pkg_v1:';
+const DEFAULT_UNNAMED_PACKAGE_ID = 'pkg-default';
 const MAIN_CONTRACT_ROW_ID = '__main_contract__';
 const BOQ_ROW_ID = '__source_boq__';
 const SETTLEMENT_ROW_ID = '__source_settlement__';
+
+interface StandaloneCheckPackageRecord {
+  id: string;
+  name: string;
+  /** true khi gói chưa đặt tên cụ thể — khi upload Hợp đồng/BOQ sẽ tự động nhận diện tên dự án */
+  isUnnamed?: boolean;
+  autoDetectedFromFile?: string;
+  createdAt: string;
+}
+
+interface StandalonePackageDropdownItem {
+  id: string;
+  kind: 'SYSTEM_PROJECT' | 'CUSTOM_PACKAGE';
+  name: string;
+  code?: string;
+  isUnnamed?: boolean;
+  autoDetectedFromFile?: string;
+  project?: Project;
+  uploadedFileCount: number;
+}
 
 const STANDALONE_CATEGORY_META: Record<
   StandaloneDocCategory,
@@ -614,14 +673,101 @@ function saveExtraCheckReports(
   }
 }
 
-function loadStandaloneSlots(clientKey: string): StandaloneCheckSlot[] {
-  if (!clientKey || typeof window === 'undefined') return createDefaultStandaloneSlots();
+function getScopedStandaloneSlotKey(clientKey: string, packageId?: string): string {
+  const pkgPart = (packageId || DEFAULT_UNNAMED_PACKAGE_ID).trim() || DEFAULT_UNNAMED_PACKAGE_ID;
+  return `${STANDALONE_CHECKS_STORAGE_PREFIX}${clientKey}::${pkgPart}`;
+}
+
+function hasLegacyStandaloneSlots(clientKey: string): boolean {
+  if (!clientKey || typeof window === 'undefined') return false;
   try {
     const raw = window.localStorage.getItem(`${STANDALONE_CHECKS_STORAGE_PREFIX}${clientKey}`);
-    if (!raw) return createDefaultStandaloneSlots();
+    if (!raw) return false;
     const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as StandaloneCheckSlot[];
+    return (
+      Array.isArray(parsed) &&
+      parsed.some((s) => {
+        const slot = s as Partial<StandaloneCheckSlot>;
+        return Boolean(slot?.fileName || slot?.checkedAt);
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+function loadStandalonePackages(clientKey: string): StandaloneCheckPackageRecord[] {
+  if (!clientKey || typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${STANDALONE_PACKAGES_STORAGE_PREFIX}${clientKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is StandaloneCheckPackageRecord =>
+        Boolean(p && typeof p === 'object' && typeof (p as StandaloneCheckPackageRecord).id === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveStandalonePackages(clientKey: string, packages: StandaloneCheckPackageRecord[]): void {
+  if (!clientKey || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${STANDALONE_PACKAGES_STORAGE_PREFIX}${clientKey}`,
+      JSON.stringify(packages)
+    );
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function loadLastSelectedPackageId(clientKey: string): string {
+  if (!clientKey || typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(`${STANDALONE_LAST_PACKAGE_STORAGE_PREFIX}${clientKey}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastSelectedPackageId(clientKey: string, packageId: string): void {
+  if (!clientKey || typeof window === 'undefined') return;
+  try {
+    if (!packageId) {
+      window.localStorage.removeItem(`${STANDALONE_LAST_PACKAGE_STORAGE_PREFIX}${clientKey}`);
+    } else {
+      window.localStorage.setItem(`${STANDALONE_LAST_PACKAGE_STORAGE_PREFIX}${clientKey}`, packageId);
+    }
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function loadStandaloneSlots(clientKey: string, packageId?: string): StandaloneCheckSlot[] {
+  if (!clientKey || typeof window === 'undefined') return createDefaultStandaloneSlots();
+  const targetPkg = (packageId || DEFAULT_UNNAMED_PACKAGE_ID).trim() || DEFAULT_UNNAMED_PACKAGE_ID;
+  try {
+    const scopedRaw = window.localStorage.getItem(getScopedStandaloneSlotKey(clientKey, targetPkg));
+    if (scopedRaw) {
+      const parsed = JSON.parse(scopedRaw) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed as StandaloneCheckSlot[];
+      }
+    }
+    // Tương thích ngược: gói mặc định đọc lại dữ liệu cũ lưu theo clientKey nếu chưa tách gói
+    if (targetPkg === DEFAULT_UNNAMED_PACKAGE_ID) {
+      const legacyRaw = window.localStorage.getItem(
+        `${STANDALONE_CHECKS_STORAGE_PREFIX}${clientKey}`
+      );
+      if (legacyRaw) {
+        const parsedLegacy = JSON.parse(legacyRaw) as unknown;
+        if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+          return parsedLegacy as StandaloneCheckSlot[];
+        }
+      }
     }
     return createDefaultStandaloneSlots();
   } catch {
@@ -629,11 +775,16 @@ function loadStandaloneSlots(clientKey: string): StandaloneCheckSlot[] {
   }
 }
 
-function saveStandaloneSlots(clientKey: string, slots: StandaloneCheckSlot[]): void {
+function saveStandaloneSlots(
+  clientKey: string,
+  slots: StandaloneCheckSlot[],
+  packageId?: string
+): void {
   if (!clientKey || typeof window === 'undefined') return;
+  const targetPkg = (packageId || DEFAULT_UNNAMED_PACKAGE_ID).trim() || DEFAULT_UNNAMED_PACKAGE_ID;
   try {
     window.localStorage.setItem(
-      `${STANDALONE_CHECKS_STORAGE_PREFIX}${clientKey}`,
+      getScopedStandaloneSlotKey(clientKey, targetPkg),
       JSON.stringify(slots)
     );
   } catch {
@@ -641,17 +792,207 @@ function saveStandaloneSlots(clientKey: string, slots: StandaloneCheckSlot[]): v
   }
 }
 
+function deleteStandalonePackageSlots(clientKey: string, packageId: string): void {
+  if (!clientKey || !packageId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getScopedStandaloneSlotKey(clientKey, packageId));
+    if (packageId === DEFAULT_UNNAMED_PACKAGE_ID) {
+      window.localStorage.removeItem(`${STANDALONE_CHECKS_STORAGE_PREFIX}${clientKey}`);
+    }
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+function countUploadedFilesInPackage(clientKey: string, packageId: string): number {
+  const slots = loadStandaloneSlots(clientKey, packageId);
+  return slots.filter((s) => Boolean(s.fileName || s.checkedAt)).length;
+}
+
+/** Làm sạch ứng viên tên dự án/gói thầu trích xuất từ Hợp đồng / BOQ */
+function cleanDetectedProjectName(raw: string): string {
+  let s = (raw || '')
+    .normalize('NFC')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Cắt bỏ phần ghi chú trong ngoặc về thuật ngữ pháp lý hoặc cột phụ phía sau dấu |
+  s = s.replace(/\s*\((?:sau\s*đây\s*gọi\s*là|hereinafter|gọi\s*tắt\s*là)[^)]*\)?.*$/i, '').trim();
+  s = s.replace(/^[\s:|–—\-•"“”'‘’\[\(]+/, '').replace(/[\s:|–—\-•"“”'‘’.,;]+$/, '').trim();
+  if (s.length < 3 || s.length > 120) return '';
+  const norm = s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim();
+  // Loại bỏ các nhãn trống / tiêu đề chung không phải tên dự án
+  if (
+    /^(?:chua\s*co|khong\s*co|n\/a|na|tbd|none|null|---|\.{2,}|_+|\d+[\d.,/\-\s]*)$/.test(norm) ||
+    /^(?:hop\s*dong|phu\s*luc|bao\s*gia|boq|bang\s*khoi\s*luong|quyet\s*toan|nghiem\s*thu|de\s*nghi\s*thanh\s*toan|ben\s*a|ben\s*b|chu\s*dau\s*tu|nha\s*thau|cong\s*ty\s*tnhh\s*nikkoh|nikkoh)$/i.test(
+      norm
+    )
+  ) {
+    return '';
+  }
+  if (/^\.{3,}|_{3,}/.test(s)) return '';
+  if (s.length > 88) {
+    s = `${s.slice(0, 85).trim()}...`;
+  }
+  return s;
+}
+
+/**
+ * Tự động đọc Tên dự án / Công trình / Gói thầu từ nội dung file Hợp đồng / BOQ (hoặc tóm tắt AI)
+ * để tự động đặt tên cho gói kiểm tra chưa có tên.
+ */
+function extractProjectNameFromDocumentText(params: {
+  rawText?: string;
+  summary?: string;
+  fileName?: string;
+  category?: StandaloneDocCategory;
+}): string {
+  const rawText = (params.rawText || '').normalize('NFC');
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\[ROW:\d+\]\s*/i, '').trim())
+    .filter(Boolean)
+    .slice(0, 140);
+
+  const labelRegex =
+    /^(?:tên\s*dự\s*án(?:\s*\/\s*project(?:\s*name)?)?|dự\s*án(?:\s*\/\s*project(?:\s*name)?)?|project\s*(?:name|title)|project|tên\s*công\s*trình|công\s*trình(?:\s*\/\s*project)?|gói\s*thầu|package(?:\s*name)?|tên\s*gói\s*thầu|hạng\s*mục\s*(?:thi\s*công|công\s*trình)?|subject|v\/v|về\s*việc)\s*$/i;
+  const inlineLabelRegex =
+    /^(?:tên\s*dự\s*án(?:\s*\/\s*project(?:\s*name)?)?|dự\s*án(?:\s*\/\s*project(?:\s*name)?)?|project\s*(?:name|title)|project|tên\s*công\s*trình|công\s*trình(?:\s*\/\s*project)?|gói\s*thầu|package(?:\s*name)?|tên\s*gói\s*thầu|subject|v\/v|về\s*việc)\s*[:–—\-]\s*(.+)$/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // 1. Dạng bảng Excel/Word phân tách cột "|" (VD: "Project Name | Island Tenant | Date | 15/05/2026")
+    if (line.includes('|')) {
+      const cells = line.split('|').map((c) => c.trim());
+      for (let c = 0; c < cells.length; c++) {
+        const cell = cells[c];
+        const mInline = cell.match(inlineLabelRegex);
+        if (mInline && mInline[1]) {
+          const cleaned = cleanDetectedProjectName(mInline[1]);
+          if (cleaned) return cleaned;
+        }
+        const strippedLabel = cell.replace(/[:–—\-]+$/, '').trim();
+        if (labelRegex.test(strippedLabel)) {
+          for (let nextC = c + 1; nextC < Math.min(cells.length, c + 4); nextC++) {
+            const val = cells[nextC];
+            if (!val) continue;
+            // Tránh lấy nhầm nhãn cột khác (VD: "Date:", "Quotation No:")
+            if (/^(?:date|ngày|số|no\.?|quotation|rev|client|chủ\s*đầu\s*tư|address|địa\s*chỉ)\b/i.test(val)) {
+              break;
+            }
+            const cleaned = cleanDetectedProjectName(val);
+            if (cleaned) return cleaned;
+          }
+        }
+      }
+    }
+
+    // 2. Dạng dòng văn bản thường (VD: "Dự án: Island Tenant", "Project Name: Center Park")
+    const mLine = line.match(inlineLabelRegex);
+    if (mLine && mLine[1]) {
+      // Nếu cùng dòng có thêm phần "Địa chỉ: ..." hoặc "Ngày: ..." thì cắt trước phần đó
+      const beforeTrailingMeta = mLine[1].split(
+        /\s*(?:\||;\s*(?:địa\s*điểm|địa\s*chỉ|location|address|ngày|date|số\s*hđ))/i
+      )[0];
+      const cleaned = cleanDetectedProjectName(beforeTrailingMeta);
+      if (cleaned) return cleaned;
+    }
+
+    // 3. Nhãn ở dòng hiện tại, tên dự án nằm ngay dòng tiếp theo
+    const strippedWhole = line.replace(/[:–—\-]+$/, '').trim();
+    if (labelRegex.test(strippedWhole) && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].split('|')[0]?.trim() || '';
+      const cleaned = cleanDetectedProjectName(nextLine);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 4. Mẫu câu trong tiêu đề / căn cứ Hợp đồng (VD: "HỢP ĐỒNG THI CÔNG DỰ ÁN: ISLAND TENANT" hoặc "thuộc dự án \"Center Park\"")
+  const headSlice = lines.slice(0, 60).join('\n');
+  const contextualPatterns = [
+    /(?:thuộc\s*dự\s*án|cho\s*dự\s*án|tại\s*dự\s*án|dự\s*án|công\s*trình|gói\s*thầu|for\s+the\s+project|project)\s*[:“"']\s*([^"”'\n|;]{3,90})/i,
+    /(?:hợp\s*đồng\s*(?:thi\s*công|kinh\s*tế|xây\s*dựng|hoàn\s*thiện)|construction\s*contract|fit[- ]?out\s*contract)[^\n]{0,40}?(?:dự\s*án|công\s*trình|project)\s*[:\-–—]?\s*([^\n|;]{3,90})/i,
+  ];
+  for (const pat of contextualPatterns) {
+    const m = headSlice.match(pat);
+    if (m && m[1]) {
+      const cleaned = cleanDetectedProjectName(m[1]);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 5. Fallback từ tóm tắt AI nếu có nhắc tên dự án
+  if (params.summary) {
+    const mSum = params.summary.match(/(?:dự\s*án|công\s*trình|project)\s*[:“"']?\s*([^"”'.;\n]{3,80})/i);
+    if (mSum && mSum[1]) {
+      const cleaned = cleanDetectedProjectName(mSum[1]);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 6. Fallback cuối từ tên file (chỉ khi là Hợp đồng / BOQ và chưa nhận diện được trong văn bản, VD file PDF scan)
+  if (params.fileName && (params.category === 'CONTRACT' || params.category === 'BOQ')) {
+    const base = params.fileName
+      .replace(/\.[^.]+$/, '')
+      .replace(/[_\-]+/g, ' ')
+      .replace(
+        /\b(?:hd|hđ|hop\s*dong|hợp\s*đồng|du\s*thao|dự\s*thảo|contract|boq|bao\s*gia|báo\s*giá|quotation|quote|final|draft|signed|ban\s*chinh|rev\s*\d+|v\d+(?:\.\d+)?|\d{4}[-.]\d{2}[-.]\d{2}|\d{2}[-.]\d{2}[-.]\d{4}|\d{6,8})\b/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleaned = cleanDetectedProjectName(base);
+    if (cleaned) return cleaned;
+  }
+
+  return '';
+}
+
 /** Tạo đối tượng Project giả lập cục bộ phục vụ AI kiểm tra 4 lớp & xuất PDF độc lập */
 function buildStandaloneSyntheticProject(
   clientName: string,
   legalInfo: PartnerLegalInfo,
-  actor: UserAccount
+  actor: UserAccount,
+  packageName?: string,
+  realProject?: Project
 ): Project {
+  if (realProject) {
+    return {
+      ...realProject,
+      client: clientName || legalInfo.companyName || realProject.client,
+      location: legalInfo.address || realProject.location,
+      contractManagement: {
+        ...(realProject.contractManagement ?? {
+          status: 'DRAFTING',
+          prepSteps: {},
+          templates: [],
+          stageForms: [],
+        }),
+        clientTaxCode:
+          sanitizeClientTaxCode(legalInfo.taxCode) || realProject.contractManagement?.clientTaxCode,
+        clientAddress: legalInfo.address || realProject.contractManagement?.clientAddress,
+        clientRepresentative:
+          legalInfo.representative || realProject.contractManagement?.clientRepresentative,
+        clientBankAccount:
+          legalInfo.bankAccount || realProject.contractManagement?.clientBankAccount,
+        clientBankName: legalInfo.bankName || realProject.contractManagement?.clientBankName,
+        partnerLegalSnapshot: legalInfo,
+      },
+    };
+  }
   const today = new Date().toISOString().slice(0, 10);
+  const displayPkg = (packageName || '').trim();
   return {
-    id: `standalone-check-${normalizeClientKey(clientName) || 'client'}`,
+    id: `standalone-check-${normalizeClientKey(clientName) || 'client'}-${
+      normalizeClientKey(displayPkg) || 'default'
+    }`,
     code: 'KIEM-TRA-DOC-LAP',
-    name: `Kiểm tra hồ sơ độc lập — ${clientName || 'Chưa chọn CĐT'}`,
+    name: displayPkg || `Kiểm tra hồ sơ độc lập — ${clientName || 'Chưa chọn CĐT'}`,
     client: clientName || legalInfo.companyName || 'Chủ đầu tư',
     location: legalInfo.address || '',
     startDate: today,
@@ -2352,7 +2693,137 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     [selectedClientName, matchedPartner?.partnerName]
   );
 
-  const [slots, setSlots] = useState<StandaloneCheckSlot[]>(() => loadStandaloneSlots(clientKey));
+  // Danh sách dự án thực tế trên hệ thống thuộc Chủ đầu tư đang chọn
+  const clientRealProjects = useMemo<Project[]>(() => {
+    if (!selectedClientName.trim()) return [];
+    const optTaxDigits = normalizeTaxDigitsForMerge(
+      selectedOption?.taxCode || matchedPartner?.partnerLegal?.taxCode
+    );
+    const aliasNames = selectedOption?.aliasNames ?? [selectedClientName];
+    const aliasKeys = new Set(selectedOption?.aliasKeys ?? (clientKey ? [clientKey] : []));
+    return allProjects
+      .filter((proj) => {
+        const projClient = (proj.client || '').trim();
+        if (!projClient) return false;
+        const projKey = normalizeClientKey(projClient);
+        if (projKey && aliasKeys.has(projKey)) return true;
+        const projTax = normalizeTaxDigitsForMerge(proj.contractManagement?.clientTaxCode);
+        if (optTaxDigits && projTax && optTaxDigits === projTax) return true;
+        return aliasNames.some((an) => namesLikelySameClient(an, projClient));
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  }, [allProjects, selectedClientName, selectedOption, matchedPartner?.partnerLegal?.taxCode, clientKey]);
+
+  const [customPackages, setCustomPackages] = useState<StandaloneCheckPackageRecord[]>(() =>
+    loadStandalonePackages(clientKey)
+  );
+  const [selectedPackageId, setSelectedPackageId] = useState<string>(() => {
+    const last = loadLastSelectedPackageId(clientKey);
+    return last || DEFAULT_UNNAMED_PACKAGE_ID;
+  });
+  const [pkgCountsTick, setPkgCountsTick] = useState(0);
+  const [showNewPackageForm, setShowNewPackageForm] = useState(false);
+  const [newPackageName, setNewPackageName] = useState('');
+  const [showRenamePackageForm, setShowRenamePackageForm] = useState(false);
+  const [renamePackageInput, setRenamePackageInput] = useState('');
+
+  // Khi đổi Chủ đầu tư: nạp danh sách gói độc lập của CĐT đó + chọn gói phù hợp (ưu tiên gói gần nhất)
+  useEffect(() => {
+    setShowNewPackageForm(false);
+    setShowRenamePackageForm(false);
+    setNewPackageName('');
+    if (!clientKey) {
+      setCustomPackages([]);
+      setSelectedPackageId(DEFAULT_UNNAMED_PACKAGE_ID);
+      return;
+    }
+    let loadedPkgs = loadStandalonePackages(clientKey);
+    const hasLegacy = hasLegacyStandaloneSlots(clientKey);
+    if (loadedPkgs.length === 0 && (clientRealProjects.length === 0 || hasLegacy)) {
+      loadedPkgs = [
+        {
+          id: DEFAULT_UNNAMED_PACKAGE_ID,
+          name: 'Gói kiểm tra #1 (chưa đặt tên)',
+          isUnnamed: true,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      saveStandalonePackages(clientKey, loadedPkgs);
+    } else if (hasLegacy && !loadedPkgs.some((p) => p.id === DEFAULT_UNNAMED_PACKAGE_ID)) {
+      loadedPkgs = [
+        {
+          id: DEFAULT_UNNAMED_PACKAGE_ID,
+          name: 'Gói hồ sơ trước đây (chưa đặt tên)',
+          isUnnamed: true,
+          createdAt: new Date().toISOString(),
+        },
+        ...loadedPkgs,
+      ];
+      saveStandalonePackages(clientKey, loadedPkgs);
+    }
+    setCustomPackages(loadedPkgs);
+
+    const allValidIds = new Set<string>([
+      ...clientRealProjects.map((p) => `proj:${p.id}`),
+      ...loadedPkgs.map((p) => p.id),
+    ]);
+    const lastPkg = loadLastSelectedPackageId(clientKey);
+    if (lastPkg && allValidIds.has(lastPkg)) {
+      setSelectedPackageId(lastPkg);
+    } else if (hasLegacy && allValidIds.has(DEFAULT_UNNAMED_PACKAGE_ID)) {
+      setSelectedPackageId(DEFAULT_UNNAMED_PACKAGE_ID);
+    } else if (clientRealProjects.length > 0) {
+      setSelectedPackageId(`proj:${clientRealProjects[0].id}`);
+    } else if (loadedPkgs.length > 0) {
+      setSelectedPackageId(loadedPkgs[0].id);
+    } else {
+      setSelectedPackageId(DEFAULT_UNNAMED_PACKAGE_ID);
+    }
+  }, [clientKey, clientRealProjects]);
+
+  const packageOptions = useMemo<StandalonePackageDropdownItem[]>(() => {
+    void pkgCountsTick;
+    const sysItems: StandalonePackageDropdownItem[] = clientRealProjects.map((proj) => {
+      const id = `proj:${proj.id}`;
+      return {
+        id,
+        kind: 'SYSTEM_PROJECT',
+        name: proj.name,
+        code: proj.code,
+        project: proj,
+        uploadedFileCount: countUploadedFilesInPackage(clientKey, id),
+      };
+    });
+    const customItems: StandalonePackageDropdownItem[] = customPackages.map((pkg) => ({
+      id: pkg.id,
+      kind: 'CUSTOM_PACKAGE',
+      name: pkg.name,
+      isUnnamed: Boolean(pkg.isUnnamed),
+      autoDetectedFromFile: pkg.autoDetectedFromFile,
+      uploadedFileCount: countUploadedFilesInPackage(clientKey, pkg.id),
+    }));
+    return [...sysItems, ...customItems];
+  }, [clientRealProjects, customPackages, clientKey, pkgCountsTick]);
+
+  const activePackage = useMemo<StandalonePackageDropdownItem | null>(
+    () =>
+      packageOptions.find((p) => p.id === selectedPackageId) ??
+      packageOptions[0] ??
+      null,
+    [packageOptions, selectedPackageId]
+  );
+
+  const activePackageId = activePackage?.id || selectedPackageId || DEFAULT_UNNAMED_PACKAGE_ID;
+
+  // Lưu vết clientKey & packageId hiện tại để tránh ghi chéo khi đổi gói trong lúc đang kiểm định
+  const activeClientKeyRef = useRef(clientKey);
+  const activePackageIdRef = useRef(activePackageId);
+  activeClientKeyRef.current = clientKey;
+  activePackageIdRef.current = activePackageId;
+
+  const [slots, setSlots] = useState<StandaloneCheckSlot[]>(() =>
+    loadStandaloneSlots(clientKey, activePackageId)
+  );
   const [selectedSlotId, setSelectedSlotId] = useState<string>('std-contract');
   const [checkingSlotId, setCheckingSlotId] = useState<string | null>(null);
   const [checkProgressMsg, setCheckProgressMsg] = useState('');
@@ -2362,16 +2833,102 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   const [newSlotCategory, setNewSlotCategory] = useState<StandaloneDocCategory>('DNTT');
 
   useEffect(() => {
-    const loaded = loadStandaloneSlots(clientKey);
+    const loaded = loadStandaloneSlots(clientKey, activePackageId);
     setSlots(loaded);
     setSelectedSlotId(loaded[0]?.id ?? 'std-contract');
     setCheckNotice(null);
-  }, [clientKey]);
+    if (clientKey && activePackageId) {
+      saveLastSelectedPackageId(clientKey, activePackageId);
+    }
+  }, [clientKey, activePackageId]);
 
   const selectedSlot = useMemo(
     () => slots.find((s) => s.id === selectedSlotId) ?? slots[0],
     [slots, selectedSlotId]
   );
+
+  const handleSelectPackage = (nextPkgId: string) => {
+    setSelectedPackageId(nextPkgId);
+    setShowRenamePackageForm(false);
+    if (clientKey) saveLastSelectedPackageId(clientKey, nextPkgId);
+  };
+
+  const handleCreatePackage = (forceUnnamed = false) => {
+    if (!clientKey) return;
+    const trimmed = forceUnnamed ? '' : newPackageName.trim();
+    const isUnnamed = !trimmed;
+    const nextNumber = customPackages.length + 1;
+    const pkgName = isUnnamed ? `Gói kiểm tra #${nextNumber} (chưa đặt tên)` : trimmed;
+    const newPkg: StandaloneCheckPackageRecord = {
+      id: `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: pkgName,
+      isUnnamed,
+      createdAt: new Date().toISOString(),
+    };
+    const nextPkgs = [...customPackages, newPkg];
+    saveStandalonePackages(clientKey, nextPkgs);
+    setCustomPackages(nextPkgs);
+    setSelectedPackageId(newPkg.id);
+    saveLastSelectedPackageId(clientKey, newPkg.id);
+    setNewPackageName('');
+    setShowNewPackageForm(false);
+    setShowRenamePackageForm(false);
+    setPkgCountsTick((t) => t + 1);
+    setCheckNotice({
+      type: 'ok',
+      text: isUnnamed
+        ? `Đã tạo "${pkgName}" tách biệt hoàn toàn — khi upload Hợp đồng hoặc BOQ, hệ thống sẽ tự nhận diện và đặt tên dự án.`
+        : `Đã tạo gói kiểm tra riêng "${pkgName}" — mọi file và đối chiếu chéo sẽ được lưu độc lập cho gói này.`,
+    });
+  };
+
+  const handleRenameActivePackage = () => {
+    if (!clientKey || !activePackage || activePackage.kind !== 'CUSTOM_PACKAGE') return;
+    const trimmed = renamePackageInput.trim();
+    if (!trimmed) return;
+    const nextPkgs = customPackages.map((p) =>
+      p.id === activePackage.id
+        ? { ...p, name: trimmed, isUnnamed: false }
+        : p
+    );
+    saveStandalonePackages(clientKey, nextPkgs);
+    setCustomPackages(nextPkgs);
+    setShowRenamePackageForm(false);
+    setRenamePackageInput('');
+    setCheckNotice({
+      type: 'ok',
+      text: `Đã đổi tên gói kiểm tra thành "${trimmed}".`,
+    });
+  };
+
+  const handleDeleteActivePackage = () => {
+    if (!clientKey || !activePackage || activePackage.kind !== 'CUSTOM_PACKAGE') return;
+    const confirmed = window.confirm(
+      `Bạn có chắc chắn muốn xóa gói kiểm tra "${activePackage.name}" và toàn bộ kết quả soi lỗi bên trong gói này?\n\n(KHÔNG ảnh hưởng đến dữ liệu dự án thực tế hay kho DATA Chủ đầu tư.)`
+    );
+    if (!confirmed) return;
+    deleteStandalonePackageSlots(clientKey, activePackage.id);
+    let nextPkgs = customPackages.filter((p) => p.id !== activePackage.id);
+    if (nextPkgs.length === 0 && clientRealProjects.length === 0) {
+      nextPkgs = [
+        {
+          id: DEFAULT_UNNAMED_PACKAGE_ID,
+          name: 'Gói kiểm tra #1 (chưa đặt tên)',
+          isUnnamed: true,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+    }
+    saveStandalonePackages(clientKey, nextPkgs);
+    setCustomPackages(nextPkgs);
+    const fallbackId =
+      nextPkgs[0]?.id ||
+      (clientRealProjects[0] ? `proj:${clientRealProjects[0].id}` : DEFAULT_UNNAMED_PACKAGE_ID);
+    setSelectedPackageId(fallbackId);
+    saveLastSelectedPackageId(clientKey, fallbackId);
+    setShowRenamePackageForm(false);
+    setPkgCountsTick((t) => t + 1);
+  };
 
   const handleQuickCreateClient = () => {
     const trimmed = newClientName.trim();
@@ -2451,9 +3008,19 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     });
   };
 
-  const updateAndPersistSlots = (next: StandaloneCheckSlot[]) => {
-    setSlots(next);
-    saveStandaloneSlots(clientKey, next);
+  const updateAndPersistSlots = (
+    next: StandaloneCheckSlot[],
+    targetClientKey = clientKey,
+    targetPackageId = activePackageId
+  ) => {
+    saveStandaloneSlots(targetClientKey, next, targetPackageId);
+    setPkgCountsTick((t) => t + 1);
+    if (
+      activeClientKeyRef.current === targetClientKey &&
+      activePackageIdRef.current === targetPackageId
+    ) {
+      setSlots(next);
+    }
   };
 
   const handleAddSlot = () => {
@@ -2546,6 +3113,16 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       });
       return;
     }
+    const targetClientKey = clientKey;
+    const targetPackageId = activePackageId;
+    const targetPackageSnapshot = activePackage;
+    const shouldAutoDetectPackageName = Boolean(
+      targetPackageSnapshot &&
+        targetPackageSnapshot.kind === 'CUSTOM_PACKAGE' &&
+        targetPackageSnapshot.isUnnamed
+    );
+    const currentSlotsSnapshot = slots;
+
     setSelectedSlotId(slot.id);
     setCheckingSlotId(slot.id);
     setCheckNotice(null);
@@ -2559,10 +3136,14 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       const syntheticProject = buildStandaloneSyntheticProject(
         activeCheckLegal.companyName || selectedClientName,
         activeCheckLegal,
-        currentUser
+        currentUser,
+        targetPackageSnapshot && !targetPackageSnapshot.isUnnamed
+          ? targetPackageSnapshot.name
+          : undefined,
+        targetPackageSnapshot?.project
       );
-      // Tập hợp dữ liệu gốc đã upload từ các hồ sơ còn lại để Đối chiếu chéo 3 chiều
-      const otherSlots = slots.filter((s) => s.id !== slot.id && s.auditSnapshot);
+      // Tập hợp dữ liệu gốc đã upload từ các hồ sơ còn lại TRONG CÙNG GÓI / DỰ ÁN này để Đối chiếu chéo 3 chiều
+      const otherSlots = currentSlotsSnapshot.filter((s) => s.id !== slot.id && s.auditSnapshot);
       const crossAuditReferences: CrossAuditReferenceBundle = {
         boq: otherSlots.find((s) => s.category === 'BOQ')?.auditSnapshot ?? null,
         contract: otherSlots.find((s) => s.category === 'CONTRACT')?.auditSnapshot ?? null,
@@ -2576,19 +3157,28 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           .map((s) => s.auditSnapshot!),
       };
 
-      const aiRes = await runFourLayerDocumentCheckWithAi({
-        file,
-        docLabel: slot.title,
-        docGroup: meta.docGroup,
-        docRole: slot.category,
-        crossAuditReferences,
-        stageLabel: meta.stageLabel,
-        project: syntheticProject,
-        allProjects,
-        partnerProfile: activeCheckPartnerProfile,
-        users,
-        onProgress: (p) => setCheckProgressMsg(p.message),
-      });
+      // Nếu đang upload vào gói chưa đặt tên, đọc nhanh nội dung file để tự động nhận diện Tên dự án
+      const rawTextPromise = shouldAutoDetectPackageName
+        ? extractTemplateTextFromFile(file).catch(() => '')
+        : Promise.resolve('');
+
+      const [aiRes, rawDocText] = await Promise.all([
+        runFourLayerDocumentCheckWithAi({
+          file,
+          docLabel: slot.title,
+          docGroup: meta.docGroup,
+          docRole: slot.category,
+          crossAuditReferences,
+          stageLabel: meta.stageLabel,
+          project: syntheticProject,
+          allProjects,
+          partnerProfile: activeCheckPartnerProfile,
+          users,
+          onProgress: (p) => setCheckProgressMsg(p.message),
+        }),
+        rawTextPromise,
+      ]);
+
       if (!aiRes.ok || !aiRes.data) {
         setCheckNotice({
           type: 'err',
@@ -2597,7 +3187,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
         return;
       }
       const res = aiRes.data;
-      const nextSlots = slots.map((s) =>
+      const updatedSlots = currentSlotsSnapshot.map((s) =>
         s.id === slot.id
           ? {
               ...s,
@@ -2611,12 +3201,86 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             }
           : s
       );
-      updateAndPersistSlots(nextSlots);
+
+      // Tự động chạy lại đối chiếu chéo 2 chiều cho toàn bộ hồ sơ khác TRONG CÙNG GÓI / DỰ ÁN
+      // (VD: upload BOQ sau khi đã upload Hợp đồng / ĐNTT / Nghiệm thu / Quyết toán, hoặc ngược lại)
+      let recheckedPeerCount = 0;
+      let recheckedPeerCrossIssues = 0;
+      const recheckedSlots = updatedSlots.map((s) => {
+        if (s.id === slot.id || !s.auditSnapshot) return s;
+        const peerOthers = updatedSlots.filter((o) => o.id !== s.id && o.auditSnapshot);
+        const peerRefs: CrossAuditReferenceBundle = {
+          boq: peerOthers.find((o) => o.category === 'BOQ')?.auditSnapshot ?? null,
+          contract: peerOthers.find((o) => o.category === 'CONTRACT')?.auditSnapshot ?? null,
+          settlement: peerOthers.find((o) => o.category === 'SETTLEMENT')?.auditSnapshot ?? null,
+          acceptance: peerOthers.find((o) => o.category === 'ACCEPTANCE')?.auditSnapshot ?? null,
+          appendices: peerOthers
+            .filter((o) => o.category === 'APPENDIX' && o.auditSnapshot)
+            .map((o) => o.auditSnapshot!),
+          priorDntts: peerOthers
+            .filter((o) => o.category === 'DNTT' && o.auditSnapshot)
+            .map((o) => o.auditSnapshot!),
+        };
+        const rec = recomputeCrossAuditItemsForDoc({
+          existingItems: s.items,
+          currentRole: s.category,
+          currentSnapshot: s.auditSnapshot,
+          refs: peerRefs,
+          baseSummary: s.summary,
+        });
+        recheckedPeerCount += 1;
+        recheckedPeerCrossIssues += rec.crossIssueCount;
+        return {
+          ...s,
+          items: rec.items,
+          errorCount: rec.items.length,
+          passed: rec.passed,
+          summary: rec.summary,
+        };
+      });
+
+      updateAndPersistSlots(recheckedSlots, targetClientKey, targetPackageId);
+
+      // Tự động đặt tên cho gói kiểm tra chưa đặt tên dựa trên Tên dự án đọc được từ Hợp đồng / BOQ
+      let autoNamedSuffix = '';
+      if (shouldAutoDetectPackageName) {
+        const detectedProjectName = extractProjectNameFromDocumentText({
+          rawText: rawDocText,
+          summary: res.summary,
+          fileName: file.name,
+          category: slot.category,
+        });
+        if (detectedProjectName) {
+          const latestPkgs = loadStandalonePackages(targetClientKey);
+          const nextPkgs = latestPkgs.map((p) =>
+            p.id === targetPackageId && p.isUnnamed
+              ? {
+                  ...p,
+                  name: detectedProjectName,
+                  isUnnamed: false,
+                  autoDetectedFromFile: file.name,
+                }
+              : p
+          );
+          saveStandalonePackages(targetClientKey, nextPkgs);
+          if (activeClientKeyRef.current === targetClientKey) {
+            setCustomPackages(nextPkgs);
+          }
+          autoNamedSuffix = ` · ✨ Tự động đặt tên gói kiểm tra: "${detectedProjectName}".`;
+        }
+      }
+
+      const recheckSuffix =
+        recheckedPeerCount > 0
+          ? recheckedPeerCrossIssues > 0
+            ? ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ trong gói (phát hiện ${recheckedPeerCrossIssues} sai lệch số liệu theo BOQ/HĐ).`
+            : ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ trong gói (khớp số liệu).`
+          : '';
       setCheckNotice({
         type: 'ok',
         text: res.passed
-          ? `✅ "${file.name}" đạt chuẩn 0 lỗi (${res.charCount.toLocaleString('vi-VN')} ký tự).`
-          : `Đã kiểm định "${file.name}" (${res.charCount.toLocaleString('vi-VN')} ký tự) — phát hiện ${res.totalErrors} cảnh báo.`,
+          ? `✅ "${file.name}" đạt chuẩn 0 lỗi (${res.charCount.toLocaleString('vi-VN')} ký tự).${recheckSuffix}${autoNamedSuffix}`
+          : `Đã kiểm định "${file.name}" (${res.charCount.toLocaleString('vi-VN')} ký tự) — phát hiện ${res.totalErrors} cảnh báo.${recheckSuffix}${autoNamedSuffix}`,
       });
     } catch (err) {
       setCheckNotice({
@@ -2638,7 +3302,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     const syntheticProject = buildStandaloneSyntheticProject(
       syntheticLegal.companyName || 'Chủ đầu tư',
       syntheticLegal,
-      currentUser
+      currentUser,
+      activePackage && !activePackage.isUnnamed ? activePackage.name : undefined,
+      activePackage?.project
     );
     exportAuditReportPdfLight({
       project: syntheticProject,
@@ -2737,6 +3403,88 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             ))}
           </select>
 
+          {mode === 'CHECK' && selectedClientName.trim() && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-800 shrink-0">
+                <FolderKanban className="w-4 h-4 text-indigo-600" />
+                Gói / Dự án kiểm tra:
+              </span>
+              <select
+                data-testid="standalone-package-select"
+                value={activePackageId}
+                onChange={(e) => handleSelectPackage(e.target.value)}
+                className="min-w-[210px] max-w-[330px] px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50/70 focus:bg-white text-xs font-bold text-indigo-950 focus:border-indigo-500 focus:outline-none"
+              >
+                {clientRealProjects.length > 0 && (
+                  <optgroup label="📁 Dự án thực tế trên hệ thống">
+                    {packageOptions
+                      .filter((p) => p.kind === 'SYSTEM_PROJECT')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code ? `[${p.code}] ` : ''}
+                          {p.name}
+                          {p.uploadedFileCount > 0 ? ` (${p.uploadedFileCount} file)` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {customPackages.length > 0 && (
+                  <optgroup label="📦 Gói kiểm tra độc lập">
+                    {packageOptions
+                      .filter((p) => p.kind === 'CUSTOM_PACKAGE')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                          {p.uploadedFileCount > 0 ? ` (${p.uploadedFileCount} file)` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+              </select>
+
+              <button
+                type="button"
+                data-testid="standalone-new-package-btn"
+                onClick={() => {
+                  setShowNewPackageForm((v) => !v);
+                  setShowRenamePackageForm(false);
+                }}
+                title="Tạo gói hồ sơ kiểm tra độc lập mới cho Chủ đầu tư này"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>+ Gói mới</span>
+              </button>
+
+              {activePackage?.kind === 'CUSTOM_PACKAGE' && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="standalone-rename-package-btn"
+                    onClick={() => {
+                      setRenamePackageInput(activePackage.isUnnamed ? '' : activePackage.name);
+                      setShowRenamePackageForm((v) => !v);
+                      setShowNewPackageForm(false);
+                    }}
+                    title="Đổi tên gói kiểm tra đang chọn"
+                    className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-indigo-700 cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="standalone-delete-package-btn"
+                    onClick={handleDeleteActivePackage}
+                    title={`Xóa gói kiểm tra "${activePackage.name}"`}
+                    className="p-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           {mode === 'CHECK' && clientBranches.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-xs font-extrabold text-indigo-800 shrink-0">
@@ -2800,6 +3548,72 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             </span>
           )}
         </div>
+
+        {mode === 'CHECK' && showNewPackageForm && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+            <input
+              type="text"
+              autoFocus
+              data-testid="standalone-new-package-input"
+              value={newPackageName}
+              onChange={(e) => setNewPackageName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCreatePackage(false);
+                if (e.key === 'Escape') setShowNewPackageForm(false);
+              }}
+              placeholder="Nhập tên dự án / gói thầu (VD: Island Tenant, Center Park, Horizon Office...) — hoặc để trống để tự đọc từ file"
+              className="flex-1 min-w-[240px] px-3 py-2 rounded-lg border border-indigo-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-indigo-600"
+            />
+            <button
+              type="button"
+              data-testid="standalone-new-package-save-btn"
+              onClick={() => handleCreatePackage(false)}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+            >
+              {newPackageName.trim() ? 'Tạo gói kiểm tra mới' : 'Tạo gói (tự đọc tên từ file)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewPackageForm(false)}
+              className="p-2 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {mode === 'CHECK' && showRenamePackageForm && activePackage?.kind === 'CUSTOM_PACKAGE' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+            <input
+              type="text"
+              autoFocus
+              data-testid="standalone-rename-package-input"
+              value={renamePackageInput}
+              onChange={(e) => setRenamePackageInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleRenameActivePackage();
+                if (e.key === 'Escape') setShowRenamePackageForm(false);
+              }}
+              placeholder="Nhập tên mới cho gói kiểm tra..."
+              className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-amber-600"
+            />
+            <button
+              type="button"
+              onClick={handleRenameActivePackage}
+              disabled={!renamePackageInput.trim()}
+              className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+            >
+              Lưu tên gói
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRenamePackageForm(false)}
+              className="p-2 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {mode === 'DATA' && showNewClientForm && (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
@@ -2893,10 +3707,29 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             ];
             return (
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                {activePackage && (
+                  <span
+                    className="inline-flex items-center gap-1 font-extrabold text-indigo-800 bg-indigo-100/80 border border-indigo-200 px-2 py-0.5 rounded-md"
+                    title={
+                      activePackage.autoDetectedFromFile
+                        ? `Tự động nhận diện từ file: ${activePackage.autoDetectedFromFile}`
+                        : activePackage.kind === 'SYSTEM_PROJECT'
+                        ? 'Dự án thực tế trên hệ thống (kho file kiểm tra tách biệt riêng)'
+                        : 'Gói kiểm tra độc lập (kho file đối chiếu chéo tách biệt riêng)'
+                    }
+                  >
+                    <FolderKanban className="w-3 h-3" />
+                    <span>
+                      {activePackage.code ? `[${activePackage.code}] ` : ''}
+                      {activePackage.name}
+                    </span>
+                  </span>
+                )}
                 <span className="font-bold text-slate-700">Đối chiếu chéo 3 chiều:</span>
                 {refItems.map((rf) => (
                   <span
                     key={rf.label}
+                    title={formatSnapshotDetailTooltip(rf.snap)}
                     className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
                   >
                     {rf.snap ? '✓ ' : '○ '}
@@ -3306,27 +4139,30 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
 
   const stageFormRows: CheckRowMeta[] = useMemo(() => {
     return (cm.stageForms ?? []).map((f) => {
-      const items = inlineIssuesToCheckRows(f.inlineIssues);
-      const hasChecked = Boolean(f.lastAuditAt);
+      const rowId = `form:${f.id}`;
+      const extra = extraReports[rowId];
+      const items = extra?.items ?? inlineIssuesToCheckRows(f.inlineIssues);
+      const checkedAt = extra?.checkedAt || f.lastAuditAt;
+      const hasChecked = Boolean(checkedAt);
       const errorCount = hasChecked ? items.length : f.auditErrorCount;
       return {
-        id: `form:${f.id}`,
+        id: rowId,
         kind: 'STAGE_FORM',
         group: 'STAGE_FORM',
         title: f.title,
         subLabel: f.stageLabel,
-        fileName: f.sourceFileName,
-        fileUrl: f.sourceFileUrl,
-        checkedAt: f.lastAuditAt,
+        fileName: extra?.fileName || f.sourceFileName,
+        fileUrl: extra?.fileUrl || f.sourceFileUrl,
+        checkedAt,
         auditPassed: hasChecked ? (errorCount ?? 0) === 0 : f.auditPassed,
         errorCount: hasChecked ? errorCount : undefined,
-        summary: f.auditSummary,
+        summary: extra?.summary || f.auditSummary,
         items,
         expectedAmount: f.amount,
         stageFormRef: f,
       };
     });
-  }, [cm.stageForms]);
+  }, [cm.stageForms, extraReports]);
 
   const allCheckRows = useMemo(
     () => [contractRow, ...appendixRows, ...sourceRows, ...stageFormRows],
@@ -3337,14 +4173,6 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     () => allCheckRows.find((r) => r.id === selectedRowId) ?? contractRow,
     [allCheckRows, selectedRowId, contractRow]
   );
-
-  const persistExtraRecord = (rowId: string, record: StoredExtraCheckRecord) => {
-    setExtraReports((prev) => {
-      const next = { ...prev, [rowId]: record };
-      saveExtraCheckReports(project.id, next);
-      return next;
-    });
-  };
 
   const handleCheckFileUpload = async (row: CheckRowMeta, file?: File) => {
     if (!file) return;
@@ -3426,9 +4254,103 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
       const nowIso = result.checkedAt;
       const compactIssues = checkRowsToInlineIssues(result.items);
 
+      // Cập nhật bản ghi kiểm định hiện tại và tự động chạy lại đối chiếu chéo 2 chiều
+      // cho toàn bộ các hồ sơ khác đã nộp trong dự án (Hợp đồng, Nghiệm thu, ĐNTT, Quyết toán, Phụ lục)
+      const uploadedRecord: StoredExtraCheckRecord = {
+        fileName: file.name,
+        fileUrl,
+        checkedAt: nowIso,
+        passed: result.passed,
+        errorCount: result.totalErrors,
+        summary: result.summary,
+        items: result.items,
+        auditSnapshot: result.extractedSnapshot,
+      };
+      const baseExtraMap: Record<string, StoredExtraCheckRecord> = {
+        ...extraReports,
+        [row.id]: uploadedRecord,
+      };
+      let recheckedPeerCount = 0;
+      let recheckedPeerCrossIssues = 0;
+      const nextExtraMap: Record<string, StoredExtraCheckRecord> = { ...baseExtraMap };
+      Object.entries(baseExtraMap).forEach(([otherId, otherRec]) => {
+        if (otherId === row.id || !otherRec?.auditSnapshot) return;
+        const peerOthers = Object.entries(baseExtraMap).filter(
+          ([k, r]) => k !== otherId && r?.auditSnapshot
+        );
+        const peerRefs: CrossAuditReferenceBundle = {
+          boq:
+            otherId !== BOQ_ROW_ID && baseExtraMap[BOQ_ROW_ID]?.auditSnapshot
+              ? baseExtraMap[BOQ_ROW_ID].auditSnapshot
+              : null,
+          contract:
+            otherId !== MAIN_CONTRACT_ROW_ID && baseExtraMap[MAIN_CONTRACT_ROW_ID]?.auditSnapshot
+              ? baseExtraMap[MAIN_CONTRACT_ROW_ID].auditSnapshot
+              : null,
+          settlement:
+            otherId !== SETTLEMENT_ROW_ID && baseExtraMap[SETTLEMENT_ROW_ID]?.auditSnapshot
+              ? baseExtraMap[SETTLEMENT_ROW_ID].auditSnapshot
+              : null,
+          acceptance:
+            peerOthers.find(([, r]) => r.auditSnapshot?.role === 'ACCEPTANCE')?.[1]
+              .auditSnapshot ?? null,
+          appendices: peerOthers
+            .filter(([, r]) => r.auditSnapshot?.role === 'APPENDIX' && r.auditSnapshot)
+            .map(([, r]) => r.auditSnapshot!),
+          priorDntts: peerOthers
+            .filter(([, r]) => r.auditSnapshot?.role === 'DNTT' && r.auditSnapshot)
+            .map(([, r]) => r.auditSnapshot!),
+        };
+        const rec = recomputeCrossAuditItemsForDoc({
+          existingItems: otherRec.items,
+          currentRole: otherRec.auditSnapshot.role,
+          currentSnapshot: otherRec.auditSnapshot,
+          refs: peerRefs,
+          baseSummary: otherRec.summary,
+        });
+        recheckedPeerCount += 1;
+        recheckedPeerCrossIssues += rec.crossIssueCount;
+        nextExtraMap[otherId] = {
+          ...otherRec,
+          items: rec.items,
+          errorCount: rec.items.length,
+          passed: rec.passed,
+          summary: rec.summary,
+        };
+      });
+
+      setExtraReports(nextExtraMap);
+      saveExtraCheckReports(project.id, nextExtraMap);
+
+      // Đồng bộ lại inlineIssues của Hợp đồng chính & các biểu mẫu Đợt thanh toán nếu chúng vừa được đối chiếu chéo lại
+      const recheckedContractRec =
+        row.id !== MAIN_CONTRACT_ROW_ID ? nextExtraMap[MAIN_CONTRACT_ROW_ID] : undefined;
+      const syncRecheckedForms = (forms: ProjectPaymentStageForm[]): ProjectPaymentStageForm[] =>
+        forms.map((f) => {
+          const fid = `form:${f.id}`;
+          if (fid === row.id) return f;
+          const rec = nextExtraMap[fid];
+          if (!rec || !rec.auditSnapshot) return f;
+          return {
+            ...f,
+            auditPassed: rec.passed,
+            auditErrorCount: rec.errorCount,
+            inlineIssues: checkRowsToInlineIssues(rec.items),
+            auditSummary: rec.summary,
+            checked: rec.passed,
+          };
+        });
+
+      const recheckSuffix =
+        recheckedPeerCount > 0
+          ? recheckedPeerCrossIssues > 0
+            ? ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ đã nộp (phát hiện ${recheckedPeerCrossIssues} sai lệch số liệu theo BOQ/HĐ).`
+            : ` · Đã tự động đối chiếu chéo lại ${recheckedPeerCount} hồ sơ đã nộp (khớp số liệu).`
+          : '';
+
       if (row.kind === 'CONTRACT') {
         const ext = result.extractedContractTerms;
-        const existingForms = cm.stageForms ?? [];
+        const existingForms = syncRecheckedForms(cm.stageForms ?? []);
         const existingTitleSet = new Set(existingForms.map((f) => f.title.trim().toLowerCase()));
         const addedForms: ProjectPaymentStageForm[] = [];
 
@@ -3490,34 +4412,14 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           updatedAt: nowIso,
           updatedByName: currentUser.name,
         });
-        persistExtraRecord(row.id, {
-          fileName: file.name,
-          fileUrl,
-          checkedAt: nowIso,
-          passed: result.passed,
-          errorCount: result.totalErrors,
-          summary: result.summary,
-          items: result.items,
-          auditSnapshot: result.extractedSnapshot,
-        });
         if (addedForms.length > 0) {
           setCheckNotice({
             type: 'ok',
-            text: `Đã kiểm định Hợp đồng (${result.charCount.toLocaleString('vi-VN')} ký tự) & tự đề xuất ${addedForms.length} form biểu thanh toán vào Nhóm 3.`,
+            text: `Đã kiểm định Hợp đồng (${result.charCount.toLocaleString('vi-VN')} ký tự) & tự đề xuất ${addedForms.length} form biểu thanh toán vào Nhóm 3.${recheckSuffix}`,
           });
         }
       } else if (row.kind === 'STAGE_FORM' && row.stageFormRef) {
-        persistExtraRecord(row.id, {
-          fileName: file.name,
-          fileUrl,
-          checkedAt: nowIso,
-          passed: result.passed,
-          errorCount: result.totalErrors,
-          summary: result.summary,
-          items: result.items,
-          auditSnapshot: result.extractedSnapshot,
-        });
-        const nextForms = (cm.stageForms ?? []).map((f) =>
+        const nextForms = syncRecheckedForms(cm.stageForms ?? []).map((f) =>
           f.id === row.stageFormRef!.id
             ? {
                 ...f,
@@ -3538,29 +4440,47 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
         await safeSaveCm(project.id, {
           ...cm,
           stageForms: nextForms,
+          ...(recheckedContractRec && cm.draftWorkspace
+            ? {
+                draftWorkspace: {
+                  ...cm.draftWorkspace,
+                  inlineIssues: checkRowsToInlineIssues(recheckedContractRec.items),
+                  auditSummary: recheckedContractRec.summary,
+                },
+              }
+            : {}),
           updatedAt: nowIso,
           updatedByName: currentUser.name,
         });
       } else {
-        persistExtraRecord(row.id, {
-          fileName: file.name,
-          fileUrl,
-          checkedAt: nowIso,
-          passed: result.passed,
-          errorCount: result.totalErrors,
-          summary: result.summary,
-          items: result.items,
-          auditSnapshot: result.extractedSnapshot,
-        });
+        const syncedForms = syncRecheckedForms(cm.stageForms ?? []);
+        const syncedDraftWorkspace =
+          recheckedContractRec && cm.draftWorkspace
+            ? {
+                ...cm.draftWorkspace,
+                inlineIssues: checkRowsToInlineIssues(recheckedContractRec.items),
+                auditSummary: recheckedContractRec.summary,
+              }
+            : cm.draftWorkspace;
+
         if (row.kind === 'BOQ') {
+          const snap = result.extractedSnapshot;
           await safeSaveCm(project.id, {
             ...cm,
+            stageForms: syncedForms,
+            ...(syncedDraftWorkspace ? { draftWorkspace: syncedDraftWorkspace } : {}),
             winningQuotation: {
               ...(cm.winningQuotation ?? { boqItems: [] }),
               fileName: file.name,
               fileUrl,
               uploadedAt: nowIso,
               uploadedByName: currentUser.name,
+              subtotal: snap?.subtotal ?? cm.winningQuotation?.subtotal,
+              vatRate: snap?.vatRate ?? cm.winningQuotation?.vatRate,
+              vatAmount: snap?.vatAmount ?? cm.winningQuotation?.vatAmount,
+              totalAfterVat: snap?.totalAfterVat ?? cm.winningQuotation?.totalAfterVat,
+              winningBidValue:
+                snap?.totalAfterVat ?? snap?.subtotal ?? cm.winningQuotation?.winningBidValue,
               summary: result.summary,
             },
             updatedAt: nowIso,
@@ -3569,6 +4489,8 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
         } else if (row.kind === 'SETTLEMENT') {
           await safeSaveCm(project.id, {
             ...cm,
+            stageForms: syncedForms,
+            ...(syncedDraftWorkspace ? { draftWorkspace: syncedDraftWorkspace } : {}),
             settlementSheetName: file.name,
             settlementSheetUrl: fileUrl,
             settlementSheetExtractedAt: nowIso,
@@ -3584,8 +4506,9 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           );
           await safeSaveCm(project.id, {
             ...cm,
+            stageForms: syncedForms,
             draftWorkspace: {
-              ...(cm.draftWorkspace ?? { content: '' }),
+              ...(syncedDraftWorkspace ?? { content: '' }),
               appendices: nextAppendices,
             },
             updatedAt: nowIso,
@@ -3597,7 +4520,12 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
       if (result.passed) {
         setCheckNotice({
           type: 'ok',
-          text: `✅ "${file.name}" đạt chuẩn 0 lỗi sau khi kiểm định 4 lớp (${result.charCount.toLocaleString('vi-VN')} ký tự).`,
+          text: `✅ "${file.name}" đạt chuẩn 0 lỗi sau khi kiểm định 4 lớp (${result.charCount.toLocaleString('vi-VN')} ký tự).${recheckSuffix}`,
+        });
+      } else if (recheckSuffix) {
+        setCheckNotice({
+          type: 'ok',
+          text: `Đã kiểm định "${file.name}" — phát hiện ${result.totalErrors} cảnh báo.${recheckSuffix}`,
         });
       }
     } catch (err) {
@@ -3713,6 +4641,15 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
               </span>
             )}
           </div>
+          {extraReports[row.id]?.auditSnapshot &&
+            formatSnapshotCompactSummary(extraReports[row.id]?.auditSnapshot) && (
+              <div
+                className="mt-0.5 text-[10px] text-slate-500 truncate"
+                title={formatSnapshotDetailTooltip(extraReports[row.id]?.auditSnapshot)}
+              >
+                Gốc lưu: {formatSnapshotCompactSummary(extraReports[row.id]?.auditSnapshot)}
+              </div>
+            )}
         </div>
 
         <label
@@ -4090,6 +5027,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
                 {refItems.map((rf) => (
                   <span
                     key={rf.label}
+                    title={formatSnapshotDetailTooltip(rf.snap)}
                     className={rf.snap ? 'font-semibold text-emerald-700' : 'text-slate-400'}
                   >
                     {rf.snap ? '✓ ' : '○ '}
