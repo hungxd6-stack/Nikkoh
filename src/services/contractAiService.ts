@@ -541,7 +541,10 @@ Hãy QUÉT TOÀN BỘ VĂN BẢN và trả về đầy đủ mảng "autoReplace
       prompt: `Bạn là chuyên gia pháp lý & kiểm soát chất lượng tài liệu trước khi in bản cứng của Công ty Cổ phần Nikkoh Việt Nam (Bên B).
 Nguồn dự thảo: ${preparedBy === 'NIKKOH' ? 'DO NIKKOH CHUẨN BỊ (Kiểm tra chất lượng trước khi in & gửi CĐT)' : 'DO CHỦ ĐẦU TƯ / TỔNG THẦU CHUẨN BỊ (Kiểm tra chất lượng & rà soát rủi ro điều khoản bất lợi)'}.${baselineBlock}
 ${autoFillBlock}
-- CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sót ô trống ("...", "___", "{{...}}", Số HĐ / Ngày ký chưa điền), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
+- CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán (VD: 51.354.000 × 70% = 35.947.800 nhưng ghi 35.974.800), mâu thuẫn tiêu đề song ngữ Việt – Anh (VD: ĐIỀU 8: BẤT KHẢ KHÁNG vs ARTICLE 8: PENALTY FOR BREACH OF CONTRACT), sót ô trống ("...", "___", "{{...}}", Số HĐ / Ngày ký chưa điền), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
+- LƯU Ý PHÁP NHÂN & SONG NGỮ:
+  * Chỉ đối chiếu MST/STK/Người đại diện của Nikkoh (0107745076 / NGUYỄN DUY HƯNG) bên trong khối BÊN B (BÊN NHẬN THẦU / PARTY B / NIKKOH). Tuyệt đối KHÔNG bắt nhầm thông tin của BÊN A hay dòng ký ĐẠI DIỆN BÊN A thành lỗi của Nikkoh, và KHÔNG bắt nhầm cụm từ "cử đại diện kiểm tra hiện trạng".
+  * Cặp điều khoản song ngữ (ĐIỀU X đi kèm ARTICLE X) là chuẩn hợp đồng song ngữ bình thường — KHÔNG báo lỗi trùng lặp số hiệu Điều 1..10.
 - Mỗi lỗi trong các mảng PHẢI có đầy đủ 4 trường sau:
   * "excerpt": CỤM TỪ / CÂU NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam" hoặc trọn câu điều khoản bị sai/bất lợi, KHÔNG dùng từ đơn lẻ chung chung như "Đại diện" và KHÔNG rút gọn bằng dấu "...").
   * "exactErrorPhrase": Cụm từ/câu bị lỗi nằm trong excerpt cần thay thế (hoặc bằng chính excerpt nếu cần sửa lại cả câu điều khoản).
@@ -551,8 +554,8 @@ ${autoFillBlock}
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
 1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn ngữ nghĩa Anh – Việt nếu là văn bản song ngữ, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống).
-2. formatErrors: đánh số điều khoản nhảy số/trùng lặp, sai quy chuẩn đánh số hợp đồng hoặc thiếu mục/bảng biểu bắt buộc từng áp dụng ở các dự án trước của CĐT trong "clientReferenceKnowledge" (nếu có dữ liệu đối chiếu), tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
-3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, tổng % các đợt thanh toán khác 100%, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT, sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", hoặc lệch giá trị/đơn giá BOQ.
+2. formatErrors: đánh số điều khoản nhảy số/trùng lặp (cùng ngôn ngữ — KHÔNG tính cặp song ngữ ĐIỀU X / ARTICLE X), sai quy chuẩn đánh số hợp đồng hoặc thiếu mục/bảng biểu bắt buộc từng áp dụng ở các dự án trước của CĐT trong "clientReferenceKnowledge" (nếu có dữ liệu đối chiếu), tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
+3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán, tổng % các đợt thanh toán khác 100%, mâu thuẫn tiêu đề song ngữ ĐIỀU X vs ARTICLE X, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT (tách riêng khối Bên A và Bên B), sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", hoặc lệch giá trị/đơn giá BOQ.
 ${clauseInstruction}
 5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT".
 6. workCategory: thể loại hạng mục công việc ngắn gọn.
@@ -1217,7 +1220,7 @@ const GROQ_CLIENT_STORAGE_KEYS = [
 export function getFreeGroqApiKey(): string {
   try {
     const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-    const envGroq = (env?.VITE_GROQ_API_KEY || '').trim();
+    const envGroq = (env?.VITE_GROQ_API_KEY || env?.GROQ_API_KEY || '').trim();
     if (envGroq.startsWith('gsk_')) return envGroq;
     const envGemini = (env?.VITE_GEMINI_API_KEY || '').trim();
     if (envGemini.startsWith('gsk_')) return envGemini;
@@ -1405,6 +1408,229 @@ function normalizeSimpleCompare(text: string): string {
     .trim();
 }
 
+type OfflinePartySide = 'A' | 'B' | 'NONE';
+
+interface BilingualTopicDef {
+  id: string;
+  labelVi: string;
+  viRegex: RegExp;
+  enRegex: RegExp;
+}
+
+const BILINGUAL_CLAUSE_TOPICS: BilingualTopicDef[] = [
+  {
+    id: 'FORCE_MAJEURE',
+    labelVi: 'Bất khả kháng',
+    viRegex: /\bbất\s*khả\s*kháng\b|\bsự\s*kiện\s*bất\s*khả\s*kháng\b/i,
+    enRegex: /\bforce\s*majeure\b|\bact\s*of\s*god\b/i,
+  },
+  {
+    id: 'PENALTY',
+    labelVi: 'Phạt vi phạm / Bồi thường',
+    viRegex: /\bphạt\s*vi\s*phạm\b|\bphạt\s*hợp\s*đồng\b|\bbồi\s*thường\s*thiệt\s*hại\b|\bchế\s*tài\b/i,
+    enRegex: /\bpenalty\b|\bpenalties\b|\bliquidated\s*damages\b|\bbreach\s*of\s*contract\b|\bdamages\b/i,
+  },
+  {
+    id: 'PAYMENT',
+    labelVi: 'Giá trị & Thanh toán',
+    viRegex: /\bthanh\s*toán\b|\bgiá\s*trị\s*hợp\s*đồng\b|\bgiá\s*hợp\s*đồng\b|\btạm\s*ứng\b/i,
+    enRegex: /\bpayment\b|\bcontract\s*price\b|\bcontract\s*value\b|\badvance\b|\bterms\s*of\s*payment\b/i,
+  },
+  {
+    id: 'WARRANTY',
+    labelVi: 'Bảo hành / Bảo trì',
+    viRegex: /\bbảo\s*hành\b|\bbảo\s*trì\b/i,
+    enRegex: /\bwarranty\b|\bguarantee\b|\bmaintenance\b|\bdefects?\s*liability\b/i,
+  },
+  {
+    id: 'TERMINATION',
+    labelVi: 'Chấm dứt / Tạm ngừng hợp đồng',
+    viRegex: /\bchấm\s*dứt\b|\btạm\s*ngừng\b|\bhủy\s*bỏ\b/i,
+    enRegex: /\btermination\b|\bsuspension\b|\bcancellation\b/i,
+  },
+  {
+    id: 'DISPUTE',
+    labelVi: 'Tranh chấp / Luật áp dụng',
+    viRegex: /\btranh\s*chấp\b|\bluật\s*áp\s*dụng\b|\btrọng\s*tài\b|\btòa\s*án\b/i,
+    enRegex: /\bdispute\b|\bgoverning\s*law\b|\barbitration\b|\bjurisdiction\b|\bcourt\b/i,
+  },
+  {
+    id: 'SCOPE',
+    labelVi: 'Phạm vi / Đối tượng công việc',
+    viRegex: /\bphạm\s*vi\s*công\s*việc\b|\bnội\s*dung\s*công\s*việc\b|\bđối\s*tượng\s*hợp\s*đồng\b|\bcông\s*việc\s*và\s*phạm\s*vi\b/i,
+    enRegex: /\bscope\s*of\s*works?\b|\bsubject\s*of\s*(?:the\s*)?contract\b|\bobject\s*of\s*(?:the\s*)?contract\b|\bworks?\s*description\b/i,
+  },
+  {
+    id: 'SCHEDULE',
+    labelVi: 'Tiến độ / Thời gian thực hiện',
+    viRegex: /\btiến\s*độ\b|\bthời\s*gian\s*thực\s*hiện\b|\bthời\s*hạn\s*thi\s*công\b|\bthời\s*hạn\s*hoàn\s*thành\b/i,
+    enRegex: /\bschedule\b|\btime\s*for\s*completion\b|\bcompletion\s*time\b|\bduration\b|\bconstruction\s*period\b|\btimeline\b/i,
+  },
+  {
+    id: 'ACCEPTANCE',
+    labelVi: 'Nghiệm thu / Bàn giao',
+    viRegex: /\bnghiệm\s*thu\b|\bbàn\s*giao\b/i,
+    enRegex: /\bacceptance\b|\bhandover\b|\bcompletion\s*and\s*handover\b|\btaking\s*over\b/i,
+  },
+  {
+    id: 'RIGHTS_OBLIGATIONS',
+    labelVi: 'Quyền và nghĩa vụ các bên',
+    viRegex: /\bquyền\s*và\s*nghĩa\s*vụ\b|\btrách\s*nhiệm\s*của\s*(?:các\s*bên|bên\s*a|bên\s*b)\b|\bnghĩa\s*vụ\s*và\s*quyền\b/i,
+    enRegex: /\brights?\s*and\s*obligations?\b|\bresponsibilities\b|\bobligations?\s*of\s*(?:the\s*)?parties\b/i,
+  },
+  {
+    id: 'CONFIDENTIALITY',
+    labelVi: 'Bảo mật thông tin',
+    viRegex: /\bbảo\s*mật\b/i,
+    enRegex: /\bconfidentiality\b|\bnon-disclosure\b/i,
+  },
+  {
+    id: 'SAFETY',
+    labelVi: 'An toàn lao động / PCCC / Môi trường',
+    viRegex: /\ban\s*toàn\s*lao\s*động\b|\ban\s*toàn\b|\bvệ\s*sinh\s*môi\s*trường\b|\bphòng\s*cháy\b|\bpccc\b/i,
+    enRegex: /\bsafety\b|\bhse\b|\benvironment\b|\bfire\s*prevention\b|\bhealth\s*and\s*safety\b/i,
+  },
+  {
+    id: 'EFFECTIVENESS',
+    labelVi: 'Hiệu lực / Điều khoản chung',
+    viRegex: /\bhiệu\s*lực\b|\bđiều\s*khoản\s*chung\b|\bđiều\s*khoản\s*thi\s*hành\b|\bthi\s*hành\b|\bquy\s*định\s*chung\b/i,
+    enRegex: /\beffectiveness\b|\bvalidity\b|\bgeneral\s*provisions?\b|\bmiscellaneous\b|\bimplementation\b|\bentire\s*agreement\b/i,
+  },
+  {
+    id: 'INSURANCE',
+    labelVi: 'Bảo hiểm',
+    viRegex: /\bbảo\s*hiểm\b/i,
+    enRegex: /\binsurance\b/i,
+  },
+  {
+    id: 'QUALITY',
+    labelVi: 'Chất lượng / Tiêu chuẩn kỹ thuật',
+    viRegex: /\bchất\s*lượng\b|\btiêu\s*chuẩn\s*kỹ\s*thuật\b|\bquy\s*chuẩn\b/i,
+    enRegex: /\bquality\b|\btechnical\s*specifications?\b|\bstandards?\b/i,
+  },
+  {
+    id: 'VARIATION',
+    labelVi: 'Thay đổi / Phát sinh / Phụ lục',
+    viRegex: /\bthay\s*đổi\b|\bphát\s*sinh\b|\bphụ\s*lục\b|\bđiều\s*chỉnh\s*hợp\s*đồng\b/i,
+    enRegex: /\bvariations?\b|\bchange\s*orders?\b|\bamendments?\b|\baddendums?\b/i,
+  },
+  {
+    id: 'SUBCONTRACT',
+    labelVi: 'Thầu phụ',
+    viRegex: /\bthầu\s*phụ\b/i,
+    enRegex: /\bsubcontract/i,
+  },
+  {
+    id: 'TAX',
+    labelVi: 'Thuế',
+    viRegex: /\bthuế\b/i,
+    enRegex: /\btax(?:es|ation)?\b|\bvat\b/i,
+  },
+  {
+    id: 'DEFINITIONS',
+    labelVi: 'Định nghĩa / Giải thích từ ngữ',
+    viRegex: /\bđịnh\s*nghĩa\b|\bgiải\s*thích\s*từ\s*ngữ\b/i,
+    enRegex: /\bdefinitions?\b|\binterpretation\b/i,
+  },
+  {
+    id: 'DOCUMENT_PRIORITY',
+    labelVi: 'Hồ sơ hợp đồng / Thứ tự ưu tiên',
+    viRegex: /\bhồ\s*sơ\s*hợp\s*đồng\b|\btài\s*liệu\s*hợp\s*đồng\b|\bthứ\s*tự\s*ưu\s*tiên\b/i,
+    enRegex: /\bcontract\s*documents?\b|\border\s*of\s*precedence\b|\bpriority\s*of\s*documents?\b/i,
+  },
+];
+
+function classifyBilingualTopics(title: string, lang: 'VI' | 'EN'): string[] {
+  const matched: string[] = [];
+  for (const def of BILINGUAL_CLAUSE_TOPICS) {
+    if (lang === 'VI' ? def.viRegex.test(title) : def.enRegex.test(title)) {
+      matched.push(def.id);
+    }
+  }
+  return matched;
+}
+
+function getTopicLabelVi(topicId: string): string {
+  return BILINGUAL_CLAUSE_TOPICS.find((t) => t.id === topicId)?.labelVi || topicId;
+}
+
+/** Nhận diện tiêu đề khối Bên A / Bên B rõ ràng (tránh lật nhầm từ câu văn mô tả trong điều khoản) */
+function detectStrictPartyHeader(text: string): OfflinePartySide {
+  const t = (text || '').trim();
+  if (!t || t.length > 160) return 'NONE';
+
+  const hasPartyA =
+    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?(?:BÊN\s*A|PARTY\s*A|EMPLOYER|CLIENT|CHỦ\s*ĐẦU\s*TƯ|BÊN\s*GIAO\s*THẦU)\b(?:\s*[:–(/-]|\s*$|\s+FOR\s+AND\s+ON\s+BEHALF)/i.test(
+      t
+    ) || /\bĐẠI\s*DIỆN\s*BÊN\s*A\b|\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*A\b/i.test(t);
+
+  const hasPartyB =
+    /^(?:[IVX\d]+[.)]\s*)?(?:ĐẠI\s*DIỆN\s*)?(?:BÊN\s*B|PARTY\s*B|BÊN\s*NHẬN\s*THẦU|CONTRACTOR)\b(?:\s*[:–(/-]|\s*$|\s+FOR\s+AND\s+ON\s+BEHALF)/i.test(
+      t
+    ) ||
+    /\bĐẠI\s*DIỆN\s*BÊN\s*B\b|\bBÊN\s*NHẬN\s*THẦU\s*[:–(]|\bFOR\s+AND\s+ON\s+BEHALF\s+OF\s+PARTY\s*B\b/i.test(
+      t
+    ) ||
+    /\b(?:CÔNG\s*TY\s*(?:CỔ\s*PHẦN|CP|TNHH)?\s*NIKKOH|NIKKOH\s*VIET\s*NAM|NIKKOH\s*VIỆT\s*NAM)\b/i.test(
+      t
+    );
+
+  if (hasPartyA && !hasPartyB) return 'A';
+  if (hasPartyB && !hasPartyA) return 'B';
+  return 'NONE';
+}
+
+function isLikelyPersonNameCandidate(raw: string): boolean {
+  const clean = (raw || '').trim();
+  if (clean.length < 4 || clean.length > 50) return false;
+  if (/\d/.test(clean)) return false;
+  const norm = normalizeSimpleCompare(clean);
+  if (!norm) return false;
+  const words = norm.split(' ').filter(Boolean);
+  if (words.length < 2) return false;
+  const blockedPhrases = [
+    'kiem tra',
+    'hien trang',
+    'ben a',
+    'ben b',
+    'party a',
+    'party b',
+    'hai ben',
+    'theo phap luat',
+    'uy quyen',
+    'phu trach',
+    'tham gia',
+    'xac nhan',
+    'lien he',
+    'chiu trach nhiem',
+    'co quyen',
+    'co trach nhiem',
+    'cung nhau',
+    'thi cong',
+    'giam sat',
+    'nghiem thu',
+    'bao hanh',
+    'ky ten',
+    'dong dau',
+    'chu dau tu',
+    'nha thau',
+    'nhan thau',
+    'giao thau',
+    'hop dong',
+    'chuc vu',
+    'position',
+    'title',
+    'signature',
+    'stamp',
+    'on behalf',
+    'company',
+    'cong ty',
+    'tnhh',
+    'co phan',
+  ];
+  return !blockedPhrases.some((p) => norm.includes(p));
+}
+
 /**
  * LỚP 2 — Bộ Kiểm Tra Quy Tắc Tự Động Offline Bằng Code Thuần (0 Đồng, Không Cần API Key)
  * Tự động chạy khi chưa có gsk_ key, ngoại tuyến, hoặc máy chủ gặp lỗi 402 / billing / quota.
@@ -1471,8 +1697,8 @@ export function runOfflineRuleBasedDocumentCheck(params: {
 
   const lines = rawText.split(/\r?\n/);
   let currentSection = 'Phần mở đầu';
-  let inSideA = false;
-  let inSideB = false;
+  let currentParty: OfflinePartySide = 'NONE';
+  let tableColParty: OfflinePartySide[] = [];
 
   const clientName = typeof baseline.clientName === 'string' ? baseline.clientName.trim() : '';
   const clientTax = normalizeDigitsOnly(
@@ -1483,6 +1709,14 @@ export function runOfflineRuleBasedDocumentCheck(params: {
   );
   const clientRep =
     typeof baseline.clientRepresentative === 'string' ? baseline.clientRepresentative.trim() : '';
+  const clientDistinctTokens = normalizeSimpleCompare(clientName)
+    .split(' ')
+    .filter(
+      (w) =>
+        w.length >= 3 &&
+        !/^(cong|ty|tnhh|co|phan|viet|nam|ltd|jsc|private|limited|group|trading|company)$/.test(w)
+    );
+
   const nikkohObj =
     baseline.nikkohLegal && typeof baseline.nikkohLegal === 'object'
       ? (baseline.nikkohLegal as Record<string, unknown>)
@@ -1491,50 +1725,245 @@ export function runOfflineRuleBasedDocumentCheck(params: {
   const nikkohBank = normalizeDigitsOnly(String(nikkohObj.bankAccount || ''));
   const nikkohRep = String(nikkohObj.representative || '').trim();
 
-  const clauseNumbersSeen = new Map<string, number>();
+  // Tách riêng bộ đếm điều khoản Việt / Anh để KHÔNG báo trùng lặp song ngữ ĐIỀU 1 vs ARTICLE 1
+  const viClauseNumbersSeen = new Map<string, number>();
+  const enClauseNumbersSeen = new Map<string, number>();
+  const viHeadingsByNum = new Map<string, { title: string; location: string; line: string }>();
+  const enHeadingsByNum = new Map<string, { title: string; location: string; line: string }>();
+
   let subtotalFound = 0;
   let vatFound = 0;
   let vatRateFound = 0;
   let totalFound = 0;
   const installmentPcts: Array<{ label: string; pct: number; line: string; location: string }> = [];
+  const installmentMoneyChecks: Array<{
+    label: string;
+    pct: number;
+    statedAmount: number;
+    line: string;
+    location: string;
+  }> = [];
+
+  const textBelongsToClientNotNikkoh = (txt: string): boolean => {
+    const norm = normalizeSimpleCompare(txt);
+    if (!norm || norm.includes('nikkoh')) return false;
+    if (/\b(?:ben a|party a|dai dien ben a|chu dau tu)\b/.test(norm)) return true;
+    if (clientDistinctTokens.length > 0 && clientDistinctTokens.some((tok) => norm.includes(tok))) {
+      return true;
+    }
+    return false;
+  };
+
+  const checkLegalSegment = (
+    segmentText: string,
+    side: OfflinePartySide,
+    fullLine: string,
+    lineNo: number
+  ) => {
+    if (side === 'NONE') return;
+    const seg = segmentText.trim();
+    if (!seg) return;
+
+    // Tuyệt đối không kiểm tra thông tin Nikkoh trên đoạn thuộc Bên A / ADM / ĐẠI DIỆN BÊN A
+    const effectiveSide: OfflinePartySide =
+      side === 'B' && textBelongsToClientNotNikkoh(seg) ? 'A' : side;
+
+    const taxMatch = seg.match(/(?:MST|Mã\s*số\s*thuế|Tax\s*code)[^0-9]{0,18}(\d[\d\s-]{8,16}\d)/i);
+    if (taxMatch) {
+      const docTax = normalizeDigitsOnly(taxMatch[1]);
+      if (effectiveSide === 'A' && clientTax.length >= 9 && docTax.length >= 9 && docTax !== clientTax) {
+        pushUnique(mismatchErrors, {
+          location: `${currentSection} (Dòng ${lineNo})`,
+          excerpt: fullLine.slice(0, 220),
+          exactErrorPhrase: taxMatch[1],
+          suggestedReplacement: fullLine.replace(taxMatch[1], String(baseline.clientTaxCode || clientTax)),
+          suggestion: `MST Chủ đầu tư (Bên A) trong file (${docTax}) khác với kho DATA CĐT (${clientTax}).`,
+          riskLevel: 'HIGH',
+        });
+      }
+      if (effectiveSide === 'B' && nikkohTax.length >= 9 && docTax.length >= 9 && docTax !== nikkohTax) {
+        pushUnique(mismatchErrors, {
+          location: `${currentSection} (Dòng ${lineNo})`,
+          excerpt: fullLine.slice(0, 220),
+          exactErrorPhrase: taxMatch[1],
+          suggestedReplacement: fullLine.replace(taxMatch[1], String(nikkohObj.taxCode || nikkohTax)),
+          suggestion: `MST Nikkoh (Bên B) trong file (${docTax}) khác với pháp nhân chuẩn Nikkoh (${nikkohTax}).`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+
+    const bankMatch = seg.match(
+      /(?:STK|Số\s*tài\s*khoản|Tài\s*khoản\s*số|Account\s*No\.?)[^0-9]{0,22}(\d[\d\s-]{6,22}\d)/i
+    );
+    if (bankMatch) {
+      const docBank = normalizeDigitsOnly(bankMatch[1]);
+      if (effectiveSide === 'A' && clientBank.length >= 7 && docBank.length >= 7 && docBank !== clientBank) {
+        pushUnique(mismatchErrors, {
+          location: `${currentSection} (Dòng ${lineNo})`,
+          excerpt: fullLine.slice(0, 220),
+          exactErrorPhrase: bankMatch[1],
+          suggestedReplacement: fullLine.replace(
+            bankMatch[1],
+            String(baseline.clientBankAccount || clientBank)
+          ),
+          suggestion: `STK Chủ đầu tư (Bên A) trong file (${docBank}) khác với kho DATA CĐT (${clientBank}).`,
+          riskLevel: 'HIGH',
+        });
+      }
+      if (effectiveSide === 'B' && nikkohBank.length >= 7 && docBank.length >= 7 && docBank !== nikkohBank) {
+        pushUnique(mismatchErrors, {
+          location: `${currentSection} (Dòng ${lineNo})`,
+          excerpt: fullLine.slice(0, 220),
+          exactErrorPhrase: bankMatch[1],
+          suggestedReplacement: fullLine.replace(
+            bankMatch[1],
+            String(nikkohObj.bankAccount || nikkohBank)
+          ),
+          suggestion: `STK Nikkoh (Bên B) trong file (${docBank}) khác với pháp nhân chuẩn Nikkoh (${nikkohBank}).`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+
+    // Bắt buộc có dấu [:–-] sau nhãn Người đại diện / Represented by để KHÔNG bắt nhầm "cử đại diện kiểm tra hiện trạng"
+    const repMatch = seg.match(
+      /(?:Người\s*đại\s*diện(?:\s*theo\s*pháp\s*luật)?|Đại\s*diện(?:\s*hợp\s*pháp|\s*ký|\s*bởi)?|Legal\s*Representative|Represented\s*by|Representative)\s*[:–-]\s*(?:Ông|Bà|Mr\.?|Ms\.?|Mrs\.?)?\s*([A-ZÀ-ỴĐ][^\n,|;]{2,45})/i
+    );
+    if (repMatch) {
+      const docRepRaw = repMatch[1]
+        .replace(/\s+(?:Chức\s*vụ|Position|Title|Địa\s*chỉ|Address|MST|Tax).*$/i, '')
+        .trim();
+      if (!isLikelyPersonNameCandidate(docRepRaw)) return;
+
+      const docRepNorm = normalizeSimpleCompare(docRepRaw);
+      if (effectiveSide === 'A' && clientRep) {
+        const baseRepNorm = normalizeSimpleCompare(clientRep);
+        if (
+          docRepNorm.length >= 4 &&
+          baseRepNorm.length >= 4 &&
+          !docRepNorm.includes(baseRepNorm) &&
+          !baseRepNorm.includes(docRepNorm)
+        ) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${lineNo})`,
+            excerpt: fullLine.slice(0, 220),
+            exactErrorPhrase: docRepRaw,
+            suggestedReplacement: fullLine.replace(docRepRaw, clientRep),
+            suggestion: `Người đại diện CĐT (Bên A) trong file ("${docRepRaw}") khác với kho DATA / công văn mới nhất ("${clientRep}").`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+      if (effectiveSide === 'B' && nikkohRep) {
+        const baseNikkohRepNorm = normalizeSimpleCompare(nikkohRep);
+        if (
+          docRepNorm.length >= 4 &&
+          baseNikkohRepNorm.length >= 4 &&
+          !docRepNorm.includes(baseNikkohRepNorm) &&
+          !baseNikkohRepNorm.includes(docRepNorm)
+        ) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${lineNo})`,
+            excerpt: fullLine.slice(0, 220),
+            exactErrorPhrase: docRepRaw,
+            suggestedReplacement: fullLine.replace(docRepRaw, nikkohRep),
+            suggestion: `Người đại diện Nikkoh (Bên B) trong file ("${docRepRaw}") khác với pháp nhân chuẩn ("${nikkohRep}").`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+    }
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i] || '';
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Theo dõi khu vực Điều khoản / Bên A / Bên B
-    const headingMatch = trimmed.match(/^(?:ĐIỀU|Điều|ARTICLE|Article)\s+(\d+(?:\.\d+)?)/i);
-    if (headingMatch) {
-      currentSection = trimmed.slice(0, 68);
-      if (/^\d+$/.test(headingMatch[1])) {
-        const numKey = headingMatch[1];
-        const count = (clauseNumbersSeen.get(numKey) ?? 0) + 1;
-        clauseNumbersSeen.set(numKey, count);
+    // Kiểm tra xem có phải tiêu đề Điều khoản Việt / Anh (hoặc song ngữ trên cùng 1 dòng) hay không
+    const inlineViMatch = trimmed.match(/ĐIỀU\s+(\d+(?:\.\d+)?)\s*[:.–-]\s*([^|/\n]+)/i);
+    const inlineEnMatch = trimmed.match(/ARTICLE\s+(\d+(?:\.\d+)?)\s*[:.–-]\s*([^|/\n]+)/i);
+    const isRefSentence =
+      /^(?:tham\s*chiếu|theo|căn\s*cứ|quy\s*định\s*tại|pursuant\s*to|in\s*accordance\s*with|under)\b/i.test(
+        trimmed
+      );
+
+    const startViHeading = trimmed.match(/^(ĐIỀU|Điều)\s+(\d+(?:\.\d+)?)(?:\s*[:.–-]\s*(.*))?$/);
+    const startEnHeading = trimmed.match(/^(ARTICLE|Article)\s+(\d+(?:\.\d+)?)(?:\s*[:.–-]\s*(.*))?$/);
+
+    if ((startViHeading || startEnHeading) && !isRefSentence) {
+      currentSection = trimmed.slice(0, 72);
+      // Sang điều khoản nội dung mới -> thoát khối pháp nhân Bên A / Bên B để không bắt nhầm trong nội dung điều khoản
+      currentParty = 'NONE';
+      tableColParty = [];
+
+      if (startViHeading && /^\d+$/.test(startViHeading[2])) {
+        const numKey = startViHeading[2];
+        const count = (viClauseNumbersSeen.get(numKey) ?? 0) + 1;
+        viClauseNumbersSeen.set(numKey, count);
+        const viTitle = (inlineViMatch && inlineViMatch[1] === numKey ? inlineViMatch[2] : startViHeading[3] || '').trim();
+        if (viTitle && !viHeadingsByNum.has(numKey)) {
+          viHeadingsByNum.set(numKey, {
+            title: viTitle,
+            location: `Điều ${numKey} (Dòng ${i + 1})`,
+            line: trimmed.slice(0, 220),
+          });
+        }
         if (count >= 2 && !/tham chiếu|theo điều|căn cứ điều/i.test(trimmed)) {
           pushUnique(formatErrors, {
             location: `${currentSection} (Dòng ${i + 1})`,
             excerpt: trimmed.slice(0, 220),
             exactErrorPhrase: `Điều ${numKey}`,
-            suggestedReplacement: `Đánh lại số thứ tự điều khoản liên tục (tránh trùng Điều ${numKey}).`,
-            suggestion: `Phát hiện khả năng trùng lặp số hiệu "Điều ${numKey}" trong văn bản.`,
+            suggestedReplacement: `Đánh lại số thứ tự điều khoản tiếng Việt liên tục (tránh trùng Điều ${numKey}).`,
+            suggestion: `Phát hiện trùng lặp số hiệu tiếng Việt "Điều ${numKey}" trong văn bản.`,
             riskLevel: 'LOW',
           });
         }
       }
-    }
 
-    if (/\b(?:BÊN\s*A|PARTY\s*A|CHỦ\s*ĐẦU\s*TƯ)\b/i.test(trimmed) && trimmed.length < 140) {
-      inSideA = true;
-      inSideB = false;
-      currentSection = trimmed.slice(0, 60);
-    } else if (
-      /\b(?:BÊN\s*B|PARTY\s*B|NHÀ\s*THẦU|CONTRACTOR)\b/i.test(trimmed) &&
-      trimmed.length < 140
-    ) {
-      inSideB = true;
-      inSideA = false;
-      currentSection = trimmed.slice(0, 60);
+      if (startEnHeading && /^\d+$/.test(startEnHeading[2])) {
+        const numKey = startEnHeading[2];
+        const count = (enClauseNumbersSeen.get(numKey) ?? 0) + 1;
+        enClauseNumbersSeen.set(numKey, count);
+        const enTitle = (inlineEnMatch && inlineEnMatch[1] === numKey ? inlineEnMatch[2] : startEnHeading[3] || '').trim();
+        if (enTitle && !enHeadingsByNum.has(numKey)) {
+          enHeadingsByNum.set(numKey, {
+            title: enTitle,
+            location: `Article ${numKey} (Dòng ${i + 1})`,
+            line: trimmed.slice(0, 220),
+          });
+        }
+        if (count >= 2 && !/pursuant to|under article|in accordance with/i.test(trimmed)) {
+          pushUnique(formatErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 220),
+            exactErrorPhrase: `Article ${numKey}`,
+            suggestedReplacement: `Đánh lại số thứ tự điều khoản tiếng Anh liên tục (tránh trùng Article ${numKey}).`,
+            suggestion: `Phát hiện trùng lặp số hiệu tiếng Anh "Article ${numKey}" trong văn bản.`,
+            riskLevel: 'LOW',
+          });
+        }
+      }
+
+      // Nếu cả ĐIỀU X và ARTICLE X nằm chung 1 dòng (ngăn cách bằng "/" hoặc "|")
+      if (inlineViMatch && inlineEnMatch && inlineViMatch[1] === inlineEnMatch[1]) {
+        const sharedNum = inlineViMatch[1];
+        if (!viHeadingsByNum.has(sharedNum)) {
+          viHeadingsByNum.set(sharedNum, {
+            title: inlineViMatch[2].trim(),
+            location: `Điều ${sharedNum} (Dòng ${i + 1})`,
+            line: trimmed.slice(0, 220),
+          });
+        }
+        if (!enHeadingsByNum.has(sharedNum)) {
+          enHeadingsByNum.set(sharedNum, {
+            title: inlineEnMatch[2].trim(),
+            location: `Article ${sharedNum} (Dòng ${i + 1})`,
+            line: trimmed.slice(0, 220),
+          });
+        }
+      }
     }
 
     // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...]
@@ -1580,109 +2009,36 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       });
     }
 
-    // 3. Đối chiếu pháp nhân (MST, STK, Người đại diện, Tên Nikkoh)
-    if (inSideA || inSideB) {
-      const taxMatch = trimmed.match(/(?:MST|Mã\s*số\s*thuế|Tax\s*code)[^0-9]{0,18}(\d[\d\s-]{8,16}\d)/i);
-      if (taxMatch) {
-        const docTax = normalizeDigitsOnly(taxMatch[1]);
-        if (inSideA && clientTax.length >= 9 && docTax.length >= 9 && docTax !== clientTax) {
-          pushUnique(mismatchErrors, {
-            location: `${currentSection} (Dòng ${i + 1})`,
-            excerpt: trimmed.slice(0, 220),
-            exactErrorPhrase: taxMatch[1],
-            suggestedReplacement: trimmed.replace(taxMatch[1], String(baseline.clientTaxCode || clientTax)),
-            suggestion: `MST Chủ đầu tư trong file (${docTax}) khác với kho DATA CĐT (${clientTax}).`,
-            riskLevel: 'HIGH',
-          });
-        }
-        if (inSideB && nikkohTax.length >= 9 && docTax.length >= 9 && docTax !== nikkohTax) {
-          pushUnique(mismatchErrors, {
-            location: `${currentSection} (Dòng ${i + 1})`,
-            excerpt: trimmed.slice(0, 220),
-            exactErrorPhrase: taxMatch[1],
-            suggestedReplacement: trimmed.replace(taxMatch[1], String(nikkohObj.taxCode || nikkohTax)),
-            suggestion: `MST Nikkoh (Bên B) trong file (${docTax}) khác với pháp nhân chuẩn Nikkoh (${nikkohTax}).`,
-            riskLevel: 'HIGH',
-          });
+    // 3. Tách chuẩn Bên A vs Bên B (hỗ trợ cả bảng song song có dấu "|")
+    if (trimmed.includes('|')) {
+      const cells = trimmed.split('|').map((c) => c.trim());
+      const detectedHeaderSides = cells.map((c) => detectStrictPartyHeader(c));
+      if (detectedHeaderSides.some((s) => s !== 'NONE')) {
+        tableColParty = detectedHeaderSides;
+        if (detectedHeaderSides.includes('A') && !detectedHeaderSides.includes('B')) {
+          currentParty = 'A';
+        } else if (detectedHeaderSides.includes('B') && !detectedHeaderSides.includes('A')) {
+          currentParty = 'B';
         }
       }
-
-      const bankMatch = trimmed.match(
-        /(?:STK|Số\s*tài\s*khoản|Tài\s*khoản\s*số|Account\s*No\.?)[^0-9]{0,22}(\d[\d\s-]{6,22}\d)/i
-      );
-      if (bankMatch) {
-        const docBank = normalizeDigitsOnly(bankMatch[1]);
-        if (inSideA && clientBank.length >= 7 && docBank.length >= 7 && docBank !== clientBank) {
-          pushUnique(mismatchErrors, {
-            location: `${currentSection} (Dòng ${i + 1})`,
-            excerpt: trimmed.slice(0, 220),
-            exactErrorPhrase: bankMatch[1],
-            suggestedReplacement: trimmed.replace(
-              bankMatch[1],
-              String(baseline.clientBankAccount || clientBank)
-            ),
-            suggestion: `STK Chủ đầu tư trong file (${docBank}) khác với kho DATA CĐT (${clientBank}).`,
-            riskLevel: 'HIGH',
-          });
-        }
-        if (inSideB && nikkohBank.length >= 7 && docBank.length >= 7 && docBank !== nikkohBank) {
-          pushUnique(mismatchErrors, {
-            location: `${currentSection} (Dòng ${i + 1})`,
-            excerpt: trimmed.slice(0, 220),
-            exactErrorPhrase: bankMatch[1],
-            suggestedReplacement: trimmed.replace(
-              bankMatch[1],
-              String(nikkohObj.bankAccount || nikkohBank)
-            ),
-            suggestion: `STK Nikkoh (Bên B) trong file (${docBank}) khác với pháp nhân chuẩn Nikkoh (${nikkohBank}).`,
-            riskLevel: 'HIGH',
-          });
-        }
+      cells.forEach((cell, colIdx) => {
+        const inlineSide = detectStrictPartyHeader(cell);
+        const colSide =
+          inlineSide !== 'NONE'
+            ? inlineSide
+            : tableColParty[colIdx] && tableColParty[colIdx] !== 'NONE'
+            ? tableColParty[colIdx]
+            : currentParty;
+        checkLegalSegment(cell, colSide, trimmed, i + 1);
+      });
+    } else {
+      const lineSide = detectStrictPartyHeader(trimmed);
+      if (lineSide !== 'NONE') {
+        currentParty = lineSide;
+        tableColParty = [];
+        currentSection = trimmed.slice(0, 64);
       }
-
-      const repMatch = trimmed.match(
-        /(?:Người\s*đại\s*diện|Đại\s*diện(?:\s*bởi)?|Representative)[\s:–-]+(?:Ông|Bà|Mr\.?|Ms\.?|Mrs\.?)?\s*([A-ZÀ-ỴĐ][^\n,|;]{2,45})/i
-      );
-      if (repMatch) {
-        const docRepRaw = repMatch[1].replace(/\s+(?:Chức\s*vụ|Position|Title).*$/i, '').trim();
-        const docRepNorm = normalizeSimpleCompare(docRepRaw);
-        if (inSideA && clientRep) {
-          const baseRepNorm = normalizeSimpleCompare(clientRep);
-          if (
-            docRepNorm.length >= 4 &&
-            baseRepNorm.length >= 4 &&
-            !docRepNorm.includes(baseRepNorm) &&
-            !baseRepNorm.includes(docRepNorm)
-          ) {
-            pushUnique(mismatchErrors, {
-              location: `${currentSection} (Dòng ${i + 1})`,
-              excerpt: trimmed.slice(0, 220),
-              exactErrorPhrase: docRepRaw,
-              suggestedReplacement: trimmed.replace(docRepRaw, clientRep),
-              suggestion: `Người đại diện CĐT trong file ("${docRepRaw}") khác với kho DATA / công văn mới nhất ("${clientRep}").`,
-              riskLevel: 'HIGH',
-            });
-          }
-        }
-        if (inSideB && nikkohRep) {
-          const baseNikkohRepNorm = normalizeSimpleCompare(nikkohRep);
-          if (
-            docRepNorm.length >= 4 &&
-            baseNikkohRepNorm.length >= 4 &&
-            !docRepNorm.includes(baseNikkohRepNorm) &&
-            !baseNikkohRepNorm.includes(docRepNorm)
-          ) {
-            pushUnique(mismatchErrors, {
-              location: `${currentSection} (Dòng ${i + 1})`,
-              excerpt: trimmed.slice(0, 220),
-              exactErrorPhrase: docRepRaw,
-              suggestedReplacement: trimmed.replace(docRepRaw, nikkohRep),
-              suggestion: `Người đại diện Nikkoh (Bên B) trong file ("${docRepRaw}") khác với pháp nhân chuẩn ("${nikkohRep}").`,
-              riskLevel: 'HIGH',
-            });
-          }
-        }
-      }
+      checkLegalSegment(trimmed, lineSide !== 'NONE' ? lineSide : currentParty, trimmed, i + 1);
     }
 
     // Lỗi gõ sai tên thương hiệu Nikkoh
@@ -1710,7 +2066,8 @@ export function runOfflineRuleBasedDocumentCheck(params: {
           if (rm) vatRateFound = Number(rm[1]);
           if (!vatFound && val < (subtotalFound || val + 1)) vatFound = val;
         } else if (
-          /tổng\s*(?:giá\s*trị|cộng|tiền|thanh\s*toán)|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|grand\s*total|total\s*(?:amount|including)/i.test(
+          !/tạm\s*ứng|advance|deposit|đợt\s*\d|lần\s*\d/i.test(trimmed) &&
+          /tổng\s*(?:giá\s*trị|cộng|tiền|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|grand\s*total|total\s*(?:contract\s*)?(?:price|value|amount)|total\s*including/i.test(
             trimmed
           )
         ) {
@@ -1719,10 +2076,38 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       }
     }
 
-    // Theo dõi tỷ lệ % các đợt thanh toán
-    const pctMatch = trimmed.match(/(?:đợt\s*(\d)|tạm\s*ứng|quyết\s*toán|lần\s*(\d))[^%\n]{0,45}?(\d{1,3})\s*%/i);
-    if (pctMatch && !/bảo\s*hành|phạt|vat|gtgt/i.test(trimmed)) {
-      const pct = Number(pctMatch[3]);
+    // Kiểm tra phép nhân trực tiếp trên cùng dòng (VD: "51.354.000 x 70% = 35.974.800")
+    const inlineFormulaMatch = trimmed.match(
+      /(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)\s*[x×*]\s*(\d{1,3}(?:[.,]\d+)?)\s*%\s*=\s*(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)/i
+    );
+    if (inlineFormulaMatch) {
+      const baseNum = parseVnMoneyToken(inlineFormulaMatch[1]);
+      const pctNum = Number(inlineFormulaMatch[2].replace(',', '.'));
+      const statedNum = parseVnMoneyToken(inlineFormulaMatch[3]);
+      if (baseNum > 100_000 && pctNum > 0 && pctNum <= 100 && statedNum > 100_000) {
+        const expected = Math.round((baseNum * pctNum) / 100);
+        if (Math.abs(expected - statedNum) > 1000) {
+          pushUnique(mismatchErrors, {
+            location: `${currentSection} (Dòng ${i + 1})`,
+            excerpt: trimmed.slice(0, 240),
+            exactErrorPhrase: inlineFormulaMatch[3],
+            suggestedReplacement: trimmed.replace(
+              inlineFormulaMatch[3],
+              expected.toLocaleString('vi-VN')
+            ),
+            suggestion: `Sai phép tính: ${baseNum.toLocaleString('vi-VN')} × ${pctNum}% = ${expected.toLocaleString('vi-VN')} VNĐ (khác số ghi trong file ${statedNum.toLocaleString('vi-VN')} VNĐ, lệch ${Math.abs(expected - statedNum).toLocaleString('vi-VN')} VNĐ).`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+    }
+
+    // Theo dõi tỷ lệ % & số tiền tương ứng của các đợt tạm ứng / thanh toán
+    const pctMatch = trimmed.match(
+      /(?:đợt\s*(\d)|tạm\s*ứng|quyết\s*toán|lần\s*(\d)|advance|deposit|installment)[^%\n]{0,55}?(\d{1,3}(?:[.,]\d+)?)\s*%/i
+    );
+    if (pctMatch && !/bảo\s*hành|phạt|penalty|vat|gtgt/i.test(trimmed)) {
+      const pct = Number(pctMatch[3].replace(',', '.'));
       if (pct > 0 && pct <= 100) {
         installmentPcts.push({
           label: pctMatch[0].slice(0, 40),
@@ -1730,6 +2115,24 @@ export function runOfflineRuleBasedDocumentCheck(params: {
           line: trimmed.slice(0, 200),
           location: `${currentSection} (Dòng ${i + 1})`,
         });
+
+        // Tìm số tiền ghi kèm ở cùng dòng (ưu tiên số tiền nhỏ hơn tổng giá trị HĐ)
+        const amtMatchesOnLine = trimmed.match(/(\d{1,3}(?:[.,]\d{3}){2,}(?:[.,]\d{1,2})?)/g);
+        if (amtMatchesOnLine && amtMatchesOnLine.length > 0 && pct < 100) {
+          const parsedAmts = amtMatchesOnLine
+            .map((m) => ({ raw: m, val: parseVnMoneyToken(m) }))
+            .filter((x) => x.val >= 100_000);
+          const candidate = parsedAmts[parsedAmts.length - 1];
+          if (candidate) {
+            installmentMoneyChecks.push({
+              label: pctMatch[0].slice(0, 50),
+              pct,
+              statedAmount: candidate.val,
+              line: trimmed.slice(0, 240),
+              location: `${currentSection} (Dòng ${i + 1})`,
+            });
+          }
+        }
       }
     }
 
@@ -1825,6 +2228,54 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       suggestion: `Chênh lệch ${Math.abs(baselineTotal - totalFound).toLocaleString('vi-VN')} VNĐ so với BOQ trúng thầu / dữ liệu dự án.`,
       riskLevel: 'HIGH',
     });
+  }
+
+  // Kiểm tra số học: Giá trị HĐ × % Tạm ứng / Thanh toán từng đợt
+  const contractBaseForInstallment = totalFound || baselineTotal || subtotalFound;
+  if (contractBaseForInstallment > 100_000 && installmentMoneyChecks.length > 0) {
+    for (const chk of installmentMoneyChecks) {
+      const expectedFromTotal = Math.round((contractBaseForInstallment * chk.pct) / 100);
+      // Bỏ qua nếu khớp đúng với giá trị trước thuế (một số HĐ tạm ứng tính theo giá trước VAT)
+      if (subtotalFound > 100_000) {
+        const expectedFromSub = Math.round((subtotalFound * chk.pct) / 100);
+        if (Math.abs(expectedFromSub - chk.statedAmount) <= 1000) continue;
+      }
+      const diff = Math.abs(expectedFromTotal - chk.statedAmount);
+      // Chỉ cảnh báo khi số tiền ghi thực sự nằm trong phạm vi đợt thanh toán (tránh nhầm với chính dòng tổng giá trị HĐ)
+      if (diff > 1000 && diff <= expectedFromTotal * 0.25) {
+        pushUnique(mismatchErrors, {
+          location: `${chk.location} (Số học Tạm ứng / Thanh toán)`,
+          excerpt: `${chk.line} | Tính toán: ${contractBaseForInstallment.toLocaleString('vi-VN')} × ${chk.pct}% = ${expectedFromTotal.toLocaleString('vi-VN')} ≠ Ghi trong file: ${chk.statedAmount.toLocaleString('vi-VN')}`,
+          exactErrorPhrase: chk.statedAmount.toLocaleString('vi-VN'),
+          suggestedReplacement: `Sửa số tiền thành ${expectedFromTotal.toLocaleString('vi-VN')} VNĐ (${contractBaseForInstallment.toLocaleString('vi-VN')} × ${chk.pct}%).`,
+          suggestion: `Sai số học đợt tạm ứng/thanh toán (${chk.pct}%): chênh lệch ${diff.toLocaleString('vi-VN')} VNĐ so với Giá trị HĐ × ${chk.pct}%.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+  }
+
+  // Kiểm tra mâu thuẫn tiêu đề song ngữ ĐIỀU X vs ARTICLE X (VD: ĐIỀU 8: BẤT KHẢ KHÁNG vs ARTICLE 8: PENALTY FOR BREACH OF CONTRACT)
+  for (const [numKey, viHead] of viHeadingsByNum.entries()) {
+    const enHead = enHeadingsByNum.get(numKey);
+    if (!enHead) continue;
+    const viTopics = classifyBilingualTopics(viHead.title, 'VI');
+    const enTopics = classifyBilingualTopics(enHead.title, 'EN');
+    if (viTopics.length > 0 && enTopics.length > 0) {
+      const hasOverlap = viTopics.some((t) => enTopics.includes(t));
+      if (!hasOverlap) {
+        const viLabel = viTopics.map(getTopicLabelVi).join(', ');
+        const enLabel = enTopics.map(getTopicLabelVi).join(', ');
+        pushUnique(mismatchErrors, {
+          location: `Điều ${numKey} / Article ${numKey} (Mâu thuẫn tiêu đề song ngữ)`,
+          excerpt: `ĐIỀU ${numKey}: ${viHead.title}  ≠  ARTICLE ${numKey}: ${enHead.title}`,
+          exactErrorPhrase: `ARTICLE ${numKey}: ${enHead.title}`,
+          suggestedReplacement: `Đồng nhất nghĩa tiêu đề Việt – Anh tại Điều ${numKey} (hiện bản Việt là "${viLabel}" nhưng bản Anh là "${enLabel}").`,
+          suggestion: `Tiêu đề tiếng Việt và tiếng Anh của Điều ${numKey} đang mang nội dung hoàn toàn khác nhau — rủi ro tranh chấp pháp lý nghiêm trọng.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
   }
 
   // Đối chiếu tổng % các đợt thanh toán
