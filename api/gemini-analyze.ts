@@ -196,8 +196,8 @@ const MISSING_KEY_MSG =
 
 function resolveServerGroqKey(): string {
   const candidates = [
-    process.env.GROQ_API_KEY,
     process.env.VITE_GROQ_API_KEY,
+    process.env.GROQ_API_KEY,
     process.env.GEMINI_API_KEY,
     process.env.VITE_GEMINI_API_KEY,
   ];
@@ -233,65 +233,78 @@ async function callServerGroqJson(params: {
   fileName: string;
   groqKey: string;
 }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; status?: number }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PER_ATTEMPT_TIMEOUT_MS);
-  try {
-    const userContent = params.textContent
-      ? `Nội dung văn bản / bảng biểu (${params.fileName}):\n${sliceTextForGroq(params.textContent)}\n\n${params.prompt}`
-      : `Tên tệp: ${params.fileName}\n\n${params.prompt}`;
+  const userContent = params.textContent
+    ? `Nội dung văn bản / bảng biểu (${params.fileName}):\n${sliceTextForGroq(params.textContent)}\n\n${params.prompt}`
+    : `Tên tệp: ${params.fileName}\n\n${params.prompt}`;
 
-    const res = await fetch(GROQ_API_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.groqKey}`,
-        'Content-Type': 'application/json',
+  const bodyJson = JSON.stringify({
+    model: GROQ_MODEL,
+    temperature: 0.1,
+    response_format: { type: 'json_object' },
+    messages: [
+      {
+        role: 'system',
+        content:
+          'Bạn là chuyên gia pháp lý & kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng yêu cầu trong prompt, không kèm giải thích ngoài JSON.',
       },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Bạn là chuyên gia pháp lý & kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng yêu cầu trong prompt, không kèm giải thích ngoài JSON.',
-          },
-          {
-            role: 'user',
-            content: userContent,
-          },
-        ],
-      }),
-      signal: controller.signal,
-    });
+      {
+        role: 'user',
+        content: userContent,
+      },
+    ],
+  });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PER_ATTEMPT_TIMEOUT_MS);
+    try {
+      const res = await fetch(GROQ_API_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${params.groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: bodyJson,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (attempt === 0 && (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504)) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        return {
+          ok: false,
+          status: res.status,
+          error: `Groq HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        };
+      }
+
+      const payload = (await res.json().catch(() => null)) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      } | null;
+      const rawContent = payload?.choices?.[0]?.message?.content ?? '';
+      const parsed = parseJsonResponse(rawContent);
+      if (Object.keys(parsed).length === 0) {
+        return { ok: false, status: 422, error: 'Groq chưa trả về JSON hợp lệ.' };
+      }
+      return { ok: true, data: parsed };
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
       return {
         ok: false,
-        status: res.status,
-        error: `Groq HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        status: 500,
+        error: err instanceof Error ? err.message : 'Lỗi kết nối Groq API.',
       };
+    } finally {
+      clearTimeout(timer);
     }
-
-    const payload = (await res.json().catch(() => null)) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    } | null;
-    const rawContent = payload?.choices?.[0]?.message?.content ?? '';
-    const parsed = parseJsonResponse(rawContent);
-    if (Object.keys(parsed).length === 0) {
-      return { ok: false, status: 422, error: 'Groq chưa trả về JSON hợp lệ.' };
-    }
-    return { ok: true, data: parsed };
-  } catch (err) {
-    return {
-      ok: false,
-      status: 500,
-      error: err instanceof Error ? err.message : 'Lỗi kết nối Groq API.',
-    };
-  } finally {
-    clearTimeout(timer);
   }
+  return { ok: false, status: 500, error: 'Không thể kết nối Groq API.' };
 }
 
 function buildServerOfflineRuleFallback(
