@@ -553,7 +553,7 @@ ${autoFillBlock}
 - Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn ngữ nghĩa Anh – Việt nếu là văn bản song ngữ, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống).
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn ngữ nghĩa Anh – Việt nếu là văn bản song ngữ, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục (Table of Contents) có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là lỗi sót chỗ trống hay trùng lặp điều khoản.
 2. formatErrors: đánh số điều khoản nhảy số/trùng lặp (cùng ngôn ngữ — KHÔNG tính cặp song ngữ ĐIỀU X / ARTICLE X), sai quy chuẩn đánh số hợp đồng hoặc thiếu mục/bảng biểu bắt buộc từng áp dụng ở các dự án trước của CĐT trong "clientReferenceKnowledge" (nếu có dữ liệu đối chiếu), tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
 3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán, tổng % các đợt thanh toán khác 100%, mâu thuẫn tiêu đề song ngữ ĐIỀU X vs ARTICLE X, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT (tách riêng khối Bên A và Bên B), sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", lệch giá trị/đơn giá BOQ. Nếu tài liệu là Excel có tiền tố "[ROW:N]" dưới dòng "--- Sheet: Tên Sheet ---", BẮT BUỘC ghi "location" theo dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Khi kiểm tra chéo ĐƠN GIÁ trong BOQ/Quyết toán: CHỈ báo khi 2 dòng nằm CÙNG 1 SHEET, CẢ 2 đều có Số lượng > 0, và trùng khớp đồng thời cả 3 yếu tố (tên tiếng Anh + tên tiếng Việt + cột Quy cách/Màu sắc/Vật liệu/Ghi chú) — TUYỆT ĐỐI KHÔNG bắt nhầm đổi màu/loại vật liệu, dòng SL = 0, hay khác sheet. Nếu file có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" vs cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" vs tổng sheet "Phát sinh".
 ${clauseInstruction}
@@ -884,7 +884,7 @@ QUY TẮC BẮT BUỘC:
   * "suggestedReplacement" (BẮT BUỘC): CHÍNH XÁC toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác để thay thế trực tiếp cho "excerpt" (khớp ngôn ngữ Anh/Việt gốc, đúng số liệu & bảo vệ quyền lợi Nikkoh) — TUYỆT ĐỐI KHÔNG lặp lại nguyên văn đoạn lỗi cũ và KHÔNG viết lời giải thích chung chung!
 
 Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG (đối chiếu đồng thời Dữ liệu dự án hiện tại + Kho hồ sơ lịch sử CĐT "clientReferenceKnowledge") và gom vào 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn song ngữ Anh – Việt, gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn song ngữ Anh – Việt, gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....". TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống.
 2. formatErrors: lỗi trình bày, sai quy cách đánh số hoặc thiếu bảng/mục bắt buộc từng có trong hồ sơ các dự án trước của CĐT này ("clientReferenceKnowledge"), nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
 3. mismatchErrors:
    - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / chức danh người ký nghiệm thu so với "authorizedSignatories", "latestClientChangeNotices" & "clientReferenceKnowledge".
@@ -3233,6 +3233,9 @@ export interface CrossAuditDocSnapshot {
     stageLabel: string;
     percent: number;
     amount?: number;
+    location?: string;
+    excerpt?: string;
+    isPreVatBasis?: boolean;
   }>;
   requestedPercent?: number;
   requestedAmount?: number;
@@ -3249,6 +3252,55 @@ export interface CrossAuditReferenceBundle {
   priorDntts?: CrossAuditDocSnapshot[];
 }
 
+/**
+ * Nhận diện dòng Mục lục (Table of Contents) có dấu chấm dẫn tới số trang ở cuối dòng,
+ * ví dụ: "ĐIỀU 2. GIÁ TRỊ HỢP ĐỒNG .......... 5", "ARTICLE 1. SCOPE OF WORK .......... 12",
+ * "1.2. Phạm vi công việc . . . . . 4", "PHỤ LỤC A .......... iv".
+ * Tránh tuyệt đối việc báo nhầm dòng Mục lục là "sót chỗ trống" hoặc "trùng lặp số hiệu Điều".
+ */
+export function isTableOfContentsDotLeaderLine(rawLine: string): boolean {
+  const line = (rawLine || '').trim();
+  if (!line || line.length < 6) return false;
+
+  // Hỗ trợ cả dòng mục lục nằm trong bảng Word ("ĐIỀU 2. ... ..... | 5")
+  const normalized = line.replace(/\s*\|\s*(\d{1,3}|[ivxlcdm]{1,5})\s*$/i, ' $1').trim();
+  const leaderMatch = normalized.match(
+    /^(.*?)((?:\.{3,}|…{1,}|(?:\.\s){3,}\.?)\s*)(\d{1,3}|[ivxlcdm]{1,5})\s*$/i
+  );
+  if (!leaderMatch) return false;
+
+  const prefix = (leaderMatch[1] || '').trim();
+  const pageToken = (leaderMatch[3] || '').trim();
+  if (!prefix || prefix.length < 3) return false;
+
+  // Số trang mục lục hợp lệ (không phải năm 4 chữ số, không phải 0)
+  if (/^\d+$/.test(pageToken)) {
+    const pageNum = Number(pageToken);
+    if (!Number.isFinite(pageNum) || pageNum <= 0 || pageNum > 999) return false;
+  } else if (!/^[ivxlcdm]{1,5}$/i.test(pageToken)) {
+    return false;
+  }
+
+  // Không nhầm với dòng điền thông tin bị bỏ trống (Ngày .... tháng .... năm 2026, Số: ....., Tổng tiền: .....)
+  if (
+    /(?:ngày\s*\.{2,}|tháng\s*\.{2,}|năm\s*\.{2,}|(?:^|\s)(?:số|mst|stk|mã\s*số\s*thuế|số\s*tài\s*khoản|điện\s*thoại|tel|fax|địa\s*chỉ|họ\s*(?:và\s*)?tên|chức\s*vụ|đại\s*diện|số\s*tiền|tổng\s*(?:cộng|giá\s*trị))\s*[:.]?\s*)$/i.test(
+      prefix
+    )
+  ) {
+    return false;
+  }
+
+  // Khớp các tiền tố tiêu đề Mục lục phổ biến (Điều / Article / Chương / Phần / Mục / Phụ lục / Đánh số)
+  const looksLikeTocHeading =
+    /^(?:điều|article|chương|chapter|phần|part|mục|section|phụ\s*lục|appendix|annex|schedule|exhibit|clause|bảng|danh\s*mục|lời\s*nói\s*đầu|căn\s*cứ|các\s*bên|thông\s*tin\s*các\s*bên|definitions|scope|contract|general|special|signatures?)\b/i.test(
+      prefix
+    ) ||
+    /^(?:\d+(?:\.\d+)*\.?|[A-Z]\.|[IVX]{1,4}\.)\s+\S/.test(prefix) ||
+    prefix.split(/\s+/).filter(Boolean).length >= 2;
+
+  return looksLikeTocHeading;
+}
+
 function parseBoqQtyCell(raw: string, useCommaThousands = false): number {
   const cleaned = (raw || '').replace(/[^\d.,-]/g, '').trim();
   if (!cleaned || cleaned === '-') return 0;
@@ -3263,15 +3315,85 @@ function parseBoqQtyCell(raw: string, useCommaThousands = false): number {
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
+const ENGLISH_MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+};
+
 function normalizeCrossAuditDate(raw: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
   let m = s.match(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
-  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  if (m) {
+    const mo = Number(m[2]);
+    const da = Number(m[3]);
+    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      return `${m[1]}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+    }
+  }
   m = s.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/);
-  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    // Chuẩn Việt Nam DD/MM/YYYY; nếu b > 12 và a <= 12 thì tự đảo MM/DD/YYYY
+    const day = b > 12 && a <= 12 ? b : a;
+    const month = b > 12 && a <= 12 ? a : b;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${m[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
   m = s.match(/ngày\s*(\d{1,2})\s*tháng\s*(\d{1,2})\s*năm\s*(20\d{2})/i);
-  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if (m) {
+    const da = Number(m[1]);
+    const mo = Number(m[2]);
+    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      return `${m[3]}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+    }
+  }
+  // English formats: "15 May 2026", "15th May, 2026", "15-May-2026"
+  m = s.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)?[\s,-]+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,-]+(20\d{2})\b/i
+  );
+  if (m) {
+    const mo = ENGLISH_MONTH_MAP[m[2].toLowerCase()];
+    const da = Number(m[1]);
+    if (mo && da >= 1 && da <= 31) {
+      return `${m[3]}-${mo}-${String(da).padStart(2, '0')}`;
+    }
+  }
+  // English formats: "May 15, 2026", "May 15th 2026"
+  m = s.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:[\s,]+)(20\d{2})\b/i
+  );
+  if (m) {
+    const mo = ENGLISH_MONTH_MAP[m[1].toLowerCase()];
+    const da = Number(m[2]);
+    if (mo && da >= 1 && da <= 31) {
+      return `${m[3]}-${mo}-${String(da).padStart(2, '0')}`;
+    }
+  }
   return '';
 }
 
@@ -3289,6 +3411,86 @@ function normalizeCrossAuditDocNumber(raw?: string): string {
     .replace(/[–—]/g, '-')
     .replace(/\.+$/, '')
     .trim();
+}
+
+/**
+ * Trích xuất các ứng viên số tiền hợp lệ trên 1 dòng văn bản hoặc dòng bảng Excel/Word (có dấu "|").
+ * Hỗ trợ cả số có dấu phân cách (511,880,000 | 511.880.000 | 511 880 000) và số nguyên thô từ ô Excel (511880000).
+ * Tự động loại bỏ MST, STK, SĐT, ngày tháng và tỷ lệ %.
+ */
+function extractMoneyCandidatesFromLine(line: string, docUsesCommaThousands: boolean): number[] {
+  const trimmed = (line || '').trim();
+  if (!trimmed) return [];
+  if (
+    /^(?:mst|mã\s*số\s*thuế|tax\s*(?:code|id)|số\s*tài\s*khoản|stk|account\s*no|bank\s*account|điện\s*thoại|tel|phone|fax|hotline|mobile)\b/i.test(
+      trimmed
+    )
+  ) {
+    return [];
+  }
+
+  const useComma = detectCommaThousandsContext(trimmed) || docUsesCommaThousands;
+  const results: number[] = [];
+
+  if (trimmed.includes('|')) {
+    const cells = trimmed.split('|').map((c) => c.trim());
+    for (const cell of cells) {
+      if (!cell) continue;
+      if (/%/.test(cell)) continue;
+      if (/\b(?:mst|tax|stk|tel|fax|phone|hotline|account)\b/i.test(cell)) continue;
+      if (/\b\d{1,2}[-/.]\d{1,2}[-/.]20\d{2}\b|\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b/.test(cell)) {
+        continue;
+      }
+      // 1) Ô tiền thuần (kể cả số nguyên không dấu phẩy từ Excel như 511880000 hoặc 511880000.00)
+      const pure = parseBoqPureMoneyCell(cell, useComma);
+      if (pure >= 10_000 && pure < 1_000_000_000_000) {
+        results.push(Math.round(pure));
+        continue;
+      }
+      // 2) Ô có chữ kèm tiền (VD: "511,880,000 VND" hoặc "Tổng cộng: 511.880.000 đ")
+      const formattedMatches = cell.match(/\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,2})?/g);
+      if (formattedMatches) {
+        for (const tok of formattedMatches) {
+          const val = parseVnMoneyToken(tok.replace(/\s+/g, ''), useComma);
+          if (val >= 10_000 && val < 1_000_000_000_000) results.push(Math.round(val));
+        }
+      } else {
+        const plainCurrencyMatches = cell.match(
+          /(\d{5,13}(?:[.,]\d{1,2})?)\s*(?:vnđ|vnd|đ|₫|dong|đồng)\b/gi
+        );
+        if (plainCurrencyMatches) {
+          for (const tok of plainCurrencyMatches) {
+            const numPart = tok.replace(/[^\d.,]/g, '');
+            const val = parseVnMoneyToken(numPart, useComma);
+            if (val >= 10_000 && val < 1_000_000_000_000) results.push(Math.round(val));
+          }
+        }
+      }
+    }
+    return results;
+  }
+
+  // Dòng văn bản thường (Word / PDF)
+  const formattedMatches = trimmed.match(/\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?/g);
+  if (formattedMatches) {
+    for (const tok of formattedMatches) {
+      const val = parseVnMoneyToken(tok, useComma);
+      if (val >= 10_000 && val < 1_000_000_000_000) results.push(Math.round(val));
+    }
+  }
+  if (results.length === 0) {
+    const plainCurrencyMatches = trimmed.match(
+      /(\d{5,13}(?:[.,]\d{1,2})?)\s*(?:vnđ|vnd|đ|₫|dong|đồng)\b/gi
+    );
+    if (plainCurrencyMatches) {
+      for (const tok of plainCurrencyMatches) {
+        const numPart = tok.replace(/[^\d.,]/g, '');
+        const val = parseVnMoneyToken(numPart, useComma);
+        if (val >= 10_000 && val < 1_000_000_000_000) results.push(Math.round(val));
+      }
+    }
+  }
+  return results;
 }
 
 /**
@@ -3631,11 +3833,15 @@ export function extractCrossAuditDocSnapshot(params: {
 }): CrossAuditDocSnapshot {
   const rawText = params.text || '';
   const lines = rawText.split(/\r?\n/);
+  const docUsesCommaThousands = detectCommaThousandsContext(rawText);
 
   let subtotal = 0;
   let vatRate = 0;
   let vatAmount = 0;
   let totalAfterVat = 0;
+  let genericTotal = 0;
+  let genericTotalMentionsExclVat = false;
+  let genericTotalMentionsInclVat = false;
   let docNumber = '';
   let docDate = '';
   let referenceDocNumber = '';
@@ -3643,142 +3849,289 @@ export function extractCrossAuditDocSnapshot(params: {
   let requestedPercent = 0;
   let requestedAmount = 0;
   let cumulativePaidAmount = 0;
-  const installments: Array<{ stageLabel: string; percent: number; amount?: number }> = [];
+  const installments: NonNullable<CrossAuditDocSnapshot['installments']> = [];
+  const extractedTermsInstallments: Array<{ stageLabel: string; percent: number }> = [];
 
-  // 1. Lấy ưu tiên từ extractedTerms (nếu AI đã bóc tách cho Hợp đồng)
+  // 1. Ghi nhận gợi ý từ extractedTerms (nếu AI đã bóc tách cho Hợp đồng)
   if (params.extractedTerms) {
     if (params.extractedTerms.contractNumber) docNumber = params.extractedTerms.contractNumber.trim();
     if (params.extractedTerms.signedDate) docDate = normalizeCrossAuditDate(params.extractedTerms.signedDate);
     if (params.extractedTerms.contractValue && params.extractedTerms.contractValue > 0) {
       totalAfterVat = Math.round(params.extractedTerms.contractValue);
     }
+    if (
+      typeof params.extractedTerms.vatPercent === 'number' &&
+      params.extractedTerms.vatPercent > 0 &&
+      params.extractedTerms.vatPercent <= 20
+    ) {
+      vatRate = params.extractedTerms.vatPercent;
+    }
     if (params.extractedTerms.advance1Percent && params.extractedTerms.advance1Percent > 0) {
-      installments.push({ stageLabel: 'Đợt 1 (Tạm ứng)', percent: params.extractedTerms.advance1Percent });
+      extractedTermsInstallments.push({
+        stageLabel: 'Đợt 1 (Tạm ứng)',
+        percent: params.extractedTerms.advance1Percent,
+      });
     }
     if (params.extractedTerms.payment2Percent && params.extractedTerms.payment2Percent > 0) {
-      installments.push({ stageLabel: 'Đợt 2 (Giữa kỳ)', percent: params.extractedTerms.payment2Percent });
+      extractedTermsInstallments.push({
+        stageLabel: 'Đợt 2 (Giữa kỳ)',
+        percent: params.extractedTerms.payment2Percent,
+      });
     }
     if (params.extractedTerms.settlementPercent && params.extractedTerms.settlementPercent > 0) {
-      installments.push({ stageLabel: 'Đợt cuối (Quyết toán)', percent: params.extractedTerms.settlementPercent });
+      extractedTermsInstallments.push({
+        stageLabel: 'Đợt cuối (Quyết toán)',
+        percent: params.extractedTerms.settlementPercent,
+      });
     }
   }
 
   let inPaymentClause = false;
+  let currentSection = 'Điều khoản thanh toán';
+
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const { text: trimmed } = stripExcelRowTag(lines[lineIdx] || '', lineIdx + 1);
     if (!trimmed) continue;
+    const nextTrimmed =
+      lineIdx + 1 < lines.length ? stripExcelRowTag(lines[lineIdx + 1] || '', lineIdx + 2).text : '';
 
-    // Theo dõi điều khoản thanh toán (để trích % đợt chính xác)
-    if (/^(?:ĐIỀU|Điều|ARTICLE|Article)\s+\d+/i.test(trimmed)) {
-      const isPen = /bảo\s*hành|phạt|bồi\s*thường|bất\s*khả\s*kháng|warranty|penalty|breach/i.test(trimmed);
-      inPaymentClause =
-        !isPen &&
-        /thanh\s*toán|giá\s*trị\s*hợp\s*đồng|payment|contract\s*price|contract\s*value/i.test(trimmed);
-    }
-
-    // Số văn bản chính
-    if (!docNumber) {
-      const mNo = trimmed.match(
-        /(?:Số\s*(?:HĐ|hợp\s*đồng|báo\s*giá|BG|đề\s*nghị|biên\s*bản|BB)?|Quotation\s*No\.?|Contract\s*No\.?|Ref\.?\s*No\.?|Invoice\s*No\.?|\bNo\.?)\s*[:.]\s*([A-Z0-9][A-Z0-9/_-]{2,40})/i
-      );
-      if (mNo && !/^(?:trang|page|dt|tel|fax|mst|tax|stk)/i.test(mNo[1])) {
-        docNumber = mNo[1].trim();
+    // Bỏ qua dòng Mục lục khi đọc tiêu đề điều khoản
+    if (!isTableOfContentsDotLeaderLine(trimmed)) {
+      if (/^(?:ĐIỀU|Điều|ARTICLE|Article)\s+\d+/i.test(trimmed)) {
+        currentSection = trimmed.slice(0, 72);
+        const isPen = /bảo\s*hành|phạt|bồi\s*thường|bất\s*khả\s*kháng|warranty|penalty|breach/i.test(
+          trimmed
+        );
+        inPaymentClause =
+          !isPen &&
+          /thanh\s*toán|giá\s*trị\s*hợp\s*đồng|giá\s*hợp\s*đồng|tạm\s*ứng|payment|contract\s*price|contract\s*value/i.test(
+            trimmed
+          );
       }
     }
 
-    // Ngày văn bản chính
-    if (!docDate) {
+    // Số văn bản chính (hỗ trợ cả dấu ":" / "." lẫn ô bảng phân tách bởi "|")
+    if (!docNumber) {
+      const mNo = trimmed.match(
+        /(?:Số\s*(?:HĐ|hợp\s*đồng|báo\s*giá|BG|đề\s*nghị|biên\s*bản|BB)?|Báo\s*giá\s*số|BG\s*số|Quotation\s*(?:No\.?|Ref\.?|Number)|Quote\s*(?:No\.?|Ref\.?)|Contract\s*No\.?|Ref\.?\s*No\.?|Invoice\s*No\.?|\bNo\.?)\s*(?:[:.|]\s*)+([A-Z0-9][A-Z0-9/._-]{2,45})/i
+      );
       if (
-        /(?:ngày\s*\d{1,2}\s*tháng\s*\d{1,2}\s*năm\s*20\d{2}|(?:date|dated|ngày)\s*[:.]?\s*\d{1,2}[-/.]\d{1,2}[-/.]20\d{2})/i.test(
-          trimmed
+        mNo &&
+        !/^(?:trang|page|dt|tel|fax|mst|tax|stk|vnd|vnđ|stt|unit|qty|date|ngày|tháng|năm|item)$/i.test(
+          mNo[1]
         ) &&
-        !/hiệu\s*lực|nghiệm\s*thu\s*trước|hạn\s*thanh\s*toán|hoàn\s*thành/i.test(trimmed)
+        !/^\d{1,2}[-/.]\d{1,2}[-/.]20\d{2}$/.test(mNo[1])
+      ) {
+        docNumber = mNo[1].replace(/[.,;]+$/, '').trim();
+      }
+    }
+
+    // Ngày văn bản chính (hỗ trợ cả ô bảng "|", ngày Việt & ngày Anh)
+    if (!docDate) {
+      const hasDateLabel =
+        /(?:ngày\s*(?:báo\s*giá|lập|ký|phát\s*hành|gửi)?|quotation\s*date|quote\s*date|issue\s*date|\bdate\b|\bdated\b)/i.test(
+          trimmed
+        ) || /ngày\s*\d{1,2}\s*tháng\s*\d{1,2}\s*năm\s*20\d{2}/i.test(trimmed);
+      if (
+        hasDateLabel &&
+        !/hiệu\s*lực\s*(?:báo\s*giá|đến)|valid(?:ity)?\s*(?:until|for)|nghiệm\s*thu\s*trước|hạn\s*thanh\s*toán|hoàn\s*thành|bảo\s*hành/i.test(
+          trimmed
+        )
       ) {
         const d = normalizeCrossAuditDate(trimmed);
         if (d) docDate = d;
       }
     }
 
-    // Số & Ngày Báo giá / Hợp đồng được viện dẫn trong Hợp đồng, Phụ lục, ĐNTT, Nghiệm thu, Quyết toán
+    // Số & Ngày Báo giá / Hợp đồng được viện dẫn
     if (params.role === 'CONTRACT' || params.role === 'APPENDIX') {
-      const quoteRef = trimmed.match(
-        /(?:báo\s*giá|bảng\s*báo\s*giá|quotation|quote)\s*(?:số|no\.?)?\s*[:.]?\s*([A-Z0-9][A-Z0-9/_-]{2,40})/i
-      );
-      if (quoteRef && !referenceDocNumber && !/^(?:cua|của|duoc|được|tren|trên|dinh|đính)$/i.test(quoteRef[1])) {
-        referenceDocNumber = quoteRef[1].trim();
+      const hasQuoteKeyword =
+        /(?:bảng\s*)?báo\s*giá|\bquotation\b|\bquote\b|\bboq\b/i.test(trimmed);
+      if (hasQuoteKeyword) {
+        if (!referenceDocNumber) {
+          const quoteRef = trimmed.match(
+            /(?:(?:bảng\s*)?báo\s*giá|quotation|quote)\s*(?:số|no\.?|ref\.?)?\s*(?:[:.|]\s*)*([A-Z0-9][A-Z0-9/._-]{2,45})/i
+          );
+          if (
+            quoteRef &&
+            !/^(?:cua|của|duoc|được|tren|trên|dinh|đính|kem|kèm|ngay|ngày|so|số|lap|lập|tai|tại|theo|dated|date|of|for|and|the|attached|appendix|phụ|lục)$/i.test(
+              quoteRef[1]
+            ) &&
+            !/^\d{1,2}[-/.]\d{1,2}[-/.]20\d{2}$/.test(quoteRef[1]) &&
+            /[0-9]/.test(quoteRef[1])
+          ) {
+            referenceDocNumber = quoteRef[1].replace(/[.,;]+$/, '').trim();
+          }
+        }
+        if (!referenceDocDate) {
+          const qd = normalizeCrossAuditDate(trimmed) || normalizeCrossAuditDate(nextTrimmed);
+          if (qd) referenceDocDate = qd;
+        }
       }
-      if (/báo\s*giá|quotation|quote/i.test(trimmed) && !referenceDocDate) {
-        const qd = normalizeCrossAuditDate(trimmed);
-        if (qd) referenceDocDate = qd;
-      }
-    } else if (params.role === 'DNTT' || params.role === 'ACCEPTANCE' || params.role === 'SETTLEMENT') {
-      const cRef = trimmed.match(
-        /(?:hợp\s*đồng|contract)\s*(?:kinh\s*tế|thi\s*công|nguyên\s*tắc|số|no\.?)?\s*[:.]?\s*(?:số|no\.?)?\s*([A-Z0-9][A-Z0-9/_-]{2,40})/i
-      );
-      if (cRef && !referenceDocNumber && !/^(?:kinh|thi|nguyên|mua|bán|số|này|đã|được|gốc|phụ)$/i.test(cRef[1])) {
-        referenceDocNumber = cRef[1].trim();
-      }
-      if (/(?:hợp\s*đồng|contract)/i.test(trimmed) && !referenceDocDate) {
-        const cd = normalizeCrossAuditDate(trimmed);
-        if (cd) referenceDocDate = cd;
+    } else if (
+      params.role === 'DNTT' ||
+      params.role === 'ACCEPTANCE' ||
+      params.role === 'SETTLEMENT'
+    ) {
+      if (/(?:hợp\s*đồng|contract)/i.test(trimmed)) {
+        const cRef = trimmed.match(
+          /(?:hợp\s*đồng|contract)\s*(?:kinh\s*tế|thi\s*công|nguyên\s*tắc|số|no\.?)?\s*(?:[:.|]\s*)*(?:số|no\.?)?\s*(?:[:.|]\s*)*([A-Z0-9][A-Z0-9/._-]{2,45})/i
+        );
+        if (
+          cRef &&
+          !referenceDocNumber &&
+          !/^(?:kinh|thi|nguyên|mua|bán|số|này|đã|được|gốc|phụ|lục|của|theo|dated|date|no)$/i.test(
+            cRef[1]
+          ) &&
+          /[0-9]/.test(cRef[1])
+        ) {
+          referenceDocNumber = cRef[1].replace(/[.,;]+$/, '').trim();
+        }
+        if (!referenceDocDate) {
+          const cd = normalizeCrossAuditDate(trimmed);
+          if (cd) referenceDocDate = cd;
+        }
       }
     }
 
-    // Tổng tiền: Trước VAT / VAT % / Tiền VAT / Sau VAT (bắt cả số tiền 6 chữ số như 189,300 / 624.690 / 700.000)
-    const moneyMatches = trimmed.match(/(\d{1,3}(?:[.,]\d{3}){1,}(?:[.,]\d{1,2})?)/g);
-    const lastMoney = moneyMatches && moneyMatches.length > 0 ? parseVnMoneyToken(moneyMatches[moneyMatches.length - 1]) : 0;
+    // Tổng tiền: Trước VAT / VAT % / Tiền VAT / Tổng cộng (TOTAL) / Sau VAT (GRAND TOTAL)
+    const moneyValues = extractMoneyCandidatesFromLine(trimmed, docUsesCommaThousands);
+    const lastMoney = moneyValues.length > 0 ? moneyValues[moneyValues.length - 1] : 0;
+    const normLine = normalizeSimpleCompare(trimmed);
 
-    if (lastMoney >= 10_000) {
-      if (
-        lastMoney >= 100_000 &&
-        /trước\s*(?:thuế|vat)|chưa\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|cộng\s*tiền\s*hàng|sub\s*-?\s*total|total\s*before\s*vat|total\s*excl/i.test(
+    // Loại trừ dòng tổng phụ từng khu vực/mục nhỏ (VD: "Cộng mục A", "Subtotal 1", "Total Section I", "Tổng phần I")
+    const isSectionSubtotal =
+      /\b(?:cong\s*(?:muc|phan|nhom|khu\s*vuc|tang|hang\s*muc|[a-z]\b|[ivx]+\b|\d+\b)|tong\s*(?:muc|phan|nhom|khu\s*vuc|tang|[a-z]\b|[ivx]+\b|\d+\b)|sub\s*-?\s*total\s*(?:section|part|area|[a-z]\b|[ivx]+\b|\d+\b)|total\s*(?:section|part|area|zone|floor|[a-z]\b|[ivx]+\b|\d+\b))\b/.test(
+        normLine
+      ) &&
+      !/\b(?:grand\s*total|tong\s*cong\s*(?:toan\s*bo|tat\s*ca|du\s*an|bao\s*gia|hop\s*dong|quyet\s*toan|sau|truoc|thanh\s*toan)|total\s*(?:before|after|excl|incl|quotation|contract|amount|price|value))\b/.test(
+        normLine
+      );
+
+    if (lastMoney >= 10_000 && !isSectionSubtotal) {
+      const isInstallmentLine =
+        /tạm\s*ứng|advance|deposit|đợt\s*\d|lần\s*\d|lũy\s*kế|đã\s*thanh\s*toán|đề\s*nghị\s*thanh\s*toán|bảo\s*hành|warranty/i.test(
           trimmed
-        )
-      ) {
+        );
+      const isBeforeVatLabel =
+        /trước\s*(?:thuế|vat|gtgt)|chưa\s*(?:bao\s*gồm\s*|gồm\s*)?(?:vat|gtgt|thuế)|cộng\s*tiền\s*hàng|tổng\s*(?:cộng\s*|giá\s*trị\s*)?chưa\s*(?:vat|thuế)|sub\s*-?\s*total|total\s*(?:before|excl\.?|excluding)\s*(?:vat|tax)|net\s*total|amount\s*before\s*(?:vat|tax)/i.test(
+          trimmed
+        );
+      const isVatOnlyLabel =
+        /(?:thuế\s*(?:gtgt|vat)|giá\s*trị\s*gia\s*tăng|\bvat\b|\bgtgt\b)/i.test(trimmed) &&
+        !/trước\s*(?:thuế|vat|gtgt)|sau\s*(?:thuế|vat|gtgt)|chưa\s*(?:bao\s*gồm|gồm)|đã\s*(?:bao\s*gồm|gồm)|bao\s*gồm|including|incl\.?|excluding|excl\.?|before|after|grand\s*total|tổng\s*(?:cộng|giá\s*trị|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng/i.test(
+          trimmed
+        );
+      const isAfterVatOrGrandLabel =
+        !isInstallmentLine &&
+        !isBeforeVatLabel &&
+        /grand\s*total|final\s*total|total\s*(?:after|incl\.?|including)\s*(?:vat|tax)|total\s*contract(?:\s*(?:price|value|amount))?|total\s*payable|tổng\s*(?:cộng\s*)?(?:giá\s*trị\s*)?(?:sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)|thanh\s*toán|hợp\s*đồng|quyết\s*toán)|giá\s*trị\s*hợp\s*đồng|sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)/i.test(
+          trimmed
+        );
+      const isGenericTotalLabel =
+        !isInstallmentLine &&
+        !isBeforeVatLabel &&
+        !isVatOnlyLabel &&
+        !isAfterVatOrGrandLabel &&
+        !/(?:đơn\s*giá|unit\s*price|unit\s*rate|discount|giảm\s*giá|chiết\s*khấu)/i.test(trimmed) &&
+        (/(?:^|\|\s*)(?:total|tổng\s*cộng|tổng\s*giá\s*trị|tổng\s*tiền|tổng\s*báo\s*giá|tổng\s*cộng\s*báo\s*giá|tổng)\b/i.test(
+          trimmed
+        ) ||
+          /\b(?:total\s*(?:amount|value|price|quotation|cost|vnd|vnđ)?|tổng\s*cộng|tổng\s*giá\s*trị(?:\s*báo\s*giá)?)\b/i.test(
+            trimmed
+          ));
+
+      if (isBeforeVatLabel && lastMoney >= 100_000) {
         if (!subtotal || lastMoney > subtotal) subtotal = lastMoney;
-      } else if (
-        /(?:thuế\s*(?:gtgt|vat)|\bvat\b)/i.test(trimmed) &&
-        !/trước\s*(?:thuế|vat)|sau\s*(?:thuế|vat)|bao\s*gồm|including|excl/i.test(trimmed)
-      ) {
+      } else if (isVatOnlyLabel) {
         const rm = trimmed.match(/(\d{1,2})\s*%/);
-        if (rm) vatRate = Number(rm[1]);
-        if (!vatAmount || (subtotal > 0 && lastMoney < subtotal)) vatAmount = lastMoney;
-      } else if (
-        lastMoney >= 100_000 &&
-        !/tạm\s*ứng|advance|deposit|đợt\s*\d|lần\s*\d|lũy\s*kế|đã\s*thanh\s*toán/i.test(trimmed) &&
-        /grand\s*total|tổng\s*(?:cộng\s*)?(?:giá\s*trị\s*)?(?:thanh\s*toán|hợp\s*đồng|quyết\s*toán|cộng)|giá\s*trị\s*hợp\s*đồng|sau\s*(?:thuế|vat)|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|total\s*including|total\s*after\s*vat|total\s*contract/i.test(
-          trimmed
-        )
-      ) {
+        if (rm && Number(rm[1]) > 0 && Number(rm[1]) <= 20) vatRate = Number(rm[1]);
+        if (!vatAmount || (subtotal > 0 && lastMoney < subtotal) || lastMoney > vatAmount) {
+          if (!subtotal || lastMoney < subtotal) vatAmount = lastMoney;
+        }
+      } else if (isAfterVatOrGrandLabel && lastMoney >= 100_000) {
         if (!totalAfterVat || lastMoney > totalAfterVat) totalAfterVat = lastMoney;
+      } else if (isGenericTotalLabel && lastMoney >= 100_000) {
+        // Trên dòng TOTAL / TỔNG CỘNG (VD: Excel BOQ có dòng TOTAL trước VAT, hoặc chỉ có 1 dòng TỔNG CỘNG)
+        if (!genericTotal || lastMoney > genericTotal) {
+          genericTotal = lastMoney;
+          genericTotalMentionsExclVat =
+            /chưa\s*(?:bao\s*gồm|gồm)?\s*(?:vat|thuế)|excl|before\s*vat|trước\s*(?:vat|thuế)/i.test(
+              `${trimmed} ${nextTrimmed}`
+            );
+          genericTotalMentionsInclVat =
+            /(?:đã\s*)?bao\s*gồm\s*(?:vat|thuế)|incl|after\s*vat|sau\s*(?:vat|thuế)/i.test(
+              `${trimmed} ${nextTrimmed}`
+            );
+        }
       }
     }
 
     // Dòng VAT % khi không có tiền lớn trên cùng dòng
-    if (!vatRate && /(?:thuế\s*(?:gtgt|vat)|\bvat\b)[^%\n]{0,20}?(\d{1,2})\s*%/i.test(trimmed)) {
-      const rm = trimmed.match(/(?:thuế\s*(?:gtgt|vat)|\bvat\b)[^%\n]{0,20}?(\d{1,2})\s*%/i);
+    if (!vatRate && /(?:thuế\s*(?:gtgt|vat)|\bvat\b|\bgtgt\b)[^%\n]{0,25}?(\d{1,2})\s*%/i.test(trimmed)) {
+      const rm = trimmed.match(/(?:thuế\s*(?:gtgt|vat)|\bvat\b|\bgtgt\b)[^%\n]{0,25}?(\d{1,2})\s*%/i);
       if (rm && Number(rm[1]) > 0 && Number(rm[1]) <= 20) vatRate = Number(rm[1]);
     }
 
-    // Trích tỷ lệ % các đợt thanh toán cho Hợp đồng (nếu AI chưa trả)
-    if (params.role === 'CONTRACT' && inPaymentClause && installments.length < 6) {
+    // Trích tỷ lệ % & SỐ TIỀN từng đợt thanh toán cho Hợp đồng (kể cả khi số tiền nằm ở dòng liền kề)
+    if (params.role === 'CONTRACT' && installments.length < 10) {
       const isNonInst =
-        /bảo\s*hành|phạt|chậm|lãi|penalty|interest|vat|gtgt|\/\s*(?:ngày|day)/i.test(trimmed);
-      const mInst = trimmed.match(
-        /(đợt\s*\d|lần\s*\d|tạm\s*ứng|quyết\s*toán|advance|installment|final\s*payment)[^%\n]{0,55}?(\d{1,3}(?:[.,]\d+)?)\s*%/i
-      );
-      if (mInst && !isNonInst) {
-        const pct = Number(mInst[2].replace(',', '.'));
-        if (pct >= 1 && pct <= 100) {
-          const already = installments.some(
-            (x) => x.stageLabel.toLowerCase() === mInst[1].trim().toLowerCase() && x.percent === pct
-          );
-          if (!already) {
-            installments.push({
-              stageLabel: mInst[1].trim(),
-              percent: pct,
-              amount: lastMoney >= 100_000 && lastMoney < (totalAfterVat || Infinity) ? lastMoney : undefined,
-            });
+        /bảo\s*hành|phạt|chậm|lãi|penalty|interest|liquidated|vat|gtgt|\/\s*(?:ngày|day|tháng|month)|mỗi\s*ngày|per\s*day/i.test(
+          trimmed
+        );
+      const isPaymentLine =
+        inPaymentClause ||
+        /(?:đợt\s*\d|lần\s*\d|tạm\s*ứng|thanh\s*toán\s*(?:đợt|lần)|quyết\s*toán|1st\s*payment|2nd\s*payment|3rd\s*payment|final\s*payment|advance\s*payment|installment\s*\d)/i.test(
+          trimmed
+        );
+      if (isPaymentLine && !isNonInst) {
+        const mInst = trimmed.match(
+          /(đợt\s*\d(?:\s*[-–:]\s*[^%\d\n]{0,24})?|lần\s*\d|tạm\s*ứng|quyết\s*toán|advance(?:\s*payment)?|1st\s*payment|2nd\s*payment|3rd\s*payment|installment\s*\d?|final\s*payment)[^%\n]{0,70}?(\d{1,3}(?:[.,]\d+)?)\s*%/i
+        );
+        if (mInst) {
+          const pct = Number(mInst[2].replace(',', '.'));
+          if (pct >= 1 && pct <= 100) {
+            const nextLineMoney = extractMoneyCandidatesFromLine(nextTrimmed, docUsesCommaThousands);
+            const candidateLineAmts = moneyValues.filter((v) => v >= 100_000);
+            const nextOnlyMoney =
+              candidateLineAmts.length === 0 &&
+              nextLineMoney.length > 0 &&
+              !/đợt\s*\d|lần\s*\d|advance|installment|final\s*payment/i.test(nextTrimmed) &&
+              /(?:tương\s*(?:đương|ứng)|số\s*tiền|amount|equivalent|vnd|vnđ|đồng)/i.test(nextTrimmed)
+                ? nextLineMoney.filter((v) => v >= 100_000)
+                : [];
+            const amtPool = candidateLineAmts.length > 0 ? candidateLineAmts : nextOnlyMoney;
+            // Tránh lấy nhầm chính tổng giá trị HĐ nếu cùng dòng có cả Tổng giá trị HĐ và tiền đợt (lấy số nhỏ hơn tổng khi pct < 100)
+            const refCeiling = totalAfterVat || genericTotal || subtotal || 0;
+            const chosenAmt =
+              pct < 100 && refCeiling > 0
+                ? amtPool.find((v) => v < refCeiling) ?? amtPool[amtPool.length - 1]
+                : amtPool[amtPool.length - 1];
+            const isPreVatBasis =
+              /trước\s*(?:thuế|vat)|chưa\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|before\s*vat|excl\.?\s*vat/i.test(
+                `${trimmed} ${nextTrimmed}`
+              );
+            const labelClean = mInst[1].replace(/[-–:\s]+$/, '').trim();
+            const existingIdx = installments.findIndex(
+              (x) =>
+                x.percent === pct &&
+                (x.stageLabel.toLowerCase() === labelClean.toLowerCase() ||
+                  (x.amount && chosenAmt && x.amount === chosenAmt))
+            );
+            if (existingIdx === -1) {
+              installments.push({
+                stageLabel: labelClean,
+                percent: pct,
+                amount: chosenAmt && chosenAmt >= 100_000 ? chosenAmt : undefined,
+                location: `${currentSection} (Dòng ${lineIdx + 1})`,
+                excerpt: trimmed.slice(0, 220),
+                isPreVatBasis: isPreVatBasis || undefined,
+              });
+            } else if (!installments[existingIdx].amount && chosenAmt && chosenAmt >= 100_000) {
+              installments[existingIdx].amount = chosenAmt;
+              installments[existingIdx].location = `${currentSection} (Dòng ${lineIdx + 1})`;
+              installments[existingIdx].excerpt = trimmed.slice(0, 220);
+            }
           }
         }
       }
@@ -3812,18 +4165,108 @@ export function extractCrossAuditDocSnapshot(params: {
     }
   }
 
+  // Hợp nhất installments từ AI extractedTerms nếu text parser chưa tìm đủ
+  if (installments.length === 0 && extractedTermsInstallments.length > 0) {
+    installments.push(...extractedTermsInstallments);
+  }
+
   const lineItems = extractStructuredBoqItemsFromText(rawText);
 
-  // Bổ sung tổng nếu còn thiếu từ phép cộng trực tiếp
+  // =========================================================================
+  // Đối chiếu & suy luận chuẩn 3 mốc giá trị: Trước VAT / VAT / Sau VAT
+  // =========================================================================
+  if (genericTotal > 0) {
+    if (vatAmount > 0 && totalAfterVat > 0) {
+      if (!subtotal && Math.abs(genericTotal + vatAmount - totalAfterVat) <= Math.max(1000, totalAfterVat * 0.005)) {
+        subtotal = genericTotal;
+      }
+    } else if (vatAmount > 0 && !totalAfterVat) {
+      if (subtotal > 0 && Math.abs(subtotal + vatAmount - genericTotal) <= Math.max(1000, genericTotal * 0.005)) {
+        totalAfterVat = genericTotal;
+      } else if (!subtotal && genericTotal > vatAmount) {
+        const impliedRateFromPre = (vatAmount / genericTotal) * 100;
+        const impliedRateFromPost =
+          genericTotal > vatAmount ? (vatAmount / (genericTotal - vatAmount)) * 100 : 0;
+        const matchesPostRate =
+          (vatRate > 0 && Math.abs(impliedRateFromPost - vatRate) <= 0.35) ||
+          Math.abs(impliedRateFromPost - 8) <= 0.25 ||
+          Math.abs(impliedRateFromPost - 10) <= 0.25 ||
+          Math.abs(impliedRateFromPost - 5) <= 0.25;
+        const matchesPreRate =
+          (vatRate > 0 && Math.abs(impliedRateFromPre - vatRate) <= 0.35) ||
+          Math.abs(impliedRateFromPre - 8) <= 0.25 ||
+          Math.abs(impliedRateFromPre - 10) <= 0.25 ||
+          Math.abs(impliedRateFromPre - 5) <= 0.25;
+
+        if (matchesPostRate && !matchesPreRate) {
+          totalAfterVat = genericTotal;
+          subtotal = genericTotal - vatAmount;
+        } else {
+          subtotal = genericTotal;
+          totalAfterVat = genericTotal + vatAmount;
+        }
+      }
+    } else if (!vatAmount) {
+      if (!totalAfterVat && !subtotal) {
+        if (genericTotalMentionsExclVat && !genericTotalMentionsInclVat) {
+          subtotal = genericTotal;
+        } else {
+          totalAfterVat = genericTotal;
+        }
+      } else if (subtotal > 0 && !totalAfterVat && genericTotal > subtotal) {
+        totalAfterVat = genericTotal;
+      } else if (totalAfterVat > 0 && !subtotal && genericTotal < totalAfterVat) {
+        subtotal = genericTotal;
+      }
+    }
+  }
+
+  // Bổ sung tổng nếu còn thiếu từ phép cộng/trừ trực tiếp
   if (!totalAfterVat && subtotal > 0 && vatAmount > 0) {
     totalAfterVat = subtotal + vatAmount;
   }
   if (!subtotal && totalAfterVat > 0 && vatAmount > 0 && totalAfterVat > vatAmount) {
     subtotal = totalAfterVat - vatAmount;
   }
+  if (!vatAmount && subtotal > 0 && totalAfterVat > subtotal) {
+    const diff = totalAfterVat - subtotal;
+    const ratioPct = (diff / subtotal) * 100;
+    if (
+      (vatRate > 0 && Math.abs(ratioPct - vatRate) <= 0.5) ||
+      Math.abs(ratioPct - 8) <= 0.3 ||
+      Math.abs(ratioPct - 10) <= 0.3 ||
+      Math.abs(ratioPct - 5) <= 0.3
+    ) {
+      vatAmount = diff;
+    }
+  }
   if (!vatRate && subtotal > 0 && vatAmount > 0) {
     const inferred = Math.round((vatAmount / subtotal) * 100);
     if (inferred === 8 || inferred === 10 || inferred === 5) vatRate = inferred;
+  }
+
+  // Fallback cuối cho file BOQ / Quyết toán nếu file không ghi rõ nhãn TOTAL/GRAND TOTAL nhưng có bảng hạng mục chi tiết
+  if (
+    !totalAfterVat &&
+    !subtotal &&
+    lineItems.length > 0 &&
+    (params.role === 'BOQ' || params.role === 'SETTLEMENT' || params.role === 'ACCEPTANCE')
+  ) {
+    const firstSheet = lineItems[0].sheet || '';
+    const scopeItems = firstSheet ? lineItems.filter((it) => (it.sheet || '') === firstSheet) : lineItems;
+    const computedSum = scopeItems.reduce(
+      (acc, it) => acc + (it.amount > 0 ? it.amount : Math.round(it.quantity * it.unitPrice)),
+      0
+    );
+    if (computedSum >= 100_000) {
+      subtotal = computedSum;
+      if (vatAmount > 0) {
+        totalAfterVat = subtotal + vatAmount;
+      } else if (vatRate > 0 && vatRate <= 20) {
+        vatAmount = Math.round((subtotal * vatRate) / 100);
+        totalAfterVat = subtotal + vatAmount;
+      }
+    }
   }
 
   return {
@@ -3849,20 +4292,21 @@ export function extractCrossAuditDocSnapshot(params: {
 /**
  * Đối chiếu chéo 3 chiều tất cả các form biểu đã upload trong cùng phiên kiểm tra:
  * - Chiều 1: Số học nội tại trong file (SL × Đơn giá = Thành tiền; đơn giá trùng tên nội tại đã chạy riêng).
- * - Chiều 2: Đối chiếu chéo với Báo giá BOQ gốc (HĐ/PL so tổng trước VAT/VAT/sau VAT/số-ngày BG; Nghiệm thu/Quyết toán so từng đơn giá & khối lượng).
- * - Chiều 3: Đối chiếu chéo ĐNTT với Hợp đồng & Nghiệm thu/Quyết toán (tỷ lệ %, giá trị HĐ, lũy kế đợt trước & số tiền đợt này).
+ * - Chiều 2: Đối chiếu chéo với Báo giá BOQ gốc (HĐ/PL so tổng trước VAT/VAT/sau VAT/số-ngày BG & tiền từng đợt thanh toán theo Tổng BOQ; Nghiệm thu/Quyết toán so tổng giá trị, từng đơn giá & khối lượng).
+ * - Chiều 3: Đối chiếu chéo ĐNTT với BOQ gốc, Hợp đồng & Nghiệm thu/Quyết toán (tỷ lệ %, giá trị HĐ/BOQ, số tiền đợt theo Tổng BOQ, lũy kế đợt trước).
  */
 export function runThreeWayCrossDocumentAudit(params: {
   currentRole: CrossAuditDocRole;
   currentSnapshot: CrossAuditDocSnapshot;
   currentText: string;
   refs?: CrossAuditReferenceBundle;
+  skipInternalChecks?: boolean;
 }): OfflineRuleIssueEntry[] {
-  const { currentRole, currentSnapshot, currentText, refs } = params;
+  const { currentRole, currentSnapshot, currentText, refs, skipInternalChecks } = params;
   const issues: OfflineRuleIssueEntry[] = [];
   const seen = new Set<string>();
   const addIssue = (it: OfflineRuleIssueEntry) => {
-    if (issues.length >= 35) return;
+    if (issues.length >= 45) return;
     const k = `${it.location}|${it.exactErrorPhrase.slice(0, 48)}`;
     if (seen.has(k)) return;
     seen.add(k);
@@ -3870,490 +4314,779 @@ export function runThreeWayCrossDocumentAudit(params: {
   };
 
   // =========================================================================
-  // CHIỀU 1 — Kiểm tra số học nội tại: Số lượng × Đơn giá = Thành tiền
+  // CHIỀU 2 & CHIỀU 3 ĐƯỢC CHẠY TRƯỚC ĐỂ LUÔN NẰM TRÊN ĐẦU BẢNG CẢNH BÁO LỖI
   // =========================================================================
-  for (const row of currentSnapshot.lineItems) {
-    if (row.quantity > 0 && row.unitPrice > 0 && row.amount > 0) {
-      const expectedExact = row.quantity * row.unitPrice;
-      const expected = Math.round(expectedExact);
-      const diffExact = Math.abs(expectedExact - row.amount);
-      const diff = Math.abs(expected - row.amount);
-      // Không báo lỗi phép nhân SL × Đơn giá nếu chênh lệch chỉ do làm tròn số thập phân (< 5 đồng)
-      if (diffExact >= 5 && diff >= 5 && diff > Math.max(500, Math.round(expected * 0.005))) {
-        const loc = formatExcelAwareLocation({
-          sheet: row.sheet,
-          section: row.section || 'Bảng hạng mục',
-          rowNum: row.lineNo || 0,
-          isRealExcelRow: row.isRealExcelRow,
-          code: row.code,
-        });
+  if (refs) {
+    const boq = refs.boq;
+    const boqEffectiveTotal = boq ? boq.totalAfterVat || boq.subtotal || 0 : 0;
+
+    // -----------------------------------------------------------------------
+    // CHIỀU 2A & 2B — Đối chiếu Hợp đồng / Phụ lục vs Báo giá BOQ gốc
+    // -----------------------------------------------------------------------
+    if (boq && (currentRole === 'CONTRACT' || currentRole === 'APPENDIX')) {
+      let comparedAnyTotal = false;
+
+      // 2A. So sánh giá trị Trước VAT / VAT % / Tiền VAT / Sau VAT (lệch dù chỉ 1 đồng báo ngay)
+      if (currentSnapshot.subtotal && boq.subtotal) {
+        comparedAnyTotal = true;
+        if (currentSnapshot.subtotal !== boq.subtotal) {
+          const diff = Math.abs(currentSnapshot.subtotal - boq.subtotal);
+          addIssue({
+            location: `[Chiều 2 – Đối chiếu BOQ gốc] Giá trị trước thuế (VAT)`,
+            excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.subtotal.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.subtotal.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
+            suggestedReplacement: `Đồng bộ Giá trị trước thuế đúng bằng BOQ gốc: ${boq.subtotal.toLocaleString('vi-VN')} đ.`,
+            suggestion: `Giá trị trước thuế lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+      if (currentSnapshot.vatRate && boq.vatRate && currentSnapshot.vatRate !== boq.vatRate) {
         addIssue({
-          location: `[Chiều 1 – Số học] ${loc}`,
-          excerpt: `"${row.name}" (${row.unit}): SL ${row.quantity.toLocaleString(
-            'vi-VN'
-          )} × ĐG ${row.unitPrice.toLocaleString('vi-VN')} = ${expected.toLocaleString(
-            'vi-VN'
-          )} đ  ≠  Thành tiền ghi: ${row.amount.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: row.amount.toLocaleString('vi-VN'),
-          suggestedReplacement: `Chỉnh sửa Thành tiền của "${row.name}" thành ${expected.toLocaleString(
-            'vi-VN'
-          )} đ (đúng công thức SL × Đơn giá).`,
-          suggestion: `Sai phép nhân dòng hạng mục: chênh lệch ${diff.toLocaleString(
-            'vi-VN'
-          )} đ giữa SL × Đơn giá (${expected.toLocaleString('vi-VN')} đ) và Thành tiền ghi trong bảng (${row.amount.toLocaleString(
-            'vi-VN'
-          )} đ).`,
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Thuế suất VAT (%)`,
+          excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.vatRate}%  ≠  BOQ gốc (${boq.fileName}): ${boq.vatRate}%`,
+          exactErrorPhrase: `${currentSnapshot.vatRate}%`,
+          suggestedReplacement: `Đồng bộ thuế suất VAT đúng bằng BOQ gốc: ${boq.vatRate}%.`,
+          suggestion: `Thuế suất VAT (${currentSnapshot.vatRate}%) khác với Báo giá BOQ gốc (${boq.vatRate}%).`,
           riskLevel: 'HIGH',
         });
       }
-    }
-  }
-
-  // Kiểm tra tổng bảng chi tiết vs Tổng trước thuế (chỉ áp dụng khi file có 1 sheet duy nhất để tránh cộng trùng sheet tổng hợp)
-  const sheetCount = (currentText.match(/^(?:\[ROW:\d+\]\s*)?(?:---|===)\s*Sheet\s*:/gim) ?? []).length;
-  if (
-    sheetCount <= 1 &&
-    currentSnapshot.lineItems.length >= 3 &&
-    currentSnapshot.subtotal &&
-    currentSnapshot.subtotal > 100_000
-  ) {
-    const itemsWithAmount = currentSnapshot.lineItems.filter((x) => x.amount > 0);
-    if (itemsWithAmount.length >= Math.max(3, Math.floor(currentSnapshot.lineItems.length * 0.8))) {
-      const sumAmt = itemsWithAmount.reduce((s, x) => s + x.amount, 0);
-      const diff = Math.abs(sumAmt - currentSnapshot.subtotal);
-      if (diff > Math.max(5000, Math.round(currentSnapshot.subtotal * 0.01)) && sumAmt > currentSnapshot.subtotal * 0.5 && sumAmt < currentSnapshot.subtotal * 1.5) {
+      if (currentSnapshot.vatAmount && boq.vatAmount && currentSnapshot.vatAmount !== boq.vatAmount) {
+        const diff = Math.abs(currentSnapshot.vatAmount - boq.vatAmount);
         addIssue({
-          location: '[Chiều 1 – Cộng tổng] Tổng cộng bảng hạng mục',
-          excerpt: `Tổng cộng ${itemsWithAmount.length} dòng hạng mục = ${sumAmt.toLocaleString(
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Tiền thuế VAT`,
+          excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.vatAmount.toLocaleString(
             'vi-VN'
-          )} đ  ≠  Dòng Trước thuế / Subtotal = ${currentSnapshot.subtotal.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
-          suggestedReplacement: `Kiểm tra lại công thức SUM của dòng Tổng trước thuế (tổng các dòng hiện là ${sumAmt.toLocaleString(
-            'vi-VN'
-          )} đ).`,
-          suggestion: `Tổng các dòng chi tiết chênh lệch ${diff.toLocaleString(
-            'vi-VN'
-          )} đ so với dòng Trước thuế / Subtotal — kiểm tra nguy cơ sót dòng hoặc sai vùng công thức SUM.`,
+          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.vatAmount.toLocaleString('vi-VN')} đ`,
+          exactErrorPhrase: currentSnapshot.vatAmount.toLocaleString('vi-VN'),
+          suggestedReplacement: `Đồng bộ tiền thuế VAT đúng bằng BOQ gốc: ${boq.vatAmount.toLocaleString('vi-VN')} đ.`,
+          suggestion: `Tiền thuế VAT lệch ${diff.toLocaleString('vi-VN')} đ so với file BOQ gốc "${boq.fileName}".`,
           riskLevel: 'HIGH',
         });
       }
-    }
-  }
-
-  if (!refs) return issues;
-
-  // =========================================================================
-  // CHIỀU 2 — Đối chiếu chéo Form đang kiểm tra với Báo giá BOQ gốc
-  // =========================================================================
-  const boq = refs.boq;
-  if (boq && (currentRole === 'CONTRACT' || currentRole === 'APPENDIX')) {
-    // 2A. So sánh giá trị Trước VAT / VAT % / Tiền VAT / Sau VAT (bắt lệch dù chỉ 1 đồng)
-    if (currentSnapshot.subtotal && boq.subtotal && currentSnapshot.subtotal !== boq.subtotal) {
-      const diff = Math.abs(currentSnapshot.subtotal - boq.subtotal);
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Giá trị trước thuế (VAT)`,
-        excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.subtotal.toLocaleString(
-          'vi-VN'
-        )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.subtotal.toLocaleString('vi-VN')} đ`,
-        exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
-        suggestedReplacement: `Đồng bộ Giá trị trước thuế đúng bằng BOQ gốc: ${boq.subtotal.toLocaleString('vi-VN')} đ.`,
-        suggestion: `Giá trị trước thuế lệch ${diff.toLocaleString(
-          'vi-VN'
-        )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
-        riskLevel: 'HIGH',
-      });
-    }
-    if (currentSnapshot.vatRate && boq.vatRate && currentSnapshot.vatRate !== boq.vatRate) {
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Thuế suất VAT (%)`,
-        excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.vatRate}%  ≠  BOQ gốc (${boq.fileName}): ${boq.vatRate}%`,
-        exactErrorPhrase: `${currentSnapshot.vatRate}%`,
-        suggestedReplacement: `Đồng bộ thuế suất VAT đúng bằng BOQ gốc: ${boq.vatRate}%.`,
-        suggestion: `Thuế suất VAT (${currentSnapshot.vatRate}%) khác với Báo giá BOQ gốc (${boq.vatRate}%).`,
-        riskLevel: 'HIGH',
-      });
-    }
-    if (currentSnapshot.vatAmount && boq.vatAmount && currentSnapshot.vatAmount !== boq.vatAmount) {
-      const diff = Math.abs(currentSnapshot.vatAmount - boq.vatAmount);
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Tiền thuế VAT`,
-        excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.vatAmount.toLocaleString(
-          'vi-VN'
-        )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.vatAmount.toLocaleString('vi-VN')} đ`,
-        exactErrorPhrase: currentSnapshot.vatAmount.toLocaleString('vi-VN'),
-        suggestedReplacement: `Đồng bộ tiền thuế VAT đúng bằng BOQ gốc: ${boq.vatAmount.toLocaleString('vi-VN')} đ.`,
-        suggestion: `Tiền thuế VAT lệch ${diff.toLocaleString('vi-VN')} đ so với file BOQ gốc "${boq.fileName}".`,
-        riskLevel: 'HIGH',
-      });
-    }
-    if (
-      currentSnapshot.totalAfterVat &&
-      boq.totalAfterVat &&
-      currentSnapshot.totalAfterVat !== boq.totalAfterVat
-    ) {
-      const diff = Math.abs(currentSnapshot.totalAfterVat - boq.totalAfterVat);
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị sau thuế`,
-        excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.totalAfterVat.toLocaleString(
-          'vi-VN'
-        )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.totalAfterVat.toLocaleString('vi-VN')} đ`,
-        exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
-        suggestedReplacement: `Đồng bộ Tổng giá trị sau VAT đúng bằng BOQ gốc: ${boq.totalAfterVat.toLocaleString(
-          'vi-VN'
-        )} đ.`,
-        suggestion: `Tổng giá trị sau thuế lệch ${diff.toLocaleString(
-          'vi-VN'
-        )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
-        riskLevel: 'HIGH',
-      });
-    }
-    // 2B. So sánh Số báo giá & Ngày báo giá viện dẫn
-    if (
-      currentSnapshot.referenceDocNumber &&
-      boq.docNumber &&
-      normalizeCrossAuditDocNumber(currentSnapshot.referenceDocNumber) !==
-        normalizeCrossAuditDocNumber(boq.docNumber)
-    ) {
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Số báo giá viện dẫn`,
-        excerpt: `Trong file ${currentSnapshot.fileName} ghi số BG: "${currentSnapshot.referenceDocNumber}"  ≠  BOQ gốc (${boq.fileName}): "${boq.docNumber}"`,
-        exactErrorPhrase: currentSnapshot.referenceDocNumber,
-        suggestedReplacement: `Cập nhật số báo giá viện dẫn thành "${boq.docNumber}".`,
-        suggestion: `Số báo giá viện dẫn không khớp với file Báo giá BOQ gốc đã tải lên ("${boq.docNumber}").`,
-        riskLevel: 'HIGH',
-      });
-    }
-    if (
-      currentSnapshot.referenceDocDate &&
-      boq.docDate &&
-      currentSnapshot.referenceDocDate !== boq.docDate
-    ) {
-      addIssue({
-        location: `[Chiều 2 – Đối chiếu BOQ gốc] Ngày báo giá viện dẫn`,
-        excerpt: `Trong file ${currentSnapshot.fileName} ghi ngày BG: ${formatCrossAuditDateVn(
-          currentSnapshot.referenceDocDate
-        )}  ≠  BOQ gốc (${boq.fileName}): ${formatCrossAuditDateVn(boq.docDate)}`,
-        exactErrorPhrase: formatCrossAuditDateVn(currentSnapshot.referenceDocDate),
-        suggestedReplacement: `Cập nhật ngày báo giá viện dẫn thành ${formatCrossAuditDateVn(boq.docDate)}.`,
-        suggestion: `Ngày báo giá viện dẫn (${formatCrossAuditDateVn(
-          currentSnapshot.referenceDocDate
-        )}) khác với ngày trên file BOQ gốc (${formatCrossAuditDateVn(boq.docDate)}).`,
-        riskLevel: 'HIGH',
-      });
-    }
-  }
-
-  // 2C. Đối chiếu từng đầu việc Nghiệm thu / Quyết toán với BOQ gốc (Đơn giá & Khối lượng)
-  if (
-    boq &&
-    boq.lineItems.length > 0 &&
-    (currentRole === 'ACCEPTANCE' || currentRole === 'SETTLEMENT')
-  ) {
-    const boqIndex = boq.lineItems.map((it) => {
-      const { enSeg, viSeg } = splitBoqBilingualSegments(it.name);
-      return {
-        raw: it,
-        rowObj: {
-          sheet: it.sheet || '',
-          section: it.section || 'BOQ gốc',
-          stt: it.code || '',
-          lineNo: it.lineNo || 0,
-          isRealExcelRow: Boolean(it.isRealExcelRow),
-          name: it.name,
-          rawUnit: it.unit,
-          unitKey: it.unitKey || normalizeBoqUnitKey(it.unit),
-          unitPrice: it.unitPrice,
-          quantity: it.quantity,
-          specNoteRaw: '',
-          specNoteNorm: '',
-          normFull: normalizeSimpleCompare(it.name),
-          enSeg,
-          viSeg,
-          enNameNorm: normalizeBoqExactLabel(enSeg),
-          viNameNorm: normalizeBoqExactLabel(viSeg),
-          coreTokens: extractBoqCoreTokens(it.name),
-          enCoreTokens: extractBoqCoreTokens(enSeg),
-          viCoreTokens: extractBoqCoreTokens(viSeg),
-          specTokens: extractBoqSpecTokens(it.name),
-        } as BoqCrossCheckRow,
-      };
-    });
-
-    for (const curItem of currentSnapshot.lineItems) {
-      const curUnitKey = curItem.unitKey || normalizeBoqUnitKey(curItem.unit);
-      if (!curUnitKey || curUnitKey === 'lot_goi') continue;
-      const { enSeg, viSeg } = splitBoqBilingualSegments(curItem.name);
-      const curRowObj: BoqCrossCheckRow = {
-        sheet: curItem.sheet || '',
-        section: curItem.section || 'Hồ sơ hiện tại',
-        stt: curItem.code || '',
-        lineNo: curItem.lineNo || 0,
-        isRealExcelRow: Boolean(curItem.isRealExcelRow),
-        name: curItem.name,
-        rawUnit: curItem.unit,
-        unitKey: curUnitKey,
-        unitPrice: curItem.unitPrice,
-        quantity: curItem.quantity,
-        specNoteRaw: '',
-        specNoteNorm: '',
-        normFull: normalizeSimpleCompare(curItem.name),
-        enSeg,
-        viSeg,
-        enNameNorm: normalizeBoqExactLabel(enSeg),
-        viNameNorm: normalizeBoqExactLabel(viSeg),
-        coreTokens: extractBoqCoreTokens(curItem.name),
-        enCoreTokens: extractBoqCoreTokens(enSeg),
-        viCoreTokens: extractBoqCoreTokens(viSeg),
-        specTokens: extractBoqSpecTokens(curItem.name),
-      };
-
-      // Tìm dòng BOQ gốc khớp cao nhất
-      let bestBoq: { raw: CrossAuditLineItem; score: number; matchType: string } | null = null;
-      for (const cand of boqIndex) {
-        if (cand.rowObj.unitKey !== curUnitKey) continue;
-        const sim = computeBoqNameSimilarity(curRowObj, cand.rowObj);
-        if (!sim.matched || (sim.matchType === 'HEAD_SIMILAR' && sim.score < 0.65)) continue;
-        if (!bestBoq || sim.score > bestBoq.score) {
-          bestBoq = { raw: cand.raw, score: sim.score, matchType: sim.matchType };
+      if (currentSnapshot.totalAfterVat && boq.totalAfterVat) {
+        comparedAnyTotal = true;
+        if (currentSnapshot.totalAfterVat !== boq.totalAfterVat) {
+          const diff = Math.abs(currentSnapshot.totalAfterVat - boq.totalAfterVat);
+          addIssue({
+            location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị sau thuế`,
+            excerpt: `Trong file ${currentSnapshot.fileName}: ${currentSnapshot.totalAfterVat.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.totalAfterVat.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
+            suggestedReplacement: `Đồng bộ Tổng giá trị sau VAT đúng bằng BOQ gốc: ${boq.totalAfterVat.toLocaleString(
+              'vi-VN'
+            )} đ.`,
+            suggestion: `Tổng giá trị sau thuế lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
+            riskLevel: 'HIGH',
+          });
         }
       }
 
-      if (!bestBoq) continue;
-      const boqItem = bestBoq.raw;
-      const curLoc = formatExcelAwareLocation({
-        sheet: curItem.sheet,
-        section: curItem.section || currentSnapshot.fileName,
-        rowNum: curItem.lineNo || 0,
-        isRealExcelRow: curItem.isRealExcelRow,
-        code: curItem.code,
-      });
+      // Trường hợp 1 bên chỉ có Tổng sau VAT còn bên kia chỉ đọc được Trước VAT (hoặc chỉ có 1 tổng duy nhất)
+      if (!comparedAnyTotal && boqEffectiveTotal > 0) {
+        const curEffectiveTotal = currentSnapshot.totalAfterVat || currentSnapshot.subtotal || 0;
+        if (curEffectiveTotal > 0 && curEffectiveTotal !== boqEffectiveTotal) {
+          const inferredVat = currentSnapshot.vatRate || boq.vatRate || 0;
+          const matchesWithVat =
+            inferredVat > 0 &&
+            (Math.abs(Math.round(boqEffectiveTotal * (1 + inferredVat / 100)) - curEffectiveTotal) <= 5 ||
+              Math.abs(Math.round(curEffectiveTotal * (1 + inferredVat / 100)) - boqEffectiveTotal) <= 5);
+          if (!matchesWithVat) {
+            const diff = Math.abs(curEffectiveTotal - boqEffectiveTotal);
+            addIssue({
+              location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị Hợp đồng`,
+              excerpt: `Trong file ${currentSnapshot.fileName}: ${curEffectiveTotal.toLocaleString(
+                'vi-VN'
+              )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqEffectiveTotal.toLocaleString('vi-VN')} đ`,
+              exactErrorPhrase: curEffectiveTotal.toLocaleString('vi-VN'),
+              suggestedReplacement: `Đồng bộ Tổng giá trị đúng bằng BOQ gốc: ${boqEffectiveTotal.toLocaleString(
+                'vi-VN'
+              )} đ.`,
+              suggestion: `Tổng giá trị trên ${currentSnapshot.fileName} lệch ${diff.toLocaleString(
+                'vi-VN'
+              )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
 
-      // Đổi đơn giá so với BOQ gốc (dù chỉ 1 đồng)
-      if (curItem.unitPrice > 0 && boqItem.unitPrice > 0 && curItem.unitPrice !== boqItem.unitPrice) {
-        const diff = Math.abs(curItem.unitPrice - boqItem.unitPrice);
-        const ratio =
-          Math.max(curItem.unitPrice, boqItem.unitPrice) /
-          Math.max(Math.min(curItem.unitPrice, boqItem.unitPrice), 1);
-        const isTenX = ratio >= 9.4 && ratio <= 10.6;
+      // 2B. So sánh Số báo giá & Ngày báo giá viện dẫn
+      if (
+        currentSnapshot.referenceDocNumber &&
+        boq.docNumber &&
+        normalizeCrossAuditDocNumber(currentSnapshot.referenceDocNumber) !==
+          normalizeCrossAuditDocNumber(boq.docNumber)
+      ) {
         addIssue({
-          location: `[Chiều 2 – Đơn giá vs BOQ gốc] ${curLoc}`,
-          excerpt: `"${curItem.name}" (${curItem.unit}): ĐG hiện tại ${curItem.unitPrice.toLocaleString(
-            'vi-VN'
-          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqItem.unitPrice.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: curItem.unitPrice.toLocaleString('vi-VN'),
-          suggestedReplacement: `Cập nhật đơn giá "${curItem.name}" theo đúng BOQ gốc: ${boqItem.unitPrice.toLocaleString(
-            'vi-VN'
-          )} đ/${curItem.unit}.`,
-          suggestion: isTenX
-            ? `🚨 CẢNH BÁO MẠNH: Đơn giá bị đổi LỆCH ĐÚNG 10 LẦN so với BOQ gốc (${curItem.unitPrice.toLocaleString(
-                'vi-VN'
-              )} đ vs ${boqItem.unitPrice.toLocaleString('vi-VN')} đ) — nghi ngờ gõ thiếu/thừa số 0!`
-            : `Hạng mục bị thay đổi đơn giá khác BOQ gốc (chênh lệch ${diff.toLocaleString(
-                'vi-VN'
-              )} đ/${curItem.unit}). Đề xuất kiểm tra và giữ đúng đơn giá hợp đồng/BOQ.`,
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Số báo giá viện dẫn`,
+          excerpt: `Trong file ${currentSnapshot.fileName} ghi số BG: "${currentSnapshot.referenceDocNumber}"  ≠  BOQ gốc (${boq.fileName}): "${boq.docNumber}"`,
+          exactErrorPhrase: currentSnapshot.referenceDocNumber,
+          suggestedReplacement: `Cập nhật số báo giá viện dẫn thành "${boq.docNumber}".`,
+          suggestion: `Số báo giá viện dẫn không khớp với file Báo giá BOQ gốc đã tải lên ("${boq.docNumber}").`,
+          riskLevel: 'HIGH',
+        });
+      }
+      if (
+        currentSnapshot.referenceDocDate &&
+        boq.docDate &&
+        currentSnapshot.referenceDocDate !== boq.docDate
+      ) {
+        addIssue({
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Ngày báo giá viện dẫn`,
+          excerpt: `Trong file ${currentSnapshot.fileName} ghi ngày BG: ${formatCrossAuditDateVn(
+            currentSnapshot.referenceDocDate
+          )}  ≠  BOQ gốc (${boq.fileName}): ${formatCrossAuditDateVn(boq.docDate)}`,
+          exactErrorPhrase: formatCrossAuditDateVn(currentSnapshot.referenceDocDate),
+          suggestedReplacement: `Cập nhật ngày báo giá viện dẫn thành ${formatCrossAuditDateVn(boq.docDate)}.`,
+          suggestion: `Ngày báo giá viện dẫn (${formatCrossAuditDateVn(
+            currentSnapshot.referenceDocDate
+          )}) khác với ngày trên file BOQ gốc (${formatCrossAuditDateVn(boq.docDate)}).`,
           riskLevel: 'HIGH',
         });
       }
 
-      // Khối lượng vượt BOQ gốc nhưng chưa nằm trong mục Phát sinh
+      // 2B-bis. Kiểm tra số tiền từng đợt thanh toán trên Hợp đồng theo Tổng BOQ × % đợt
       if (
-        !curItem.isVariation &&
-        curItem.quantity > 0 &&
-        boqItem.quantity > 0 &&
-        curItem.quantity > boqItem.quantity + 0.001
+        currentRole === 'CONTRACT' &&
+        boqEffectiveTotal > 100_000 &&
+        currentSnapshot.installments &&
+        currentSnapshot.installments.length > 0
       ) {
-        const overQty = Math.round((curItem.quantity - boqItem.quantity) * 1000) / 1000;
+        for (const inst of currentSnapshot.installments) {
+          if (!inst.percent || inst.percent <= 0 || !inst.amount || inst.amount < 100_000) continue;
+          const expectedFromTotal = Math.round((boqEffectiveTotal * inst.percent) / 100);
+          const expectedFromSub =
+            boq.subtotal && boq.subtotal > 100_000
+              ? Math.round((boq.subtotal * inst.percent) / 100)
+              : 0;
+
+          const matchesTotal = Math.abs(expectedFromTotal - inst.amount) <= 5;
+          const matchesSub =
+            Boolean(inst.isPreVatBasis) &&
+            expectedFromSub > 0 &&
+            Math.abs(expectedFromSub - inst.amount) <= 5;
+
+          if (!matchesTotal && !matchesSub) {
+            const targetExpected =
+              inst.isPreVatBasis && expectedFromSub > 0 ? expectedFromSub : expectedFromTotal;
+            const targetBase =
+              inst.isPreVatBasis && boq.subtotal ? boq.subtotal : boqEffectiveTotal;
+            const diff = Math.abs(targetExpected - inst.amount);
+            addIssue({
+              location: `[Chiều 2 – Thanh toán theo BOQ] ${inst.stageLabel} (${inst.percent}%)`,
+              excerpt: `Hợp đồng ghi ${inst.stageLabel} (${inst.percent}%): ${inst.amount.toLocaleString(
+                'vi-VN'
+              )} đ  ≠  Tổng BOQ (${targetBase.toLocaleString('vi-VN')} đ) × ${inst.percent}% = ${targetExpected.toLocaleString(
+                'vi-VN'
+              )} đ`,
+              exactErrorPhrase: inst.amount.toLocaleString('vi-VN'),
+              suggestedReplacement: `Sửa số tiền ${inst.stageLabel} (${inst.percent}%) thành ${targetExpected.toLocaleString(
+                'vi-VN'
+              )} đ (= Tổng BOQ ${targetBase.toLocaleString('vi-VN')} đ × ${inst.percent}%).`,
+              suggestion: `Số tiền thanh toán ${inst.stageLabel} (${inst.percent}%) trong Hợp đồng lệch ${diff.toLocaleString(
+                'vi-VN'
+              )} đ so với công thức Tổng BOQ gốc × ${inst.percent}%.`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // CHIỀU 2C — Đối chiếu Biên bản nghiệm thu & Quyết toán vs BOQ gốc
+    // (Tổng giá trị + Từng đơn giá + Khối lượng)
+    // -----------------------------------------------------------------------
+    if (boq && (currentRole === 'ACCEPTANCE' || currentRole === 'SETTLEMENT')) {
+      const roleLabel = currentRole === 'SETTLEMENT' ? 'Quyết toán' : 'Nghiệm thu';
+      const hasVariations = currentSnapshot.lineItems.some((it) => it.isVariation);
+
+      // 2C-1. So sánh Tổng giá trị (Trước VAT / VAT % / Sau VAT) với BOQ gốc
+      if (currentSnapshot.vatRate && boq.vatRate && currentSnapshot.vatRate !== boq.vatRate) {
         addIssue({
-          location: `[Chiều 2 – Khối lượng vượt BOQ] ${curLoc}`,
-          excerpt: `"${curItem.name}" (${curItem.unit}): SL nghiệm thu/QT = ${curItem.quantity.toLocaleString(
-            'vi-VN'
-          )}  >  SL BOQ gốc = ${boqItem.quantity.toLocaleString('vi-VN')} (vượt +${overQty.toLocaleString('vi-VN')})`,
-          exactErrorPhrase: curItem.quantity.toLocaleString('vi-VN'),
-          suggestedReplacement: `Điều chỉnh SL về tối đa ${boqItem.quantity.toLocaleString(
-            'vi-VN'
-          )} ${curItem.unit}, hoặc tách phần vượt +${overQty.toLocaleString(
-            'vi-VN'
-          )} ${curItem.unit} sang mục Phát sinh / Phụ lục HĐ.`,
-          suggestion: `Khối lượng thực tế vượt ${overQty.toLocaleString(
-            'vi-VN'
-          )} ${curItem.unit} so với Báo giá BOQ gốc nhưng chưa được tách vào mục Phát sinh.`,
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Thuế suất VAT trên ${roleLabel}`,
+          excerpt: `${roleLabel} (${currentSnapshot.fileName}) ghi VAT ${currentSnapshot.vatRate}%  ≠  BOQ gốc (${boq.fileName}): ${boq.vatRate}%`,
+          exactErrorPhrase: `${currentSnapshot.vatRate}%`,
+          suggestedReplacement: `Đồng bộ thuế suất VAT trên ${roleLabel} đúng bằng BOQ gốc: ${boq.vatRate}%.`,
+          suggestion: `Thuế suất VAT trên ${roleLabel} (${currentSnapshot.vatRate}%) khác với Báo giá BOQ gốc (${boq.vatRate}%).`,
           riskLevel: 'HIGH',
         });
+      }
+
+      if (currentSnapshot.subtotal && boq.subtotal && currentSnapshot.subtotal !== boq.subtotal) {
+        const diff = currentSnapshot.subtotal - boq.subtotal;
+        const absDiff = Math.abs(diff);
+        addIssue({
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng trước thuế ${roleLabel}`,
+          excerpt: `${roleLabel} (${currentSnapshot.fileName}): ${currentSnapshot.subtotal.toLocaleString(
+            'vi-VN'
+          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.subtotal.toLocaleString('vi-VN')} đ (${
+            diff > 0 ? '+' : '-'
+          }${absDiff.toLocaleString('vi-VN')} đ)`,
+          exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
+          suggestedReplacement: hasVariations
+            ? `Đối chiếu phần chênh lệch ${absDiff.toLocaleString(
+                'vi-VN'
+              )} đ so với BOQ gốc kèm Phụ lục phát sinh / Bảng tăng giảm khối lượng được duyệt.`
+            : `Kiểm tra và đồng bộ tổng trước thuế ${roleLabel} khớp BOQ gốc (${boq.subtotal.toLocaleString(
+                'vi-VN'
+              )} đ) hoặc tách rõ hạng mục phát sinh.`,
+          suggestion: `Tổng giá trị trước thuế trên ${roleLabel} chênh lệch ${absDiff.toLocaleString(
+            'vi-VN'
+          )} đ so với Báo giá BOQ gốc "${boq.fileName}".`,
+          riskLevel: 'HIGH',
+        });
+      }
+
+      if (
+        currentSnapshot.totalAfterVat &&
+        boq.totalAfterVat &&
+        currentSnapshot.totalAfterVat !== boq.totalAfterVat
+      ) {
+        const diff = currentSnapshot.totalAfterVat - boq.totalAfterVat;
+        const absDiff = Math.abs(diff);
+        addIssue({
+          location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng sau thuế ${roleLabel}`,
+          excerpt: `${roleLabel} (${currentSnapshot.fileName}): ${currentSnapshot.totalAfterVat.toLocaleString(
+            'vi-VN'
+          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.totalAfterVat.toLocaleString('vi-VN')} đ (${
+            diff > 0 ? '+' : '-'
+          }${absDiff.toLocaleString('vi-VN')} đ)`,
+          exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
+          suggestedReplacement: hasVariations
+            ? `Đính kèm Phụ lục phát sinh / Xác nhận khối lượng thực tế cho phần chênh lệch ${absDiff.toLocaleString(
+                'vi-VN'
+              )} đ so với BOQ gốc.`
+            : `Kiểm tra tổng giá trị sau thuế ${roleLabel} khớp BOQ gốc (${boq.totalAfterVat.toLocaleString(
+                'vi-VN'
+              )} đ) hoặc giải trình tăng/giảm khối lượng.`,
+          suggestion: `Tổng giá trị sau thuế trên ${roleLabel} chênh lệch ${absDiff.toLocaleString(
+            'vi-VN'
+          )} đ so với file BOQ gốc "${boq.fileName}".`,
+          riskLevel: 'HIGH',
+        });
+      }
+
+      // 2C-2. Đối chiếu từng đầu việc Nghiệm thu / Quyết toán với BOQ gốc (Đơn giá & Khối lượng)
+      if (boq.lineItems.length > 0 && currentSnapshot.lineItems.length > 0) {
+        const boqIndex = boq.lineItems.map((it) => {
+          const { enSeg, viSeg } = splitBoqBilingualSegments(it.name);
+          return {
+            raw: it,
+            rowObj: {
+              sheet: it.sheet || '',
+              section: it.section || 'BOQ gốc',
+              stt: it.code || '',
+              lineNo: it.lineNo || 0,
+              isRealExcelRow: Boolean(it.isRealExcelRow),
+              name: it.name,
+              rawUnit: it.unit,
+              unitKey: it.unitKey || normalizeBoqUnitKey(it.unit),
+              unitPrice: it.unitPrice,
+              quantity: it.quantity,
+              specNoteRaw: '',
+              specNoteNorm: '',
+              normFull: normalizeSimpleCompare(it.name),
+              enSeg,
+              viSeg,
+              enNameNorm: normalizeBoqExactLabel(enSeg),
+              viNameNorm: normalizeBoqExactLabel(viSeg),
+              coreTokens: extractBoqCoreTokens(it.name),
+              enCoreTokens: extractBoqCoreTokens(enSeg),
+              viCoreTokens: extractBoqCoreTokens(viSeg),
+              specTokens: extractBoqSpecTokens(it.name),
+            } as BoqCrossCheckRow,
+          };
+        });
+
+        for (const curItem of currentSnapshot.lineItems) {
+          const curUnitKey = curItem.unitKey || normalizeBoqUnitKey(curItem.unit);
+          if (!curUnitKey) continue;
+          const isLumpSum = curUnitKey === 'lot_goi';
+          const { enSeg, viSeg } = splitBoqBilingualSegments(curItem.name);
+          const curRowObj: BoqCrossCheckRow = {
+            sheet: curItem.sheet || '',
+            section: curItem.section || 'Hồ sơ hiện tại',
+            stt: curItem.code || '',
+            lineNo: curItem.lineNo || 0,
+            isRealExcelRow: Boolean(curItem.isRealExcelRow),
+            name: curItem.name,
+            rawUnit: curItem.unit,
+            unitKey: curUnitKey,
+            unitPrice: curItem.unitPrice,
+            quantity: curItem.quantity,
+            specNoteRaw: '',
+            specNoteNorm: '',
+            normFull: normalizeSimpleCompare(curItem.name),
+            enSeg,
+            viSeg,
+            enNameNorm: normalizeBoqExactLabel(enSeg),
+            viNameNorm: normalizeBoqExactLabel(viSeg),
+            coreTokens: extractBoqCoreTokens(curItem.name),
+            enCoreTokens: extractBoqCoreTokens(enSeg),
+            viCoreTokens: extractBoqCoreTokens(viSeg),
+            specTokens: extractBoqSpecTokens(curItem.name),
+          };
+
+          // Tìm dòng BOQ gốc khớp cao nhất
+          let bestBoq: { raw: CrossAuditLineItem; score: number; matchType: string } | null = null;
+          for (const cand of boqIndex) {
+            if (cand.rowObj.unitKey !== curUnitKey) continue;
+            const sim = computeBoqNameSimilarity(curRowObj, cand.rowObj);
+            if (!sim.matched) continue;
+            if (isLumpSum && sim.score < 0.85) continue;
+            if (sim.matchType === 'HEAD_SIMILAR' && sim.score < 0.65) continue;
+            if (!bestBoq || sim.score > bestBoq.score) {
+              bestBoq = { raw: cand.raw, score: sim.score, matchType: sim.matchType };
+            }
+          }
+
+          if (!bestBoq) continue;
+          const boqItem = bestBoq.raw;
+          const curLoc = formatExcelAwareLocation({
+            sheet: curItem.sheet,
+            section: curItem.section || currentSnapshot.fileName,
+            rowNum: curItem.lineNo || 0,
+            isRealExcelRow: curItem.isRealExcelRow,
+            code: curItem.code,
+          });
+
+          // Đổi đơn giá so với BOQ gốc (dù chỉ 1 đồng)
+          if (curItem.unitPrice > 0 && boqItem.unitPrice > 0 && curItem.unitPrice !== boqItem.unitPrice) {
+            const diff = Math.abs(curItem.unitPrice - boqItem.unitPrice);
+            const ratio =
+              Math.max(curItem.unitPrice, boqItem.unitPrice) /
+              Math.max(Math.min(curItem.unitPrice, boqItem.unitPrice), 1);
+            const isTenX = ratio >= 9.4 && ratio <= 10.6;
+            addIssue({
+              location: `[Chiều 2 – Đơn giá vs BOQ gốc] ${curLoc}`,
+              excerpt: `"${curItem.name}" (${curItem.unit}): ĐG hiện tại ${curItem.unitPrice.toLocaleString(
+                'vi-VN'
+              )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqItem.unitPrice.toLocaleString('vi-VN')} đ`,
+              exactErrorPhrase: curItem.unitPrice.toLocaleString('vi-VN'),
+              suggestedReplacement: `Cập nhật đơn giá "${curItem.name}" theo đúng BOQ gốc: ${boqItem.unitPrice.toLocaleString(
+                'vi-VN'
+              )} đ/${curItem.unit}.`,
+              suggestion: isTenX
+                ? `🚨 CẢNH BÁO MẠNH: Đơn giá bị đổi LỆCH ĐÚNG 10 LẦN so với BOQ gốc (${curItem.unitPrice.toLocaleString(
+                    'vi-VN'
+                  )} đ vs ${boqItem.unitPrice.toLocaleString('vi-VN')} đ) — nghi ngờ gõ thiếu/thừa số 0!`
+                : `Hạng mục bị thay đổi đơn giá khác BOQ gốc (chênh lệch ${diff.toLocaleString(
+                    'vi-VN'
+                  )} đ/${curItem.unit}). Đề xuất kiểm tra và giữ đúng đơn giá hợp đồng/BOQ.`,
+              riskLevel: 'HIGH',
+            });
+          }
+
+          // Khối lượng vượt BOQ gốc nhưng chưa nằm trong mục Phát sinh
+          if (
+            !isLumpSum &&
+            !curItem.isVariation &&
+            curItem.quantity > 0 &&
+            boqItem.quantity > 0 &&
+            curItem.quantity > boqItem.quantity + 0.001
+          ) {
+            const overQty = Math.round((curItem.quantity - boqItem.quantity) * 1000) / 1000;
+            addIssue({
+              location: `[Chiều 2 – Khối lượng vượt BOQ] ${curLoc}`,
+              excerpt: `"${curItem.name}" (${curItem.unit}): SL nghiệm thu/QT = ${curItem.quantity.toLocaleString(
+                'vi-VN'
+              )}  >  SL BOQ gốc = ${boqItem.quantity.toLocaleString('vi-VN')} (vượt +${overQty.toLocaleString('vi-VN')})`,
+              exactErrorPhrase: curItem.quantity.toLocaleString('vi-VN'),
+              suggestedReplacement: `Điều chỉnh SL về tối đa ${boqItem.quantity.toLocaleString(
+                'vi-VN'
+              )} ${curItem.unit}, hoặc tách phần vượt +${overQty.toLocaleString(
+                'vi-VN'
+              )} ${curItem.unit} sang mục Phát sinh / Phụ lục HĐ.`,
+              suggestion: `Khối lượng thực tế vượt ${overQty.toLocaleString(
+                'vi-VN'
+              )} ${curItem.unit} so với Báo giá BOQ gốc nhưng chưa được tách vào mục Phát sinh.`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // CHIỀU 3 — Đối chiếu chéo ĐNTT với BOQ gốc, Hợp đồng & Nghiệm thu / Quyết toán
+    // -----------------------------------------------------------------------
+    if (currentRole === 'DNTT') {
+      const contract = refs.contract;
+      const settlement = refs.settlement;
+      const acceptance = refs.acceptance;
+      const contractValue = contract?.totalAfterVat || contract?.subtotal || 0;
+      const baseDoc = boq && boqEffectiveTotal > 0 ? boq : contract;
+      const baseValue = boqEffectiveTotal > 0 ? boqEffectiveTotal : contractValue;
+
+      // 3A-1. Giá trị HĐ ghi trên ĐNTT vs BOQ gốc (ưu tiên đối chiếu trực tiếp BOQ gốc)
+      if (
+        boq &&
+        boqEffectiveTotal > 0 &&
+        currentSnapshot.totalAfterVat &&
+        currentSnapshot.totalAfterVat !== boqEffectiveTotal
+      ) {
+        const diff = Math.abs(currentSnapshot.totalAfterVat - boqEffectiveTotal);
+        addIssue({
+          location: '[Chiều 3 – Đối chiếu ĐNTT vs BOQ gốc] Tổng giá trị Hợp đồng',
+          excerpt: `ĐNTT ghi tổng giá trị: ${currentSnapshot.totalAfterVat.toLocaleString(
+            'vi-VN'
+          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqEffectiveTotal.toLocaleString('vi-VN')} đ`,
+          exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
+          suggestedReplacement: `Đồng bộ tổng giá trị trên ĐNTT đúng bằng BOQ gốc: ${boqEffectiveTotal.toLocaleString(
+            'vi-VN'
+          )} đ.`,
+          suggestion: `Tổng giá trị ghi trên ĐNTT lệch ${diff.toLocaleString(
+            'vi-VN'
+          )} đ so với Báo giá BOQ gốc "${boq.fileName}".`,
+          riskLevel: 'HIGH',
+        });
+      }
+
+      // 3A-2. Giá trị HĐ ghi trên ĐNTT vs Hợp đồng (nếu khác với BOQ hoặc chưa có BOQ)
+      if (
+        contract &&
+        contractValue > 0 &&
+        contractValue !== boqEffectiveTotal &&
+        currentSnapshot.totalAfterVat &&
+        currentSnapshot.totalAfterVat !== contractValue
+      ) {
+        const diff = Math.abs(currentSnapshot.totalAfterVat - contractValue);
+        addIssue({
+          location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Giá trị Hợp đồng',
+          excerpt: `ĐNTT ghi tổng giá trị HĐ: ${currentSnapshot.totalAfterVat.toLocaleString(
+            'vi-VN'
+          )} đ  ≠  Hợp đồng (${contract.fileName}): ${contractValue.toLocaleString('vi-VN')} đ`,
+          exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
+          suggestedReplacement: `Đồng bộ tổng giá trị HĐ trên ĐNTT thành ${contractValue.toLocaleString('vi-VN')} đ.`,
+          suggestion: `Giá trị Hợp đồng trên ĐNTT lệch ${diff.toLocaleString(
+            'vi-VN'
+          )} đ so với Hợp đồng "${contract.fileName}".`,
+          riskLevel: 'HIGH',
+        });
+      }
+
+      // 3B. Số HĐ & Ngày ký HĐ viện dẫn trên ĐNTT
+      if (
+        contract?.docNumber &&
+        currentSnapshot.referenceDocNumber &&
+        normalizeCrossAuditDocNumber(currentSnapshot.referenceDocNumber) !==
+          normalizeCrossAuditDocNumber(contract.docNumber)
+      ) {
+        addIssue({
+          location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Số Hợp đồng viện dẫn',
+          excerpt: `ĐNTT ghi số HĐ: "${currentSnapshot.referenceDocNumber}"  ≠  Hợp đồng (${contract.fileName}): "${contract.docNumber}"`,
+          exactErrorPhrase: currentSnapshot.referenceDocNumber,
+          suggestedReplacement: `Cập nhật số Hợp đồng viện dẫn trên ĐNTT thành "${contract.docNumber}".`,
+          suggestion: `Số Hợp đồng ghi trên ĐNTT không khớp với file Hợp đồng đã tải lên.`,
+          riskLevel: 'HIGH',
+        });
+      }
+      if (
+        contract?.docDate &&
+        currentSnapshot.referenceDocDate &&
+        currentSnapshot.referenceDocDate !== contract.docDate
+      ) {
+        addIssue({
+          location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Ngày ký HĐ viện dẫn',
+          excerpt: `ĐNTT ghi ngày HĐ: ${formatCrossAuditDateVn(
+            currentSnapshot.referenceDocDate
+          )}  ≠  Hợp đồng (${contract.fileName}): ${formatCrossAuditDateVn(contract.docDate)}`,
+          exactErrorPhrase: formatCrossAuditDateVn(currentSnapshot.referenceDocDate),
+          suggestedReplacement: `Cập nhật ngày ký HĐ trên ĐNTT thành ${formatCrossAuditDateVn(contract.docDate)}.`,
+          suggestion: `Ngày ký Hợp đồng ghi trên ĐNTT khác với ngày ký trên file Hợp đồng gốc.`,
+          riskLevel: 'HIGH',
+        });
+      }
+
+      // 3C. Tỷ lệ % thanh toán trên ĐNTT vs các đợt trong Hợp đồng
+      if (
+        currentSnapshot.requestedPercent &&
+        contract?.installments &&
+        contract.installments.length > 0
+      ) {
+        const validPcts = new Set<number>();
+        let running = 0;
+        for (const inst of contract.installments) {
+          validPcts.add(inst.percent);
+          running = Math.round((running + inst.percent) * 100) / 100;
+          validPcts.add(running);
+        }
+        if (!validPcts.has(currentSnapshot.requestedPercent)) {
+          addIssue({
+            location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Tỷ lệ % đợt thanh toán',
+            excerpt: `ĐNTT đề nghị: ${currentSnapshot.requestedPercent}%  ≠  Các đợt trong HĐ: ${contract.installments
+              .map((x) => `${x.stageLabel} ${x.percent}%`)
+              .join(', ')}`,
+            exactErrorPhrase: `${currentSnapshot.requestedPercent}%`,
+            suggestedReplacement: `Kiểm tra lại tỷ lệ % đề nghị thanh toán trên ĐNTT đúng theo điều khoản Hợp đồng.`,
+            suggestion: `Tỷ lệ ${currentSnapshot.requestedPercent}% trên ĐNTT không khớp với các mốc % quy định trong Hợp đồng "${contract.fileName}".`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+
+      // 3D. Kiểm tra số tiền đề nghị đợt này = Tổng BOQ (hoặc Giá trị HĐ/QT) × % đợt
+      const effectiveTotal = settlement?.totalAfterVat || acceptance?.totalAfterVat || baseValue;
+      if (currentSnapshot.requestedAmount && currentSnapshot.requestedPercent && baseValue > 100_000) {
+        const expectedFromBoqOrBase = Math.round((baseValue * currentSnapshot.requestedPercent) / 100);
+        const expectedFromSett =
+          effectiveTotal > 100_000
+            ? Math.round((effectiveTotal * currentSnapshot.requestedPercent) / 100)
+            : expectedFromBoqOrBase;
+        const matchesExpected =
+          Math.abs(expectedFromBoqOrBase - currentSnapshot.requestedAmount) <= 5 ||
+          Math.abs(expectedFromSett - currentSnapshot.requestedAmount) <= 5;
+        if (!matchesExpected) {
+          const diff = Math.abs(expectedFromBoqOrBase - currentSnapshot.requestedAmount);
+          const refName =
+            baseDoc?.role === 'BOQ'
+              ? `Tổng BOQ gốc (${baseValue.toLocaleString('vi-VN')} đ)`
+              : `Giá trị HĐ (${baseValue.toLocaleString('vi-VN')} đ)`;
+          addIssue({
+            location: '[Chiều 3 – Số học ĐNTT theo BOQ/HĐ] Số tiền đề nghị đợt này',
+            excerpt: `ĐNTT đề nghị (${currentSnapshot.requestedPercent}%): ${currentSnapshot.requestedAmount.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  ${refName} × ${currentSnapshot.requestedPercent}% = ${expectedFromBoqOrBase.toLocaleString(
+              'vi-VN'
+            )} đ`,
+            exactErrorPhrase: currentSnapshot.requestedAmount.toLocaleString('vi-VN'),
+            suggestedReplacement: `Chỉnh sửa số tiền đề nghị đợt này thành ${expectedFromBoqOrBase.toLocaleString(
+              'vi-VN'
+            )} đ (= ${refName} × ${currentSnapshot.requestedPercent}%).`,
+            suggestion: `Số tiền đề nghị thanh toán đợt này chênh lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với công thức ${refName} × ${currentSnapshot.requestedPercent}%.`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+
+      // 3E. Kiểm tra lũy kế các đợt trước + đợt này có vượt giá trị Nghiệm thu / Quyết toán / BOQ / HĐ không
+      if (currentSnapshot.requestedAmount && effectiveTotal > 100_000) {
+        const cumPlusNow = (currentSnapshot.cumulativePaidAmount || 0) + currentSnapshot.requestedAmount;
+        if (cumPlusNow > effectiveTotal + 1000) {
+          const over = cumPlusNow - effectiveTotal;
+          const refLabel = settlement?.totalAfterVat
+            ? `Quyết toán (${settlement.fileName})`
+            : acceptance?.totalAfterVat
+            ? `Nghiệm thu (${acceptance.fileName})`
+            : baseDoc?.role === 'BOQ'
+            ? `BOQ gốc (${baseDoc.fileName})`
+            : `Hợp đồng (${baseDoc?.fileName})`;
+          addIssue({
+            location: '[Chiều 3 – Lũy kế ĐNTT] Vượt trần giá trị được duyệt',
+            excerpt: `Lũy kế trước (${(currentSnapshot.cumulativePaidAmount || 0).toLocaleString(
+              'vi-VN'
+            )} đ) + Đợt này (${currentSnapshot.requestedAmount.toLocaleString(
+              'vi-VN'
+            )} đ) = ${cumPlusNow.toLocaleString('vi-VN')} đ  >  ${refLabel}: ${effectiveTotal.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.requestedAmount.toLocaleString('vi-VN'),
+            suggestedReplacement: `Điều chỉnh số tiền đề nghị đợt này tối đa ${(
+              effectiveTotal - (currentSnapshot.cumulativePaidAmount || 0)
+            ).toLocaleString('vi-VN')} đ.`,
+            suggestion: `Tổng lũy kế thanh toán vượt ${over.toLocaleString(
+              'vi-VN'
+            )} đ so với giá trị ${refLabel}.`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+
+      // 3F. Đối chiếu lũy kế các đợt trước với các ĐNTT trước đã upload trong phiên
+      if (refs.priorDntts && refs.priorDntts.length > 0 && currentSnapshot.cumulativePaidAmount) {
+        const sumPrior = refs.priorDntts.reduce((s, d) => s + (d.requestedAmount || 0), 0);
+        if (sumPrior > 0 && Math.abs(sumPrior - currentSnapshot.cumulativePaidAmount) > 1000) {
+          addIssue({
+            location: '[Chiều 3 – Lũy kế ĐNTT] Khớp ĐNTT đợt trước',
+            excerpt: `ĐNTT ghi lũy kế đã thanh toán: ${currentSnapshot.cumulativePaidAmount.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  Tổng các ĐNTT trước đã upload: ${sumPrior.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.cumulativePaidAmount.toLocaleString('vi-VN'),
+            suggestedReplacement: `Rà soát lại lũy kế đã thanh toán khớp tổng các ĐNTT đợt trước (${sumPrior.toLocaleString(
+              'vi-VN'
+            )} đ).`,
+            suggestion: `Số tiền lũy kế các đợt trước trên ĐNTT lệch ${Math.abs(
+              sumPrior - currentSnapshot.cumulativePaidAmount
+            ).toLocaleString('vi-VN')} đ so với tổng các ĐNTT trước đã lưu.`,
+            riskLevel: 'HIGH',
+          });
+        }
       }
     }
   }
 
   // =========================================================================
-  // CHIỀU 3 — Đối chiếu chéo ĐNTT với Hợp đồng & Nghiệm thu / Quyết toán
+  // CHIỀU 1 — Kiểm tra số học nội tại: Số lượng × Đơn giá = Thành tiền
+  // (bỏ qua khi đang chạy lại đối chiếu chéo từ bản chụp đã lưu)
   // =========================================================================
-  if (currentRole === 'DNTT') {
-    const contract = refs.contract;
-    const settlement = refs.settlement;
-    const acceptance = refs.acceptance;
-    const baseDoc = contract || boq;
-    const baseValue = baseDoc?.totalAfterVat || baseDoc?.subtotal || 0;
-
-    // 3A. Giá trị HĐ ghi trên ĐNTT vs Hợp đồng / BOQ gốc
-    if (currentSnapshot.totalAfterVat && baseValue > 0 && currentSnapshot.totalAfterVat !== baseValue) {
-      const diff = Math.abs(currentSnapshot.totalAfterVat - baseValue);
-      addIssue({
-        location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Giá trị Hợp đồng',
-        excerpt: `ĐNTT ghi tổng giá trị HĐ: ${currentSnapshot.totalAfterVat.toLocaleString(
-          'vi-VN'
-        )} đ  ≠  ${baseDoc?.role === 'CONTRACT' ? 'Hợp đồng' : 'BOQ gốc'} (${baseDoc?.fileName}): ${baseValue.toLocaleString(
-          'vi-VN'
-        )} đ`,
-        exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
-        suggestedReplacement: `Đồng bộ tổng giá trị HĐ trên ĐNTT thành ${baseValue.toLocaleString('vi-VN')} đ.`,
-        suggestion: `Giá trị Hợp đồng trên ĐNTT lệch ${diff.toLocaleString(
-          'vi-VN'
-        )} đ so với hồ sơ gốc "${baseDoc?.fileName}".`,
-        riskLevel: 'HIGH',
-      });
+  if (!skipInternalChecks) {
+    for (const row of currentSnapshot.lineItems) {
+      if (row.quantity > 0 && row.unitPrice > 0 && row.amount > 0) {
+        const expectedExact = row.quantity * row.unitPrice;
+        const expected = Math.round(expectedExact);
+        const diffExact = Math.abs(expectedExact - row.amount);
+        const diff = Math.abs(expected - row.amount);
+        // Không báo lỗi phép nhân SL × Đơn giá nếu chênh lệch chỉ do làm tròn số thập phân (< 5 đồng)
+        if (diffExact >= 5 && diff >= 5 && diff > Math.max(500, Math.round(expected * 0.005))) {
+          const loc = formatExcelAwareLocation({
+            sheet: row.sheet,
+            section: row.section || 'Bảng hạng mục',
+            rowNum: row.lineNo || 0,
+            isRealExcelRow: row.isRealExcelRow,
+            code: row.code,
+          });
+          addIssue({
+            location: `[Chiều 1 – Số học] ${loc}`,
+            excerpt: `"${row.name}" (${row.unit}): SL ${row.quantity.toLocaleString(
+              'vi-VN'
+            )} × ĐG ${row.unitPrice.toLocaleString('vi-VN')} = ${expected.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  Thành tiền ghi: ${row.amount.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: row.amount.toLocaleString('vi-VN'),
+            suggestedReplacement: `Chỉnh sửa Thành tiền của "${row.name}" thành ${expected.toLocaleString(
+              'vi-VN'
+            )} đ (đúng công thức SL × Đơn giá).`,
+            suggestion: `Sai phép nhân dòng hạng mục: chênh lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ giữa SL × Đơn giá (${expected.toLocaleString('vi-VN')} đ) và Thành tiền ghi trong bảng (${row.amount.toLocaleString(
+              'vi-VN'
+            )} đ).`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
     }
 
-    // 3B. Số HĐ & Ngày ký HĐ viện dẫn trên ĐNTT
+    // Kiểm tra tổng bảng chi tiết vs Tổng trước thuế (chỉ áp dụng khi file có 1 sheet duy nhất để tránh cộng trùng sheet tổng hợp)
+    const sheetCount = (currentText.match(/^(?:\[ROW:\d+\]\s*)?(?:---|===)\s*Sheet\s*:/gim) ?? []).length;
     if (
-      contract?.docNumber &&
-      currentSnapshot.referenceDocNumber &&
-      normalizeCrossAuditDocNumber(currentSnapshot.referenceDocNumber) !==
-        normalizeCrossAuditDocNumber(contract.docNumber)
+      sheetCount <= 1 &&
+      currentSnapshot.lineItems.length >= 3 &&
+      currentSnapshot.subtotal &&
+      currentSnapshot.subtotal > 100_000
     ) {
-      addIssue({
-        location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Số Hợp đồng viện dẫn',
-        excerpt: `ĐNTT ghi số HĐ: "${currentSnapshot.referenceDocNumber}"  ≠  Hợp đồng (${contract.fileName}): "${contract.docNumber}"`,
-        exactErrorPhrase: currentSnapshot.referenceDocNumber,
-        suggestedReplacement: `Cập nhật số Hợp đồng viện dẫn trên ĐNTT thành "${contract.docNumber}".`,
-        suggestion: `Số Hợp đồng ghi trên ĐNTT không khớp với file Hợp đồng đã tải lên.`,
-        riskLevel: 'HIGH',
-      });
-    }
-    if (
-      contract?.docDate &&
-      currentSnapshot.referenceDocDate &&
-      currentSnapshot.referenceDocDate !== contract.docDate
-    ) {
-      addIssue({
-        location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Ngày ký HĐ viện dẫn',
-        excerpt: `ĐNTT ghi ngày HĐ: ${formatCrossAuditDateVn(
-          currentSnapshot.referenceDocDate
-        )}  ≠  Hợp đồng (${contract.fileName}): ${formatCrossAuditDateVn(contract.docDate)}`,
-        exactErrorPhrase: formatCrossAuditDateVn(currentSnapshot.referenceDocDate),
-        suggestedReplacement: `Cập nhật ngày ký HĐ trên ĐNTT thành ${formatCrossAuditDateVn(contract.docDate)}.`,
-        suggestion: `Ngày ký Hợp đồng ghi trên ĐNTT khác với ngày ký trên file Hợp đồng gốc.`,
-        riskLevel: 'HIGH',
-      });
-    }
-
-    // 3C. Tỷ lệ % thanh toán trên ĐNTT vs các đợt trong Hợp đồng
-    if (
-      currentSnapshot.requestedPercent &&
-      contract?.installments &&
-      contract.installments.length > 0
-    ) {
-      const validPcts = new Set<number>();
-      let running = 0;
-      for (const inst of contract.installments) {
-        validPcts.add(inst.percent);
-        running = Math.round((running + inst.percent) * 100) / 100;
-        validPcts.add(running);
-      }
-      if (!validPcts.has(currentSnapshot.requestedPercent)) {
-        addIssue({
-          location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Tỷ lệ % đợt thanh toán',
-          excerpt: `ĐNTT đề nghị: ${currentSnapshot.requestedPercent}%  ≠  Các đợt trong HĐ: ${contract.installments
-            .map((x) => `${x.stageLabel} ${x.percent}%`)
-            .join(', ')}`,
-          exactErrorPhrase: `${currentSnapshot.requestedPercent}%`,
-          suggestedReplacement: `Kiểm tra lại tỷ lệ % đề nghị thanh toán trên ĐNTT đúng theo điều khoản Hợp đồng.`,
-          suggestion: `Tỷ lệ ${currentSnapshot.requestedPercent}% trên ĐNTT không khớp với các mốc % quy định trong Hợp đồng "${contract.fileName}".`,
-          riskLevel: 'HIGH',
-        });
-      }
-    }
-
-    // 3D. Kiểm tra số tiền đề nghị đợt này = Giá trị gốc × % đợt
-    const effectiveTotal = settlement?.totalAfterVat || acceptance?.totalAfterVat || baseValue;
-    if (currentSnapshot.requestedAmount && currentSnapshot.requestedPercent && effectiveTotal > 100_000) {
-      const expectedReq = Math.round((effectiveTotal * currentSnapshot.requestedPercent) / 100);
-      const expectedFromBase =
-        baseValue > 100_000 ? Math.round((baseValue * currentSnapshot.requestedPercent) / 100) : expectedReq;
-      const matchesSettlementOrBase =
-        Math.abs(expectedReq - currentSnapshot.requestedAmount) <= 1000 ||
-        Math.abs(expectedFromBase - currentSnapshot.requestedAmount) <= 1000;
-      if (!matchesSettlementOrBase) {
-        const diff = Math.abs(expectedFromBase - currentSnapshot.requestedAmount);
-        addIssue({
-          location: '[Chiều 3 – Số học ĐNTT] Số tiền đề nghị đợt này',
-          excerpt: `ĐNTT đề nghị (${currentSnapshot.requestedPercent}%): ${currentSnapshot.requestedAmount.toLocaleString(
-            'vi-VN'
-          )} đ  ≠  ${baseValue.toLocaleString('vi-VN')} × ${currentSnapshot.requestedPercent}% = ${expectedFromBase.toLocaleString(
-            'vi-VN'
-          )} đ`,
-          exactErrorPhrase: currentSnapshot.requestedAmount.toLocaleString('vi-VN'),
-          suggestedReplacement: `Kiểm tra và chỉnh sửa số tiền đề nghị đợt này thành ${expectedFromBase.toLocaleString(
-            'vi-VN'
-          )} đ.`,
-          suggestion: `Số tiền đề nghị thanh toán đợt này chênh lệch ${diff.toLocaleString(
-            'vi-VN'
-          )} đ so với công thức Giá trị HĐ × ${currentSnapshot.requestedPercent}%.`,
-          riskLevel: 'HIGH',
-        });
-      }
-    }
-
-    // 3E. Kiểm tra lũy kế các đợt trước + đợt này có vượt giá trị Nghiệm thu / Quyết toán / HĐ không
-    if (currentSnapshot.requestedAmount && effectiveTotal > 100_000) {
-      const cumPlusNow = (currentSnapshot.cumulativePaidAmount || 0) + currentSnapshot.requestedAmount;
-      if (cumPlusNow > effectiveTotal + 1000) {
-        const over = cumPlusNow - effectiveTotal;
-        const refLabel = settlement?.totalAfterVat
-          ? `Quyết toán (${settlement.fileName})`
-          : acceptance?.totalAfterVat
-          ? `Nghiệm thu (${acceptance.fileName})`
-          : `Hợp đồng (${baseDoc?.fileName})`;
-        addIssue({
-          location: '[Chiều 3 – Lũy kế ĐNTT] Vượt trần giá trị được duyệt',
-          excerpt: `Lũy kế trước (${(currentSnapshot.cumulativePaidAmount || 0).toLocaleString(
-            'vi-VN'
-          )} đ) + Đợt này (${currentSnapshot.requestedAmount.toLocaleString(
-            'vi-VN'
-          )} đ) = ${cumPlusNow.toLocaleString('vi-VN')} đ  >  ${refLabel}: ${effectiveTotal.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: currentSnapshot.requestedAmount.toLocaleString('vi-VN'),
-          suggestedReplacement: `Điều chỉnh số tiền đề nghị đợt này tối đa ${(
-            effectiveTotal - (currentSnapshot.cumulativePaidAmount || 0)
-          ).toLocaleString('vi-VN')} đ.`,
-          suggestion: `Tổng lũy kế thanh toán vượt ${over.toLocaleString(
-            'vi-VN'
-          )} đ so với giá trị ${refLabel}.`,
-          riskLevel: 'HIGH',
-        });
-      }
-    }
-
-    // 3F. Đối chiếu lũy kế các đợt trước với các ĐNTT trước đã upload trong phiên
-    if (refs.priorDntts && refs.priorDntts.length > 0 && currentSnapshot.cumulativePaidAmount) {
-      const sumPrior = refs.priorDntts.reduce((s, d) => s + (d.requestedAmount || 0), 0);
-      if (sumPrior > 0 && Math.abs(sumPrior - currentSnapshot.cumulativePaidAmount) > 1000) {
-        addIssue({
-          location: '[Chiều 3 – Lũy kế ĐNTT] Khớp ĐNTT đợt trước',
-          excerpt: `ĐNTT ghi lũy kế đã thanh toán: ${currentSnapshot.cumulativePaidAmount.toLocaleString(
-            'vi-VN'
-          )} đ  ≠  Tổng các ĐNTT trước đã upload: ${sumPrior.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: currentSnapshot.cumulativePaidAmount.toLocaleString('vi-VN'),
-          suggestedReplacement: `Rà soát lại lũy kế đã thanh toán khớp tổng các ĐNTT đợt trước (${sumPrior.toLocaleString(
-            'vi-VN'
-          )} đ).`,
-          suggestion: `Số tiền lũy kế các đợt trước trên ĐNTT lệch ${Math.abs(
-            sumPrior - currentSnapshot.cumulativePaidAmount
-          ).toLocaleString('vi-VN')} đ so với tổng các ĐNTT trước đã lưu.`,
-          riskLevel: 'HIGH',
-        });
+      const itemsWithAmount = currentSnapshot.lineItems.filter((x) => x.amount > 0);
+      if (itemsWithAmount.length >= Math.max(3, Math.floor(currentSnapshot.lineItems.length * 0.8))) {
+        const sumAmt = itemsWithAmount.reduce((s, x) => s + x.amount, 0);
+        const diff = Math.abs(sumAmt - currentSnapshot.subtotal);
+        if (
+          diff > Math.max(5000, Math.round(currentSnapshot.subtotal * 0.01)) &&
+          sumAmt > currentSnapshot.subtotal * 0.5 &&
+          sumAmt < currentSnapshot.subtotal * 1.5
+        ) {
+          addIssue({
+            location: '[Chiều 1 – Cộng tổng] Tổng cộng bảng hạng mục',
+            excerpt: `Tổng cộng ${itemsWithAmount.length} dòng hạng mục = ${sumAmt.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  Dòng Trước thuế / Subtotal = ${currentSnapshot.subtotal.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
+            suggestedReplacement: `Kiểm tra lại công thức SUM của dòng Tổng trước thuế (tổng các dòng hiện là ${sumAmt.toLocaleString(
+              'vi-VN'
+            )} đ).`,
+            suggestion: `Tổng các dòng chi tiết chênh lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với dòng Trước thuế / Subtotal — kiểm tra nguy cơ sót dòng hoặc sai vùng công thức SUM.`,
+            riskLevel: 'HIGH',
+          });
+        }
       }
     }
   }
 
   return issues;
+}
+
+/**
+ * Tự động chạy lại đối chiếu chéo (Chiều 2 & Chiều 3) cho một tài liệu đã upload trước đó
+ * ngay khi có tài liệu gốc mới (VD: upload BOQ sau khi đã upload Hợp đồng / ĐNTT / Nghiệm thu / Quyết toán).
+ * Mọi lỗi sai lệch với BOQ gốc được đưa ngay lên ĐẦU Bảng Cảnh Báo Lỗi (`❌ Sai số liệu / Công thức`).
+ */
+export function recomputeCrossAuditItemsForDoc(params: {
+  existingItems: ContractCheckRowItem[];
+  currentRole: CrossAuditDocRole;
+  currentSnapshot: CrossAuditDocSnapshot;
+  refs: CrossAuditReferenceBundle;
+  baseSummary?: string;
+}): {
+  items: ContractCheckRowItem[];
+  crossIssueCount: number;
+  passed: boolean;
+  summary: string;
+} {
+  // Giữ lại các lỗi nội tại / AI / Chiều 1; thay mới toàn bộ lỗi Chiều 2 & Chiều 3
+  const keptItems = (params.existingItems ?? []).filter((it) => {
+    const isOldCross =
+      it.id.startsWith('num-3way-cross-') ||
+      /^\[Chiều\s*[23]\b/i.test(it.location || '');
+    return !isOldCross;
+  });
+
+  const crossIssues = runThreeWayCrossDocumentAudit({
+    currentRole: params.currentRole,
+    currentSnapshot: params.currentSnapshot,
+    currentText: '',
+    refs: params.refs,
+    skipInternalChecks: true,
+  });
+
+  const nowTs = Date.now();
+  const topCrossItems: ContractCheckRowItem[] = [];
+  crossIssues.forEach((twi, idx) => {
+    const errDigits = twi.exactErrorPhrase.replace(/\D/g, '');
+    const isDuplicate = keptItems.some((it) => {
+      if (it.category !== 'NUMBER_FORMULA') return false;
+      const sameLoc = it.location === twi.location;
+      const hasSameNum =
+        errDigits.length >= 4 &&
+        `${it.wrongContent} ${it.explanation || ''}`.replace(/\D/g, '').includes(errDigits);
+      const isCrossBoq = /boq|báo\s*giá|đơn\s*giá|khối\s*lượng|lũy\s*kế|số\s*báo\s*giá|ngày\s*báo\s*giá|đntt/i.test(
+        `${it.location} ${it.wrongContent} ${it.explanation || ''}`
+      );
+      return sameLoc || (hasSameNum && isCrossBoq);
+    });
+    if (!isDuplicate) {
+      topCrossItems.push({
+        id: `num-3way-cross-${nowTs}-${idx}`,
+        location: twi.location,
+        category: 'NUMBER_FORMULA',
+        wrongContent: twi.excerpt,
+        suggestedFix: twi.suggestedReplacement,
+        explanation: twi.suggestion,
+        riskLevel: twi.riskLevel,
+      });
+    }
+  });
+
+  const mergedItems = [...topCrossItems, ...keptItems];
+  const passed = mergedItems.length === 0;
+  const cleanedBase = (params.baseSummary || '')
+    .replace(/\s*\[Đối chiếu chéo[^\]]*\]\s*/gi, '')
+    .trim();
+  const crossNote =
+    topCrossItems.length > 0
+      ? ` [Đối chiếu chéo BOQ/HĐ: phát hiện ${topCrossItems.length} sai lệch số liệu đưa lên đầu bảng.]`
+      : '';
+  const summary = cleanedBase
+    ? `${cleanedBase}${crossNote}`
+    : passed
+    ? `Đã đối chiếu chéo hồ sơ "${params.currentSnapshot.fileName}" — Đạt chuẩn 0 lỗi.`
+    : `Phát hiện ${mergedItems.length} cảnh báo cần rà soát trong "${params.currentSnapshot.fileName}".${crossNote}`;
+
+  return {
+    items: mergedItems,
+    crossIssueCount: topCrossItems.length,
+    passed,
+    summary,
+  };
 }
 
 /**
@@ -4653,6 +5386,9 @@ export function runOfflineRuleBasedDocumentCheck(params: {
         isRealExcelRow,
       });
 
+    // Bỏ qua dòng Mục lục (dấu chấm dẫn tới số trang cuối dòng, VD: "ĐIỀU 2. ... .......... 5" hoặc "ARTICLE 1 ... .......... 12")
+    const isTocLine = isTableOfContentsDotLeaderLine(trimmed);
+
     // Kiểm tra xem có phải tiêu đề Điều khoản Việt / Anh (hoặc song ngữ trên cùng 1 dòng) hay không
     const inlineViMatch = trimmed.match(/ĐIỀU\s+(\d+(?:\.\d+)?)\s*[:.–-]\s*([^|/\n]+)/i);
     const inlineEnMatch = trimmed.match(/ARTICLE\s+(\d+(?:\.\d+)?)\s*[:.–-]\s*([^|/\n]+)/i);
@@ -4664,7 +5400,7 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     const startViHeading = trimmed.match(/^(ĐIỀU|Điều)\s+(\d+(?:\.\d+)?)(?:\s*[:.–-]\s*(.*))?$/);
     const startEnHeading = trimmed.match(/^(ARTICLE|Article)\s+(\d+(?:\.\d+)?)(?:\s*[:.–-]\s*(.*))?$/);
 
-    if ((startViHeading || startEnHeading) && !isRefSentence) {
+    if ((startViHeading || startEnHeading) && !isRefSentence && !isTocLine) {
       currentSection = trimmed.slice(0, 72);
       // Sang điều khoản nội dung mới -> thoát khối pháp nhân Bên A / Bên B để không bắt nhầm trong nội dung điều khoản
       currentParty = 'NONE';
@@ -4759,20 +5495,22 @@ export function runOfflineRuleBasedDocumentCheck(params: {
       }
     }
 
-    // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...]
-    const blankMatch = trimmed.match(
-      /\.{3,}|_{3,}|\{\{[^}]+\}\}|\[(?:tên|ngày|tháng|năm|số|địa chỉ|điền|mst|stk|chức vụ|insert|date|amount|name)[^\]]*\]/i
-    );
-    if (blankMatch) {
-      const phrase = blankMatch[0];
-      pushUnique(spellingErrors, {
-        location: lineLoc(),
-        excerpt: trimmed.slice(0, 240),
-        exactErrorPhrase: phrase,
-        suggestedReplacement: trimmed.replace(phrase, '[ĐIỀN THÔNG TIN ĐẦY ĐỦ]').slice(0, 240),
-        suggestion: `Phát hiện chỗ trống / dấu chấm "${phrase}" chưa điền hoàn chỉnh trước khi in hoặc ký kết.`,
-        riskLevel: 'MEDIUM',
-      });
+    // 1. Sót dấu chấm ...... / gạch dưới ____ / chỗ trống {{...}} / [...] (bỏ qua dòng Mục lục)
+    if (!isTocLine) {
+      const blankMatch = trimmed.match(
+        /\.{3,}|_{3,}|\{\{[^}]+\}\}|\[(?:tên|ngày|tháng|năm|số|địa chỉ|điền|mst|stk|chức vụ|insert|date|amount|name)[^\]]*\]/i
+      );
+      if (blankMatch) {
+        const phrase = blankMatch[0];
+        pushUnique(spellingErrors, {
+          location: lineLoc(),
+          excerpt: trimmed.slice(0, 240),
+          exactErrorPhrase: phrase,
+          suggestedReplacement: trimmed.replace(phrase, '[ĐIỀN THÔNG TIN ĐẦY ĐỦ]').slice(0, 240),
+          suggestion: `Phát hiện chỗ trống / dấu chấm "${phrase}" chưa điền hoàn chỉnh trước khi in hoặc ký kết.`,
+          riskLevel: 'MEDIUM',
+        });
+      }
     }
 
     // Số HĐ hoặc Ngày ký để trống
@@ -10821,6 +11559,7 @@ export interface FourLayerDocCheckResult {
     contractNumber?: string;
     signedDate?: string;
     contractValue?: number;
+    vatPercent?: number;
     paymentScenario?: ContractPaymentScenario;
     advance1Percent?: number;
     payment2Percent?: number;
@@ -10989,10 +11728,10 @@ export async function runFourLayerDocumentCheckWithAi(params: {
     auditChecklist: [
       '1) Đối chiếu số tiền bằng số vs bằng chữ (cả Việt & Anh nếu song ngữ), cộng/nhân bảng biểu (SL × Đơn giá = Thành tiền), thuế VAT, tổng % các đợt = 100%.',
       '2) Đối chiếu tên công ty, MST, địa chỉ, STK, người đại diện/chức danh theo DATA CĐT & Công văn thay đổi mới nhất (ưu tiên ngày hiệu lực cao nhất).',
-      '3) Soi mâu thuẫn song ngữ Anh – Việt, thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}).',
+      '3) Soi mâu thuẫn song ngữ Anh – Việt, thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống hay trùng lặp điều khoản.',
       '4) Soi điều khoản rủi ro / bất lợi cho Nhà thầu Nikkoh (phạt chậm tiến độ > 8% hoặc không trần, giữ bảo hành > 5% / > 12 tháng, thanh toán kéo dài, chấm dứt đơn phương bất lợi, thuế/phát sinh mơ hồ).',
       '5) Với file Excel có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" theo đúng mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ: CHỈ cảnh báo khi 2 dòng CÙNG 1 SHEET, CẢ 2 đều có SL > 0, và trùng khớp đồng thời cả 3 yếu tố (tên tiếng Anh + tên tiếng Việt + cột Quy cách/Màu sắc/Vật liệu/Ghi chú) — KHÔNG bắt nhầm đổi màu/loại vật liệu, dòng SL = 0, hay khác sheet. Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" ↔ tổng sheet "Phát sinh".',
-      '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu có BOQ gốc thì so Hợp đồng/Phụ lục (trước VAT, VAT %, sau VAT, số/ngày báo giá — lệch dù chỉ 1 đồng phải báo lỗi) và so từng đơn giá/khối lượng trên Nghiệm thu/Quyết toán (báo ngay nếu đổi đơn giá hoặc vượt khối lượng BOQ chưa có mục Phát sinh). Nếu đang kiểm tra ĐNTT thì đối chiếu tỷ lệ %, giá trị HĐ, lũy kế đợt trước và số tiền đề nghị đợt này với Hợp đồng & Nghiệm thu/Quyết toán.',
+      '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu có BOQ gốc thì so Hợp đồng/Phụ lục (trước VAT, VAT %, sau VAT, số/ngày báo giá, số tiền từng đợt = Tổng BOQ × % đợt — lệch dù chỉ 1 đồng phải báo lỗi) và so tổng giá trị + từng đơn giá/khối lượng trên Nghiệm thu/Quyết toán (báo ngay nếu đổi đơn giá hoặc vượt khối lượng BOQ chưa có mục Phát sinh). Nếu đang kiểm tra ĐNTT thì đối chiếu tỷ lệ %, giá trị BOQ/HĐ, số tiền đợt = Tổng BOQ × % đợt, lũy kế đợt trước với BOQ gốc, Hợp đồng & Nghiệm thu/Quyết toán.',
     ],
   };
 
@@ -11050,6 +11789,18 @@ export async function runFourLayerDocumentCheckWithAi(params: {
         : suggestion || 'Kiểm tra và chỉnh sửa trực tiếp trên file gốc.';
 
       if (!wrongContent && !suggestion) return;
+
+      // Chặn báo nhầm dòng Mục lục (VD: "ĐIỀU 2. ... .......... 5" hoặc "ARTICLE 1 ... .......... 12") là sót chỗ trống
+      if (
+        category === 'FORMAT_EMPTY' &&
+        isTableOfContentsDotLeaderLine(wrongContent) &&
+        /chỗ\s*trống|dấu\s*chấm|chưa\s*điền|bỏ\s*trống|blank|placeholder|ellipsis|dot|trùng\s*lặp\s*số\s*hiệu/i.test(
+          `${suggestion} ${suggestedFix}`
+        )
+      ) {
+        return;
+      }
+
       const riskLevel: ContractCheckRowItem['riskLevel'] =
         x.riskLevel === 'HIGH' || x.riskLevel === 'MEDIUM' || x.riskLevel === 'LOW'
           ? x.riskLevel
@@ -11205,6 +11956,7 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       contractNumber: cleanStr(res.data.contractNumber),
       signedDate: cleanStr(res.data.signedDate),
       contractValue: numPos(res.data.contractValue),
+      vatPercent: numPos(res.data.vatPercent),
       paymentScenario,
       advance1Percent: numNonNeg(res.data.advance1Percent),
       payment2Percent: numNonNeg(res.data.payment2Percent),
@@ -11230,13 +11982,18 @@ export async function runFourLayerDocumentCheckWithAi(params: {
     currentText: fullText,
     refs: params.crossAuditReferences,
   });
+
+  // Đưa các lỗi đối chiếu chéo với BOQ / Hợp đồng (Chiều 2 & Chiều 3) LÊN NGAY ĐẦU Bảng Cảnh Báo Lỗi
+  const crossTopItems: ContractCheckRowItem[] = [];
+  const internalMathItems: ContractCheckRowItem[] = [];
+  const nowTs = Date.now();
   threeWayIssues.forEach((twi, idx) => {
     const errDigits = twi.exactErrorPhrase.replace(/\D/g, '');
     const isDuplicate = items.some((it) => {
       if (it.category !== 'NUMBER_FORMULA') return false;
       const sameLoc = it.location === twi.location;
       const hasSameNum =
-        errDigits.length >= 3 &&
+        errDigits.length >= 4 &&
         `${it.wrongContent} ${it.explanation || ''}`.replace(/\D/g, '').includes(errDigits);
       const isCrossOrMath = /chiều\s*[123]|boq|đơn\s*giá|khối\s*lượng|sl\s*×|lũy\s*kế|số\s*báo\s*giá|ngày\s*báo\s*giá|đntt/i.test(
         `${it.location} ${it.wrongContent} ${it.explanation || ''}`
@@ -11244,19 +12001,27 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       return sameLoc || (hasSameNum && isCrossOrMath);
     });
     if (!isDuplicate) {
-      items.push({
-        id: `num-3way-${Date.now()}-${idx}`,
+      const isCrossDoc = /^\[Chiều\s*[23]\b/i.test(twi.location);
+      const rowItem: ContractCheckRowItem = {
+        id: `${isCrossDoc ? 'num-3way-cross' : 'num-3way-math'}-${nowTs}-${idx}`,
         location: twi.location,
         category: 'NUMBER_FORMULA',
         wrongContent: twi.excerpt,
         suggestedFix: twi.suggestedReplacement,
         explanation: twi.suggestion,
         riskLevel: twi.riskLevel,
-      });
+      };
+      if (isCrossDoc) {
+        crossTopItems.push(rowItem);
+      } else {
+        internalMathItems.push(rowItem);
+      }
     }
   });
 
-  const totalErrors = items.length;
+  const finalItems: ContractCheckRowItem[] = [...crossTopItems, ...internalMathItems, ...items];
+
+  const totalErrors = finalItems.length;
   const passed = totalErrors === 0;
   const checkedAt = new Date().toISOString();
   const baseSummary =
@@ -11275,7 +12040,7 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       fileName: params.file.name,
       checkedAt,
       charCount: fullText.length,
-      items,
+      items: finalItems,
       totalErrors,
       passed,
       summary,
