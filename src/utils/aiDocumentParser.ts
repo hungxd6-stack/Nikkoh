@@ -1647,7 +1647,7 @@ const IGNORED_EXCEL_SHEET_REGEX =
   /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n/i;
 
 const PRIORITY_EXCEL_SHEET_REGEX =
-  /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
+  /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|balance\s*sheet|ph[aá]t\s*sinh|variation|extra\s*work|adjustment|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|b[aả]ng\s*gi[aá]|h[oợ]p\s*[đd][oồ]ng/i;
 
 export function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -2870,15 +2870,21 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
     const sheet = workbook.Sheets[candidate.name];
     if (!sheet) continue;
 
+    const sheetRange = sheet['!ref']
+      ? XLSX.utils.decode_range(sheet['!ref'])
+      : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+    const startRowOffset = sheetRange.s.r;
+
     const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
       header: 1,
       defval: '',
-      blankrows: false,
+      blankrows: true,
       raw: false,
     });
 
     const cleanedLines: string[] = [];
-    for (const row of rows) {
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
       if (!Array.isArray(row)) continue;
       const cells = row.map((cell) =>
         String(cell ?? '')
@@ -2886,13 +2892,15 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
           .replace(/\s+/g, ' ')
           .trim()
       );
+      // Chỉ cắt cột trống ở CUỐI hàng để giữ nguyên 100% vị trí cột A/B/C... khớp với dòng tiêu đề
       while (cells.length > 0 && !cells[cells.length - 1]) {
         cells.pop();
       }
       if (cells.length === 0 || !cells.some((c) => c.length > 0)) continue;
-      const line = cells.join(' | ').replace(/^(?:\s*\|\s*)+/, '').trim();
+      const line = cells.join(' | ').trim();
       if (!line || /^[,;\-|\s]+$/.test(line)) continue;
-      cleanedLines.push(line);
+      const excelRowNumber = startRowOffset + rIdx + 1;
+      cleanedLines.push(`[ROW:${excelRowNumber}] ${line}`);
     }
 
     if (cleanedLines.length > 0) {
