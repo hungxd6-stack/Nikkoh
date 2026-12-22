@@ -58,6 +58,7 @@ import {
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
 import { ProjectProfitBreakdownCard } from '../ProjectProfitBreakdownCard';
 import { RevenueBonusOverridePanel } from '../RevenueBonusOverridePanel';
+import { CurrencyInput } from '../CurrencyInput';
 import { DefectListSection } from '../DefectListSection';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import type { NotificationDeepLinkActionKind } from '../../utils/notificationNavigation';
@@ -378,11 +379,23 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
     setDirectorDiscountDraft(String(existingSettlementDiscount));
   }, [project.id, existingActualSettlement, existingSettlementDiscount]);
 
+  const parsedDraftDiscount = Math.max(
+    0,
+    Math.round(Number(directorDiscountDraft.replace(/[^\d.-]/g, '')) || 0)
+  );
+  const parsedDraftFinal = Math.max(
+    0,
+    Math.round(Number(directorSettlementDraft.replace(/[^\d.-]/g, '')) || 0)
+  );
+  const liveTotalBeforeDiscount = parsedDraftFinal + parsedDraftDiscount;
+
   const handleDirectorDiscountChange = (rawVal: string) => {
     setDirectorDiscountDraft(rawVal);
     const parsedDisc = Math.max(0, Math.round(Number(rawVal.replace(/[^\d.-]/g, '')) || 0));
-    if (preDiscountSettlementBase > 0) {
-      const autoFinal = Math.max(0, preDiscountSettlementBase - parsedDisc);
+    const baseBeforeDisc =
+      liveTotalBeforeDiscount > 0 ? liveTotalBeforeDiscount : preDiscountSettlementBase;
+    if (baseBeforeDisc > 0) {
+      const autoFinal = Math.max(0, baseBeforeDisc - parsedDisc);
       setDirectorSettlementDraft(String(autoFinal));
     }
   };
@@ -1446,12 +1459,11 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                       <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                         QT sau Giảm giá (đ)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100000}
-                        value={directorSettlementDraft}
-                        onChange={(e) => setDirectorSettlementDraft(e.target.value)}
+                      <CurrencyInput
+                        value={parsedDraftFinal}
+                        onChangeValue={(val: number) =>
+                          setDirectorSettlementDraft(String(Math.max(0, Math.round(val || 0))))
+                        }
                         className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular font-bold text-slate-900"
                       />
                     </div>
@@ -1459,12 +1471,11 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                       <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
                         Giảm giá / Discount
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={10000}
-                        value={directorDiscountDraft}
-                        onChange={(e) => handleDirectorDiscountChange(e.target.value)}
+                      <CurrencyInput
+                        value={parsedDraftDiscount}
+                        onChangeValue={(val: number) =>
+                          handleDirectorDiscountChange(String(Math.max(0, Math.round(val || 0))))
+                        }
                         className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular text-slate-900"
                       />
                     </div>
@@ -1938,14 +1949,13 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                       >
                         Giảm giá / Discount (VNĐ)
                       </label>
-                      <input
+                      <CurrencyInput
                         id={`sa-sett-disc-${project.id}`}
                         data-testid="super-admin-settlement-discount-input"
-                        type="number"
-                        min={0}
-                        step={10000}
-                        value={directorDiscountDraft}
-                        onChange={(e) => handleDirectorDiscountChange(e.target.value)}
+                        value={parsedDraftDiscount}
+                        onChangeValue={(val: number) =>
+                          handleDirectorDiscountChange(String(Math.max(0, Math.round(val || 0))))
+                        }
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular text-slate-900"
                       />
                     </div>
@@ -1956,14 +1966,13 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                       >
                         Giá trị QT sau Giảm giá (VNĐ)
                       </label>
-                      <input
+                      <CurrencyInput
                         id={`sa-sett-val-${project.id}`}
                         data-testid="super-admin-settlement-value-input"
-                        type="number"
-                        min={0}
-                        step={100000}
-                        value={directorSettlementDraft}
-                        onChange={(e) => setDirectorSettlementDraft(e.target.value)}
+                        value={parsedDraftFinal}
+                        onChangeValue={(val: number) =>
+                          setDirectorSettlementDraft(String(Math.max(0, Math.round(val || 0))))
+                        }
                         className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
                       />
                     </div>
@@ -1983,14 +1992,28 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[11px] text-slate-500 font-mono-tabular">
                     <span>
-                      Tổng QT trước giảm: <strong>{formatVND(preDiscountSettlementBase)}</strong>
+                      Tổng QT trước giảm:{' '}
+                      <strong className="text-slate-800">{formatVND(liveTotalBeforeDiscount)}</strong>
                     </span>
                     <span>
-                      Hiệu lực hiện hành: <strong className="text-slate-900">{formatVND(projectFinancials.effectiveContractValue)}</strong>
+                      Hiệu lực hiện hành:{' '}
+                      <strong className="text-slate-900">
+                        {formatVND(projectFinancials.effectiveContractValue)}
+                      </strong>
                     </span>
                   </div>
                 </div>
               </div>
+            )}
+
+            {(isSuperAdmin || currentUser.role === 'ACCOUNTANT' || canSeeSensitive) && (
+              <ProjectProfitBreakdownCard
+                project={unlockedProjectForDirector}
+                financials={projectFinancials}
+                currentUser={currentUser}
+                testIdPrefix={`handover-settled-profit-breakdown-${project.id}`}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+              />
             )}
 
             {canSeeTransparencyPool && (
