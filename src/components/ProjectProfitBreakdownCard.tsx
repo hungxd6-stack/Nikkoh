@@ -1,9 +1,72 @@
-import React, { useEffect, useState } from 'react';
-import { Calculator, Check, Pencil, ShieldCheck, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Calculator,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ListFilter,
+  Pencil,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { Project, UserAccount } from '../types/nikkoh';
 import { canEditClientPaymentTerms } from '../utils/clientPayments';
 import { formatVND } from '../utils/formatters';
 import { ProjectFinancialsSummary } from '../utils/projectFinancials';
+import { computePoFinancials } from '../utils/purchaseOrders';
+
+type CostDrilldownBucket = 'DIRECT' | 'FINANCIAL' | 'MGMT';
+
+interface CostDrilldownLineItem {
+  id: string;
+  bucket: CostDrilldownBucket;
+  sourceBadge: string;
+  title: string;
+  subtitle?: string;
+  grossAmount: number;
+  vatDeducted: number;
+  netAmount: number;
+  taxNote?: string;
+}
+
+function classifyAccountingBucket(text: string, explicitGroup?: string): CostDrilldownBucket {
+  const grp = (explicitGroup || '').toUpperCase();
+  if (
+    grp.includes('FINANC') ||
+    grp.includes('BANK') ||
+    grp.includes('LOAN') ||
+    grp.includes('INTEREST')
+  ) {
+    return 'FINANCIAL';
+  }
+  if (
+    grp.includes('MGMT') ||
+    grp.includes('MANAGE') ||
+    grp.includes('SALES') ||
+    grp.includes('ADMIN') ||
+    grp.includes('OVERHEAD') ||
+    grp.includes('INTERNAL') ||
+    grp.includes('TAX_FEE')
+  ) {
+    return 'MGMT';
+  }
+  const lower = (text || '').toLowerCase();
+  if (
+    /lãi\s*vay|phí\s*(?:ngân\s*hàng|chuyển\s*khoản|bảo\s*lãnh)|bảo\s*lãnh\s*ngân\s*hàng|tài\s*chính|bank\s*fee|interest|loan/i.test(
+      lower
+    )
+  ) {
+    return 'FINANCIAL';
+  }
+  if (
+    /quản\s*lý|bán\s*hàng|tiếp\s*khách|hoa\s*hồng|công\s*tác\s*phí|văn\s*phòng|hành\s*chính|đối\s*ngoại|quà\s*tặng|phí\s*hóa\s*đơn|xuất\s*hóa\s*đơn|marketing|commission|hospitality|management|admin/i.test(
+      lower
+    )
+  ) {
+    return 'MGMT';
+  }
+  return 'DIRECT';
+}
 
 export interface ProjectProfitBreakdownCardProps {
   project: Project;
@@ -43,10 +106,245 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
   const [citDraft, setCitDraft] = useState(String(financials.corporateTaxRate));
   const [savingKey, setSavingKey] = useState<'VAT' | 'CIT' | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [expandedBucket, setExpandedBucket] = useState<CostDrilldownBucket | null>(null);
 
   useEffect(() => {
     setCitDraft(String(financials.corporateTaxRate));
   }, [financials.corporateTaxRate, project.id]);
+
+  // Xây dựng bảng kê chi tiết từng gói PO / dòng chi phí KT-02 / Tạm ứng / Chi phí khác theo 3 nhóm kế toán
+  const drilldownByBucket = useMemo<Record<CostDrilldownBucket, CostDrilldownLineItem[]>>(() => {
+    const grouped: Record<CostDrilldownBucket, CostDrilldownLineItem[]> = {
+      DIRECT: [],
+      FINANCIAL: [],
+      MGMT: [],
+    };
+    const isCompleted = financials.isCompleted;
+    const linkedPoIdsFromPo = new Set<string>();
+
+    const pickNum = (obj: Record<string, unknown>, keys: string[]): number => {
+      for (const k of keys) {
+        const val = obj[k];
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
+      }
+      return 0;
+    };
+
+    const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
+      for (const k of keys) {
+        const val = obj[k];
+        if (typeof val === 'string' && val.trim()) return val.trim();
+      }
+      return '';
+    };
+
+    // 1. Các gói PO đang hiệu lực (không tính PO đã hủy)
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      linkedPoIdsFromPo.add(po.id);
+      const poFinAny = computePoFinancials(po) as unknown as Record<string, unknown>;
+      const poAny = po as unknown as Record<string, unknown>;
+      const paidAmt = Math.max(
+        0,
+        Math.round(
+          pickNum(poFinAny, ['totalPaid', 'paidAmount', 'paid', 'disbursedAmount']) ||
+            pickNum(poAny, ['paidAmount', 'totalPaid'])
+        )
+      );
+      const committedAmt = Math.max(
+        0,
+        Math.round(
+          pickNum(poFinAny, [
+            'effectiveTotal',
+            'effectiveContractTotal',
+            'finalTotal',
+            'grandTotal',
+            'totalWithVat',
+            'totalAmount',
+            'contractValue',
+          ]) ||
+            pickNum(poAny, [
+              'finalSettledAmount',
+              'settledAmount',
+              'totalAmount',
+              'contractAmount',
+              'amount',
+            ]) ||
+            paidAmt
+        )
+      );
+      const gross = isCompleted ? paidAmt : committedAmt;
+      if (gross <= 0) continue;
+
+      const vatRate =
+        pickNum(poAny, ['vatRate', 'vatPercent', 'taxRate']) ||
+        pickNum(poFinAny, ['vatRate', 'vatPercent']);
+      const isNoVatOrLabor =
+        poAny.taxMode === 'TNCN_10' ||
+        poAny.taxMode === 'NO_INVOICE' ||
+        poAny.taxType === 'TNCN_10' ||
+        poAny.hasVatInvoice === false ||
+        vatRate <= 0;
+      const vatDeducted = isNoVatOrLabor
+        ? 0
+        : Math.round(gross - gross / (1 + vatRate / 100));
+      const netAmount = Math.max(0, gross - vatDeducted);
+      const poDesc = pickStr(poAny, [
+        'scopeDescription',
+        'scope',
+        'description',
+        'title',
+        'itemDescription',
+        'note',
+      ]);
+      const bucket = classifyAccountingBucket(
+        `${po.partnerName || ''} ${poDesc}`,
+        pickStr(poAny, ['accountingCategory', 'costGroup', 'category'])
+      );
+      grouped[bucket].push({
+        id: `po-${po.id}`,
+        bucket,
+        sourceBadge: po.poNumber || 'PO',
+        title: po.partnerName || 'Nhà cung cấp / Thầu phụ',
+        subtitle: poDesc || (isCompleted ? 'Thực chi PO' : 'Cam kết PO'),
+        grossAmount: gross,
+        vatDeducted,
+        netAmount,
+        taxNote: isNoVatOrLabor ? 'Không khấu trừ VAT' : `VAT ${vatRate}%`,
+      });
+    }
+
+    // 2. Các dòng chi phí KT-02 độc lập (không trùng với gói PO đã liệt kê)
+    for (const kt of project.kt02Entries ?? []) {
+      if (kt.recordState === 'DELETED') continue;
+      const ktAny = kt as unknown as Record<string, unknown>;
+      const linkedPoId = typeof ktAny.linkedPoId === 'string' ? ktAny.linkedPoId : '';
+      if (linkedPoId && linkedPoIdsFromPo.has(linkedPoId)) continue;
+
+      const paidAmt = Math.max(
+        0,
+        Math.round(
+          (kt.installments ?? []).reduce((s, ins) => s + (Number(ins.amount) || 0), 0) ||
+            pickNum(ktAny, ['paidAmount', 'totalPaid'])
+        )
+      );
+      const settledOrContract = Math.max(
+        0,
+        Math.round(
+          pickNum(ktAny, ['settledAmount', 'contractAmount', 'totalAmount', 'amount']) ||
+            paidAmt
+        )
+      );
+      const gross = isCompleted ? paidAmt : Math.max(paidAmt, settledOrContract);
+      if (gross <= 0) continue;
+
+      const vatRate = pickNum(ktAny, ['vatPercent', 'vatRate', 'taxRate']);
+      const hasVat = vatRate > 0 && ktAny.hasVatInvoice !== false && ktAny.taxType !== 'TNCN_10';
+      const vatDeducted = hasVat ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
+      const netAmount = Math.max(0, gross - vatDeducted);
+      const ktDesc = pickStr(ktAny, ['description', 'scope', 'note', 'category']);
+      const bucket = classifyAccountingBucket(
+        `${kt.vendorName || ''} ${ktDesc}`,
+        pickStr(ktAny, ['accountingCategory', 'costCategory', 'costGroup'])
+      );
+      grouped[bucket].push({
+        id: `kt02-${kt.id}`,
+        bucket,
+        sourceBadge: 'KT-02',
+        title: kt.vendorName || ktDesc || 'Khoản chi KT-02',
+        subtitle: ktDesc || 'Bảng chi phí KT-02',
+        grossAmount: gross,
+        vatDeducted,
+        netAmount,
+        taxNote: hasVat ? `VAT ${vatRate}%` : 'TNCN / Không VAT',
+      });
+    }
+
+    // 3. Các khoản Chi phí khác / Nội bộ / Tài chính / Thuế-HĐ (project.expenses)
+    for (const exp of project.expenses ?? []) {
+      const expAny = exp as unknown as Record<string, unknown>;
+      const expStatus = pickStr(expAny, ['status', 'approvalStatus']).toUpperCase();
+      const threeFlowStatus = pickStr(expAny, ['threeFlowStatus']).toUpperCase();
+      if (
+        expAny.recordState === 'DELETED' ||
+        expStatus === 'REJECTED' ||
+        threeFlowStatus === 'REJECTED'
+      ) {
+        continue;
+      }
+      const isPaidOrApproved =
+        expStatus === 'APPROVED' ||
+        expStatus === 'PAID' ||
+        threeFlowStatus === 'COMPLETED' ||
+        threeFlowStatus === 'DIRECTOR_APPROVED' ||
+        Boolean(expAny.completedDate) ||
+        Boolean(expAny.paidDate);
+      if (isCompleted && !isPaidOrApproved) continue;
+
+      const gross = Math.max(
+        0,
+        Math.round(
+          pickNum(expAny, ['actualAmount', 'amount', 'totalAmount', 'paidAmount', 'plannedAmount'])
+        )
+      );
+      if (gross <= 0) continue;
+
+      const vatRate = pickNum(expAny, ['vatRate', 'vatPercent', 'taxRate']);
+      const vatDeducted = vatRate > 0 ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
+      const netAmount = Math.max(0, gross - vatDeducted);
+      const expVendor = pickStr(expAny, ['vendorName', 'partnerName']);
+      const bucket = classifyAccountingBucket(
+        `${exp.description || ''} ${String(exp.category || '')} ${expVendor}`,
+        pickStr(expAny, ['accountingBucket', 'costGroup', 'accountingCategory']) ||
+          String(exp.category || '')
+      );
+      grouped[bucket].push({
+        id: `exp-${exp.id}`,
+        bucket,
+        sourceBadge: 'Chi phí',
+        title: exp.description || expVendor || 'Khoản chi dự án',
+        subtitle: String(exp.category || pickStr(expAny, ['note']) || 'Chi phí phát sinh / nội bộ'),
+        grossAmount: gross,
+        vatDeducted,
+        netAmount,
+        taxNote: vatRate > 0 ? `VAT ${vatRate}%` : 'Không VAT',
+      });
+    }
+
+    // 4. Tạm ứng công trường (project.siteAdvances)
+    for (const adv of project.siteAdvances ?? []) {
+      const advAny = adv as unknown as Record<string, unknown>;
+      const status = String(adv.status || '').toUpperCase();
+      if (status === 'REJECTED' || status === 'PENDING' || status === 'CANCELLED') continue;
+      const settled = Math.max(
+        0,
+        Math.round(pickNum(advAny, ['totalSettledAmount', 'settledAmount', 'clearedAmount']))
+      );
+      const disbursed = Math.max(
+        0,
+        Math.round(pickNum(advAny, ['disbursedAmount', 'approvedAmount', 'requestedAmount', 'amount']))
+      );
+      const gross = settled > 0 ? settled : isCompleted ? 0 : disbursed;
+      if (gross <= 0) continue;
+
+      const advPurpose = pickStr(advAny, ['purpose', 'reason', 'description', 'title', 'note']);
+      const advRequester = pickStr(advAny, ['requesterName', 'requestedByName', 'employeeName', 'createdByName']);
+      const bucket = classifyAccountingBucket(`${advPurpose} ${pickStr(advAny, ['note'])}`, 'DIRECT');
+      grouped[bucket].push({
+        id: `adv-${adv.id}`,
+        bucket,
+        sourceBadge: 'Tạm ứng CT',
+        title: advPurpose || 'Tạm ứng chi công trường',
+        subtitle: advRequester ? `Người đề nghị: ${advRequester}` : 'Tạm ứng hiện trường',
+        grossAmount: gross,
+        vatDeducted: 0,
+        netAmount: gross,
+        taxNote: 'Không khấu trừ VAT',
+      });
+    }
+
+    return grouped;
+  }, [project, financials.isCompleted]);
 
   const handleSelectVat = async (rate: number) => {
     if (!canEditVat || !onUpdateProjectTaxConfig || rate === financials.clientVatRatePercent) {
@@ -91,6 +389,53 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
   };
 
   const isPositiveNet = financials.netProfitAfterTax >= 0;
+
+  const bucketConfigs: Array<{
+    key: CostDrilldownBucket;
+    title: string;
+    testId: string;
+    officialNetTotal: number;
+    extraLine?: React.ReactNode;
+  }> = [
+    {
+      key: 'DIRECT',
+      title: '(1) Giá vốn thi công trực tiếp',
+      testId: `${testIdPrefix}-bucket-direct`,
+      officialNetTotal: financials.netDirectConstructionCost,
+      extraLine: (
+        <p className="text-[10px] text-slate-500 font-mono-tabular mt-0.5">
+          LN gộp:{' '}
+          <strong
+            className={
+              financials.grossProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+            }
+          >
+            {formatVND(financials.grossProfit)}
+          </strong>
+        </p>
+      ),
+    },
+    {
+      key: 'FINANCIAL',
+      title: '(2) Chi phí tài chính (Lãi vay / NH)',
+      testId: `${testIdPrefix}-bucket-financial`,
+      officialNetTotal: financials.netFinancialCost,
+    },
+    {
+      key: 'MGMT',
+      title: '(3) Chi phí quản lý & bán hàng',
+      testId: `${testIdPrefix}-bucket-mgmt`,
+      officialNetTotal: financials.netManagementAndSalesCost,
+    },
+  ];
+
+  const activeBucketConfig = expandedBucket
+    ? bucketConfigs.find((b) => b.key === expandedBucket) ?? null
+    : null;
+  const activeBucketItems = expandedBucket ? drilldownByBucket[expandedBucket] : [];
+  const activeBucketSumGross = activeBucketItems.reduce((s, i) => s + i.grossAmount, 0);
+  const activeBucketSumVat = activeBucketItems.reduce((s, i) => s + i.vatDeducted, 0);
+  const activeBucketSumNet = activeBucketItems.reduce((s, i) => s + i.netAmount, 0);
 
   return (
     <div
@@ -192,10 +537,10 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
           </div>
         </div>
 
-        {/* ROW 2: Tổng chi phí thuần (Chưa VAT đầu vào) + 3 nhóm kế toán */}
+        {/* ROW 2: Tổng chi phí thuần (Chưa VAT đầu vào) + 3 nhóm kế toán có Drill-down */}
         <div
           data-testid={`${testIdPrefix}-row-net-cost`}
-          className={`space-y-2 ${compact ? 'px-4 py-2.5' : 'px-4 py-3'}`}
+          className={`space-y-2.5 ${compact ? 'px-4 py-2.5' : 'px-4 py-3'}`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-0.5">
@@ -213,7 +558,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
                 )}
               </div>
               <p className="text-[11px] text-slate-500 pl-7">
-                Chi phí có HĐ VAT đã loại thuế đầu vào; Tổ thợ (TNCN 10%), chi phí không HĐ, lãi vay, bảo hiểm giữ 100% thực chi.
+                Chi phí có HĐ VAT đã loại thuế đầu vào; Tổ thợ (TNCN 10%), chi phí không HĐ, lãi vay, bảo hiểm giữ 100% thực chi. Bấm vào từng nhóm bên dưới để xem bảng kê từng khoản.
               </p>
             </div>
             <div className="text-right font-mono-tabular shrink-0 whitespace-nowrap">
@@ -231,52 +576,161 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
             </div>
           </div>
 
-          {/* 3 accounting buckets */}
+          {/* 3 accounting buckets — Interactive Drill-down Triggers */}
           <div className="pl-7 grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
-              <p className="text-[10px] text-slate-500 font-medium">
-                (1) Giá vốn thi công trực tiếp
-              </p>
-              <p
-                data-testid={`${testIdPrefix}-bucket-direct`}
-                className="text-xs font-bold text-slate-800 font-mono-tabular mt-0.5"
-              >
-                {formatVND(financials.netDirectConstructionCost)}
-              </p>
-              <p className="text-[10px] text-slate-500 font-mono-tabular">
-                LN gộp:{' '}
-                <strong
-                  className={
-                    financials.grossProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+            {bucketConfigs.map((bucket) => {
+              const isSelected = expandedBucket === bucket.key;
+              const itemCount = drilldownByBucket[bucket.key].length;
+              return (
+                <button
+                  key={bucket.key}
+                  type="button"
+                  data-testid={`${testIdPrefix}-drilldown-btn-${bucket.key.toLowerCase()}`}
+                  onClick={() =>
+                    setExpandedBucket((prev) => (prev === bucket.key ? null : bucket.key))
                   }
+                  className={`text-left px-2.5 py-2 rounded-lg border transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-blue-50/90 border-blue-400 ring-1 ring-blue-300 shadow-xs'
+                      : 'bg-slate-50 hover:bg-slate-100/90 border-slate-200/90 hover:border-slate-300'
+                  }`}
                 >
-                  {formatVND(financials.grossProfit)}
-                </strong>
-              </p>
-            </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
-              <p className="text-[10px] text-slate-500 font-medium">
-                (2) Chi phí tài chính (Lãi vay / NH)
-              </p>
-              <p
-                data-testid={`${testIdPrefix}-bucket-financial`}
-                className="text-xs font-bold text-slate-800 font-mono-tabular mt-0.5"
-              >
-                {formatVND(financials.netFinancialCost)}
-              </p>
-            </div>
-            <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/80">
-              <p className="text-[10px] text-slate-500 font-medium">
-                (3) Chi phí quản lý &amp; bán hàng
-              </p>
-              <p
-                data-testid={`${testIdPrefix}-bucket-mgmt`}
-                className="text-xs font-bold text-slate-800 font-mono-tabular mt-0.5"
-              >
-                {formatVND(financials.netManagementAndSalesCost)}
-              </p>
-            </div>
+                  <div className="flex items-start justify-between gap-1">
+                    <p className="text-[10px] text-slate-600 font-semibold leading-snug">
+                      {bucket.title}
+                    </p>
+                    <span
+                      className={`inline-flex items-center gap-0.5 text-[10px] font-bold shrink-0 ${
+                        isSelected ? 'text-blue-700' : 'text-slate-500'
+                      }`}
+                    >
+                      <span>{itemCount} khoản</span>
+                      {isSelected ? (
+                        <ChevronUp className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </span>
+                  </div>
+                  <p
+                    data-testid={bucket.testId}
+                    className="text-xs font-extrabold text-slate-900 font-mono-tabular mt-1"
+                  >
+                    {formatVND(bucket.officialNetTotal)}
+                  </p>
+                  {bucket.extraLine}
+                  <p className="text-[10px] text-blue-700 font-semibold mt-1 inline-flex items-center gap-1">
+                    <ListFilter className="w-2.5 h-2.5" />
+                    <span>{isSelected ? 'Ẩn bảng kê chi tiết' : 'Xem chi tiết từng khoản'}</span>
+                  </p>
+                </button>
+              );
+            })}
           </div>
+
+          {/* Expanded Drill-down Table */}
+          {activeBucketConfig && (
+            <div
+              data-testid={`${testIdPrefix}-drilldown-panel-${activeBucketConfig.key.toLowerCase()}`}
+              className="ml-7 rounded-xl border border-blue-200 bg-white overflow-hidden shadow-xs"
+            >
+              <div className="px-3 py-2 bg-blue-50/80 border-b border-blue-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-extrabold text-blue-950">
+                    Bảng kê chi tiết: {activeBucketConfig.title} ({activeBucketItems.length} khoản)
+                  </p>
+                  <p className="text-[10px] text-blue-800/80">
+                    {financials.isCompleted
+                      ? 'Đang đối chiếu theo số liệu Thực chi đã chốt quyết toán.'
+                      : 'Đang đối chiếu theo Tổng cam kết (Thực chi + Dự chi còn phải trả).'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExpandedBucket(null)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-blue-300 bg-white hover:bg-blue-100 text-blue-900 text-[10px] font-bold cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Đóng</span>
+                </button>
+              </div>
+
+              {activeBucketItems.length === 0 ? (
+                <div className="px-3 py-4 text-center text-[11px] text-slate-500">
+                  Chưa có gói PO hoặc dòng chi phí KT-02 nào phát sinh trong nhóm này.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-72 overflow-y-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-600 uppercase">
+                      <tr>
+                        <th className="py-1.5 px-2.5 w-24">Nguồn</th>
+                        <th className="py-1.5 px-2.5">Nhà cung cấp / Nội dung chi</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap">Số tiền Gross</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap">VAT loại trừ</th>
+                        <th className="py-1.5 px-2.5 text-right whitespace-nowrap">Số tiền thuần</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeBucketItems.map((row) => (
+                        <tr key={row.id} className="hover:bg-slate-50/80">
+                          <td className="py-1.5 px-2.5 align-top">
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold font-mono-tabular whitespace-nowrap">
+                              {row.sourceBadge}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2.5 align-top">
+                            <p className="font-semibold text-slate-900 leading-snug">{row.title}</p>
+                            {row.subtitle && (
+                              <p className="text-[10px] text-slate-500 leading-snug mt-0.5">
+                                {row.subtitle}
+                                {row.taxNote ? ` · ${row.taxNote}` : ''}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-mono-tabular text-slate-700 whitespace-nowrap align-top">
+                            {formatVND(row.grossAmount)}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-mono-tabular text-emerald-700 whitespace-nowrap align-top">
+                            {row.vatDeducted > 0 ? `-${formatVND(row.vatDeducted)}` : '0 ₫'}
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-mono-tabular font-bold text-slate-900 whitespace-nowrap align-top">
+                            {formatVND(row.netAmount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-slate-50/90 border-t-2 border-slate-200 font-bold text-[11px]">
+                      <tr>
+                        <td colSpan={2} className="py-2 px-2.5 text-slate-800">
+                          Tổng cộng bảng kê ({activeBucketItems.length} khoản)
+                        </td>
+                        <td className="py-2 px-2.5 text-right font-mono-tabular text-slate-800 whitespace-nowrap">
+                          {formatVND(activeBucketSumGross)}
+                        </td>
+                        <td className="py-2 px-2.5 text-right font-mono-tabular text-emerald-800 whitespace-nowrap">
+                          {activeBucketSumVat > 0 ? `-${formatVND(activeBucketSumVat)}` : '0 ₫'}
+                        </td>
+                        <td className="py-2 px-2.5 text-right font-mono-tabular text-blue-900 whitespace-nowrap">
+                          {formatVND(activeBucketSumNet)}
+                        </td>
+                      </tr>
+                      {Math.abs(activeBucketSumNet - activeBucketConfig.officialNetTotal) > 100 && (
+                        <tr className="bg-amber-50/70 text-[10px] text-amber-900 font-semibold">
+                          <td colSpan={4} className="py-1.5 px-2.5">
+                            Tổng thuần chuẩn hạch toán trên báo cáo (bao gồm các khoản phân bổ / điều chỉnh thuế VAT theo công thức gốc)
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-mono-tabular font-extrabold whitespace-nowrap">
+                            {formatVND(activeBucketConfig.officialNetTotal)}
+                          </td>
+                        </tr>
+                      )}
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ROW 3: Lợi nhuận thuần trước thuế (EBT) */}

@@ -2361,8 +2361,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       },
     ];
 
-    if (activeStage === 'stage1_init' || activeStage === 'stage3_close') {
+    if (activeStage === 'stage1_init') {
       return [...leftContextualSubTabs, ...projectScopedExtraItems];
+    }
+    if (activeStage === 'stage3_close') {
+      return [
+        ...leftContextualSubTabs,
+        {
+          id: 'quick_po_from_stage3',
+          label: 'Đặt hàng (PO)',
+          icon: ShoppingCart,
+          badge: tabPendingCounts.purchaseOrders,
+          active: false,
+          onSelect: () => navigateToDetailTab('purchaseOrders'),
+        },
+        {
+          id: 'quick_expenses_from_stage3',
+          label: isRestrictedExpensesTabViewer(currentUser, project)
+            ? 'Tạm ứng & Chi phí'
+            : 'Chi phí (KT-02)',
+          icon: Receipt,
+          badge: tabPendingCounts.expenses,
+          active: false,
+          onSelect: () => navigateToDetailTab('expenses'),
+        },
+        ...projectScopedExtraItems,
+      ];
     }
     // For overview & stage2_exec: crisp vertical tactical action rail
     return [
@@ -2512,23 +2536,143 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER (Gọn gàng: Tên + Mã dự án + Thao tác quản trị, bỏ 4 icon giai đoạn thừa) */}
+      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER */}
       {!isPartner && activeStage !== 'client_contract' && (
         <header
           data-testid="workspace-sticky-project-header"
-          className="no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 flex items-center justify-between gap-2.5 mr-12 sm:mr-14"
+          className="no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 mr-12 sm:mr-14"
         >
-          <div className="min-w-0 flex-1">
-            <h1 className="text-base sm:text-xl md:text-2xl font-extrabold text-white tracking-tight leading-tight truncate">
-              {project.name}
-            </h1>
-            <p className="text-[11px] sm:text-xs font-mono-tabular font-extrabold text-cyan-200 tracking-wide mt-0.5 truncate">
-              {project.code}
-            </p>
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-base sm:text-xl md:text-2xl font-extrabold text-white tracking-tight leading-tight truncate">
+                {project.name}
+              </h1>
+              <p className="text-[11px] sm:text-xs font-mono-tabular font-extrabold text-cyan-200 tracking-wide mt-0.5 truncate">
+                {project.code}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {renderDirectorQuickButtons()}
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {renderDirectorQuickButtons()}
+          {/* Thanh chuyển nhanh 4 chặng: Tổng quan · 01. Chuẩn bị · 02. Thực hiện · 03. Kết thúc */}
+          <div
+            data-testid="workspace-header-stage-switcher"
+            className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/15"
+          >
+            <nav
+              aria-label="Chuyển nhanh 4 chặng dự án"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+            >
+              {(
+                [
+                  {
+                    id: 'overview' as const,
+                    label: 'Tổng quan',
+                    shortLabel: 'Tổng quan',
+                    icon: LayoutGrid,
+                    badge: 0,
+                  },
+                  {
+                    id: 'stage1_init' as const,
+                    label: '01. Chuẩn bị',
+                    shortLabel: '01. Chuẩn bị',
+                    icon: Rocket,
+                    badge: stageBadgeCounts.stage1_init,
+                  },
+                  {
+                    id: 'stage2_exec' as const,
+                    label: '02. Thực hiện (PO & Chi phí)',
+                    shortLabel: '02. Thực hiện',
+                    icon: Hammer,
+                    badge: stageBadgeCounts.stage2_exec,
+                  },
+                  {
+                    id: 'stage3_close' as const,
+                    label: '03. Kết thúc (QT & Thưởng)',
+                    shortLabel: '03. Kết thúc',
+                    icon: Flag,
+                    badge: stageBadgeCounts.stage3_close,
+                  },
+                ] as const
+              ).map((stageItem) => {
+                const Icon = stageItem.icon;
+                const isActive =
+                  !showProjectBonusModal &&
+                  !showProjectPartnersModal &&
+                  activeStage === stageItem.id;
+                return (
+                  <button
+                    key={stageItem.id}
+                    type="button"
+                    data-testid={`header-stage-btn-${stageItem.id}`}
+                    onClick={() => navigateToStage(stageItem.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
+                      isActive
+                        ? 'bg-white text-[#0f294a] border-white shadow-sm'
+                        : 'bg-white/10 hover:bg-white/20 text-blue-50 border-white/15'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isActive ? 'text-blue-700' : 'text-cyan-200'
+                      }`}
+                    />
+                    <span className="hidden md:inline">{stageItem.label}</span>
+                    <span className="md:hidden">{stageItem.shortLabel}</span>
+                    {stageItem.badge > 0 && (
+                      <span
+                        className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold font-mono-tabular ${
+                          isActive
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {stageItem.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Nút nhảy 1 chạm về Đặt hàng (PO) & Chi phí (KT-02) khi đang ở chặng khác (nhất là 03. Kết thúc) */}
+            {activeStage !== 'stage2_exec' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="header-quick-jump-po"
+                  onClick={() => navigateToDetailTab('purchaseOrders')}
+                  title="Chuyển thẳng sang Đặt hàng (PO)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-300/35 text-cyan-100 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                  <span>PO</span>
+                  {tabPendingCounts.purchaseOrders > 0 && (
+                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-tabular">
+                      {tabPendingCounts.purchaseOrders}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="header-quick-jump-expenses"
+                  onClick={() => navigateToDetailTab('expenses')}
+                  title="Chuyển thẳng sang Chi phí (KT-02)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-300/35 text-emerald-100 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <Receipt className="w-3.5 h-3.5 shrink-0" />
+                  <span>KT-02</span>
+                  {tabPendingCounts.expenses > 0 && (
+                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-tabular">
+                      {tabPendingCounts.expenses}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
         </header>
       )}
