@@ -1151,18 +1151,20 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
       : '';
 
   return {
-    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc thật chính xác File Bảng giá trị Quyết toán BOQ (Excel/PDF/Word/Ảnh — thường có các cột SLHĐ, SLTT, ĐƠN GIÁ, THÀNH GIÁ / THÀNH TIỀN, TỔNG CỘNG, nhóm công việc phát sinh như "D. CÁC CÔNG VIỆC PHÁT SINH" / "PHÁT SINH" / "VARIATION", dòng "TOTAL", "DISCOUNT" / "GIẢM GIÁ", "GRAND TOTAL") và trích xuất JSON chuẩn xác (VNĐ):
+    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc thật chính xác File Bảng giá trị Quyết toán BOQ (Excel/PDF/Word/Ảnh — thường có bảng tổng hợp gồm các nhóm A, B, C, D và 3 dòng tổng kết cuối bảng: "TOTAL" (tổng trước giảm giá), "DISCOUNT" / "GIẢM GIÁ" / "CHIẾT KHẤU", "GRAND TOTAL" / "TỔNG GIÁ TRỊ QUYẾT TOÁN") và trích xuất JSON chuẩn xác (VNĐ):
 QUY TẮC BẮT BUỘC:
-1. Chỉ tính các hạng mục có Thành tiền / Thành giá > 0 (bỏ qua dòng Optional / trống thành tiền / SLTT = 0).
-2. contractBaseSettled (đồng thời gán actualOriginalContractValue): Giá trị nghiệm thu phần Hợp đồng gốc (chưa tính các hạng mục phát sinh, chưa trừ Discount).
-3. variations: Bóc tách ĐẦY ĐỦ TẤT CẢ các hạng mục phát sinh:
-   - MỌI dòng nằm trong nhóm/mục "PHÁT SINH" / "CÁC CÔNG VIỆC PHÁT SINH" / "VARIATION" / "PHỤ LỤC" có thành tiền > 0.
-   - VÀ MỌI dòng trong toàn bảng có cột SLHĐ = 0 (hoặc để trống) nhưng SLTT > 0 và có thành tiền > 0 (VD: Làm hậu tủ, Phát sinh đèn bảng hiệu, Sơn nước trần...).
-   - Mỗi mục trả về: { code, description, contractQty, actualQty, unitPrice, adjustmentType: "INCREASE" | "DECREASE", amount (số dương VNĐ) }.
-4. totalVariationsAmount: Tổng cộng giá trị tất cả các hạng mục phát sinh (VNĐ).
-5. discountAmount (BẮT BUỘC): Giá trị giảm giá / chiết khấu quyết toán (dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU / GIẢM TRỪ QUYẾT TOÁN nếu có). Nếu trong bảng ghi số âm như "-3.552.400" hoặc "(3,552,400)", BẮT BUỘC chuyển thành số DƯƠNG VNĐ (VD: 3552400). Nếu không có dòng giảm giá mới trả về 0.
-6. grandTotalSettlement (đồng thời gán finalSettlementValue — BẮT BUỘC SAU GIẢM GIÁ): Tổng giá trị Quyết toán chốt cuối cùng (dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi đã cộng phát sinh và TRỪ discountAmount). Công thức bắt buộc: finalSettlementValue = actualOriginalContractValue + totalVariationsAmount - discountAmount. VÍ DỤ: nếu bảng có TOTAL = 373.552.400, DISCOUNT = -3.552.400, GRAND TOTAL = 370.000.000 -> bắt buộc trả về discountAmount = 3552400, grandTotalSettlement = 370000000, finalSettlementValue = 370000000 (TUYỆT ĐỐI KHÔNG lấy số TOTAL trước giảm giá 373552400).
-7. addenda: Danh sách tóm tắt các khoản phát sinh/phụ lục (có thể map trực tiếp từ variations: addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
+1. Nhận diện chính xác 3 dòng tổng kết của bảng tổng hợp:
+   - TOTAL (Tổng trước giảm giá): VD 373,552,400.
+   - DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU: VD 3,552,400 hoặc -3,552,400 hoặc (3,552,400) -> BẮT BUỘC chuyển thành số DƯƠNG VNĐ lưu vào discountAmount (VD: 3552400). Nếu không có dòng giảm giá mới trả về 0.
+   - GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN (sau giảm giá): VD 370,000,000 -> lưu vào grandTotalSettlement và finalSettlementValue = 370000000 (TUYỆT ĐỐI KHÔNG lấy số TOTAL trước giảm giá 373552400).
+2. CHỐNG CỘNG ĐÚP BREAKDOWN (CỰC KỲ QUAN TRỌNG):
+   - TUYỆT ĐỐI KHÔNG bóc tách các nhóm breakdown ("A. XÂY DỰNG NỘI THẤT", "B. THIẾT BỊ ĐIỆN", "C. QUẢN LÝ CÔNG TRÌNH", "D. CÁC CÔNG VIỆC PHÁT SINH") hay các dòng chi tiết bên dưới bảng tổng hợp thành các Phụ lục phát sinh (addenda) riêng lẻ gây cộng đúp doanh thu.
+   - Nếu TOTAL khác Giá trị Hợp đồng gốc (originalContractValue trong dữ liệu chuẩn dự án), chỉ tạo TỐI ĐA 1 mục chênh lệch quyết toán duy nhất trong addenda với amount = |TOTAL - originalContractValue| (INCREASE nếu TOTAL > originalContractValue, DECREASE nếu TOTAL < originalContractValue) sao cho: originalContractValue + totalAddendaAmount - discountAmount === finalSettlementValue (VD: 370,000,000). Nếu TOTAL bằng Giá trị HĐ gốc thì addenda = [] và totalVariationsAmount = 0.
+3. contractBaseSettled (đồng thời gán actualOriginalContractValue): Giá trị Hợp đồng gốc (hoặc TOTAL trước giảm giá nếu chưa có HĐ gốc), KHÔNG BAO GIỜ gộp đúp cùng addenda.
+4. variations: Để mảng rỗng [] hoặc tối đa 1 mục chênh lệch quyết toán duy nhất khớp với addenda để không cộng đúp breakdown.
+5. totalVariationsAmount: Tổng chênh lệch quyết toán (= TOTAL - actualOriginalContractValue, bằng 0 nếu không có chênh lệch).
+6. discountAmount (BẮT BUỘC): Số dương VNĐ của dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU (VD: 3552400).
+7. grandTotalSettlement & finalSettlementValue (BẮT BUỘC SAU GIẢM GIÁ): Phải đúng bằng dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi trừ discountAmount (VD: 370000000). Công thức bắt buộc: actualOriginalContractValue + totalVariationsAmount - discountAmount === finalSettlementValue.
 8. retainedWarrantyAmount, alreadyPaidByClient, remainingPayable: các số liệu bảo hành giữ lại, đã thanh toán, còn phải thu nếu có trong bảng (mặc định 0).
 9. extractedText: toàn văn nội dung bảng quyết toán trình bày rõ dạng bảng (dùng "|" phân tách cột).
 10. discrepancies: các điểm sai lệch công thức từng dòng (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), lệch so với HĐ gốc / BOQ, đối chiếu tổng 3 sheet ("New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet" ↔ cột DIFFERENCE/Chênh lệch vs sheet "Phát sinh"), VÀ kiểm tra chéo đồng nhất ĐƠN GIÁ trong CÙNG 1 SHEET (SL > 0, cùng ĐVT chuẩn hóa pcs/cái, set/bộ, m2/sqm, md/lm, REMARKS trống hoặc giống nhau; không bắt dòng SL = 0, khác màu/vật liệu hay khác sheet): báo khi trùng EN+VI+REMARKS mà khác giá, VÀ BẮT BUỘC báo HIGH khi 2 dòng cùng gốc tên thiết bị/vật tư chính (kể cả có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) lệch đơn giá từ 5 lần trở lên (đặc biệt 10 lần như 410,000 vs 41,000). Nếu đầu vào có "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi location đúng dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]) của cả 2 dòng.
@@ -9366,15 +9368,16 @@ async function parseExcelBoqSettlementDeterministic(
           (foundUnitPrice !== -1 ? 1 : 0) +
           (foundAmounts.length > 0 ? 2 : 0);
 
-        if (matchedSignals >= 4) {
+        if (matchedSignals >= 4 || (foundDesc !== -1 && foundAmounts.length > 0 && headerRowIdx === -1)) {
           headerRowIdx = r;
           sttCol = foundStt;
           descCol = foundDesc;
           slhdCol = foundSlhd;
           slttCol = foundSltt;
           unitPriceCol = foundUnitPrice;
+          amountCols.length = 0;
           amountCols.push(...foundAmounts);
-          break;
+          if (matchedSignals >= 4) break;
         }
       }
 
@@ -9604,13 +9607,7 @@ async function parseExcelBoqSettlementDeterministic(
         }
       }
 
-      const sumVariations = variations.reduce(
-        (sum, v) => sum + (v.adjustmentType === 'DECREASE' ? -v.amount : v.amount),
-        0
-      );
-      const effectiveVariationsTotal =
-        variations.length > 0 ? sumVariations : variationSectionSubtotal;
-
+      // Đồng bộ chuẩn 3 dòng TOTAL / DISCOUNT / GRAND TOTAL (chống cộng đúp các nhóm breakdown A/B/C/D)
       if (discountAmount > 0 && totalBeforeDiscount > 0) {
         if (
           grandTotalSettlement === 0 ||
@@ -9618,39 +9615,48 @@ async function parseExcelBoqSettlementDeterministic(
         ) {
           grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
         }
+      } else if (grandTotalSettlement > 0 && discountAmount > 0 && totalBeforeDiscount === 0) {
+        totalBeforeDiscount = grandTotalSettlement + discountAmount;
       } else if (grandTotalSettlement === 0 && totalBeforeDiscount > 0) {
         grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
       }
 
-      let contractBaseSettled = baseSectionsSubtotal;
-      if (contractBaseSettled <= 0) {
-        if (totalBeforeDiscount > 0) {
-          contractBaseSettled = Math.max(0, totalBeforeDiscount - effectiveVariationsTotal);
-        } else if (grandTotalSettlement > 0) {
-          contractBaseSettled = Math.max(
-            0,
-            grandTotalSettlement + discountAmount - effectiveVariationsTotal
-          );
-        }
-      }
+      const resolvedTotalBeforeDiscount =
+        totalBeforeDiscount > 0
+          ? totalBeforeDiscount
+          : grandTotalSettlement > 0
+          ? grandTotalSettlement + discountAmount
+          : 0;
+
+      // KHÔNG bóc tách các nhóm breakdown (A, B, C, D) hay dòng chi tiết bên dưới bảng tổng hợp thành variations/addenda gây cộng đúp
+      const contractBaseSettled =
+        resolvedTotalBeforeDiscount > 0
+          ? resolvedTotalBeforeDiscount
+          : baseSectionsSubtotal > 0
+          ? baseSectionsSubtotal
+          : grandTotalSettlement;
 
       const sheetScore =
-        (grandTotalSettlement > 0 ? 5 : 0) +
-        (totalBeforeDiscount > 0 ? 3 : 0) +
-        (discountAmount > 0 ? 2 : 0) +
-        (variations.length > 0 ? 4 + Math.min(variations.length, 10) : 0) +
-        (slhdCol !== -1 && slttCol !== -1 ? 4 : 0) +
-        (/(QUYET TOAN|SETTLEMENT|BOQ|TONG HOP)/.test(normalizeHeaderCell(sheetName)) ? 3 : 0);
+        (grandTotalSettlement > 0 ? 6 : 0) +
+        (resolvedTotalBeforeDiscount > 0 ? 4 : 0) +
+        (discountAmount > 0 ? 5 : 0) +
+        (slhdCol !== -1 && slttCol !== -1 ? 3 : 0) +
+        (/(QUYET TOAN|SETTLEMENT|BOQ|TONG HOP|SUMMARY)/.test(normalizeHeaderCell(sheetName))
+          ? 4
+          : 0);
 
-      if (sheetScore > bestScore && (grandTotalSettlement > 0 || contractBaseSettled > 0 || variations.length > 0)) {
+      if (
+        sheetScore > bestScore &&
+        (grandTotalSettlement > 0 || resolvedTotalBeforeDiscount > 0 || contractBaseSettled > 0)
+      ) {
         bestScore = sheetScore;
         bestResult = {
           contractBaseSettled: Math.round(contractBaseSettled),
-          variations,
-          totalVariationsAmount: Math.round(effectiveVariationsTotal),
+          variations: [],
+          totalVariationsAmount: 0,
           discountAmount: Math.round(discountAmount),
           grandTotalSettlement: Math.round(grandTotalSettlement),
-          totalBeforeDiscount: Math.round(totalBeforeDiscount),
+          totalBeforeDiscount: Math.round(resolvedTotalBeforeDiscount),
           extractedText: textLines.join('\n'),
         };
       }
@@ -9723,84 +9729,7 @@ export async function parseSettlementReport(
     };
   }
 
-  // 3. Chuẩn hóa danh sách phát sinh từ AI
-  const aiVariations: ParsedSettlementVariationItem[] = [];
-  if (aiData && Array.isArray(aiData.variations)) {
-    for (let idx = 0; idx < aiData.variations.length; idx++) {
-      const raw = aiData.variations[idx];
-      if (!raw || typeof raw !== 'object') continue;
-      const rec = raw as Record<string, unknown>;
-      const amt = Math.round(Math.abs(parseFlexibleVndNumber(rec.amount)));
-      if (amt <= 0) continue;
-      const desc =
-        typeof rec.description === 'string' && rec.description.trim()
-          ? rec.description.trim()
-          : `Hạng mục phát sinh #${idx + 1}`;
-      aiVariations.push({
-        code:
-          typeof rec.code === 'string' && rec.code.trim()
-            ? rec.code.trim()
-            : `PS-${String(idx + 1).padStart(2, '0')}`,
-        description: desc,
-        contractQty: parseCellNumberOrNull(rec.contractQty) ?? undefined,
-        actualQty: parseCellNumberOrNull(rec.actualQty) ?? undefined,
-        unitPrice: parseCellNumberOrNull(rec.unitPrice) ?? undefined,
-        adjustmentType: rec.adjustmentType === 'DECREASE' ? 'DECREASE' : 'INCREASE',
-        amount: amt,
-      });
-    }
-  }
-
-  const aiLegacyAddenda: ParsedSettlementVariationItem[] = [];
-  if (aiData && Array.isArray(aiData.addenda)) {
-    for (let idx = 0; idx < aiData.addenda.length; idx++) {
-      const raw = aiData.addenda[idx];
-      if (!raw || typeof raw !== 'object') continue;
-      const rec = raw as Record<string, unknown>;
-      const amt = Math.round(Math.abs(parseFlexibleVndNumber(rec.amount)));
-      if (amt <= 0) continue;
-      aiLegacyAddenda.push({
-        code:
-          typeof rec.addendumNumber === 'string' && rec.addendumNumber.trim()
-            ? rec.addendumNumber.trim()
-            : `PL-${String(idx + 1).padStart(2, '0')}`,
-        description:
-          typeof rec.description === 'string' && rec.description.trim()
-            ? rec.description.trim()
-            : `Phát sinh #${idx + 1}`,
-        adjustmentType: rec.adjustmentType === 'DECREASE' ? 'DECREASE' : 'INCREASE',
-        amount: amt,
-      });
-    }
-  }
-
-  const aiParsedVariations = aiVariations.length > 0 ? aiVariations : aiLegacyAddenda;
-
-  // Chọn bộ variations đầy đủ nhất: nếu Excel BOQ đọc được nhiều dòng phát sinh (SLHĐ=0, SLTT>0 & nhóm PHÁT SINH) hơn AI hoặc AI bỏ sót -> ưu tiên Excel BOQ
-  const variations: ParsedSettlementVariationItem[] =
-    excelBoq &&
-    excelBoq.variations.length > 0 &&
-    (aiParsedVariations.length === 0 ||
-      excelBoq.variations.length >= aiParsedVariations.length)
-      ? excelBoq.variations
-      : aiParsedVariations;
-
-  const computedVariationsNet = variations.reduce(
-    (sum, item) => sum + (item.adjustmentType === 'DECREASE' ? -item.amount : item.amount),
-    0
-  );
-
-  const aiTotalVariations = aiData
-    ? Math.round(parseFlexibleVndNumber(aiData.totalVariationsAmount))
-    : 0;
-  const totalVariationsAmount =
-    variations.length > 0
-      ? computedVariationsNet
-      : aiTotalVariations !== 0
-      ? aiTotalVariations
-      : excelBoq?.totalVariationsAmount ?? 0;
-
-  // Quét xác định dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU & GRAND TOTAL trên văn bản (hỗ trợ cả PDF/Word/OCR/Excel)
+  // 3. Quét xác định 3 dòng tổng kết TOTAL / DISCOUNT / GRAND TOTAL trên văn bản (hỗ trợ cả Excel/PDF/Word/OCR)
   const rawSettlementTextForDiscount =
     inputDocText ||
     excelBoq?.extractedText ||
@@ -9878,6 +9807,54 @@ export async function parseSettlementReport(
       ? textDetectedGrandTotal
       : aiGrandTotal || textDetectedGrandTotal;
 
+  let totalBeforeDiscount =
+    excelBoq && excelBoq.totalBeforeDiscount > 0
+      ? excelBoq.totalBeforeDiscount
+      : textDetectedTotalBeforeDiscount > 0
+      ? textDetectedTotalBeforeDiscount
+      : grandTotalSettlement > 0
+      ? grandTotalSettlement + discountAmount
+      : 0;
+
+  // Khóa chặt quan hệ TOTAL - DISCOUNT = GRAND TOTAL (VD: 373,552,400 - 3,552,400 = 370,000,000)
+  if (discountAmount > 0) {
+    if (
+      totalBeforeDiscount > 0 &&
+      (grandTotalSettlement === 0 || Math.abs(grandTotalSettlement - totalBeforeDiscount) <= 1000)
+    ) {
+      grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
+    } else if (grandTotalSettlement > 0 && totalBeforeDiscount === 0) {
+      totalBeforeDiscount = grandTotalSettlement + discountAmount;
+    } else if (
+      grandTotalSettlement > 0 &&
+      totalBeforeDiscount > 0 &&
+      Math.abs(totalBeforeDiscount - discountAmount - grandTotalSettlement) > 1000
+    ) {
+      totalBeforeDiscount = grandTotalSettlement + discountAmount;
+    }
+  } else if (grandTotalSettlement === 0 && totalBeforeDiscount > 0) {
+    grandTotalSettlement = totalBeforeDiscount;
+  } else if (totalBeforeDiscount === 0 && grandTotalSettlement > 0) {
+    totalBeforeDiscount = grandTotalSettlement;
+  }
+
+  const finalSettlementValue = Math.max(0, Math.round(grandTotalSettlement));
+
+  // CHỐNG CỘNG ĐÚP BREAKDOWN (A, B, C, D):
+  // Tuyệt đối không bóc tách từng nhóm breakdown hoặc dòng chi tiết bên dưới bảng tổng hợp thành phụ lục riêng lẻ.
+  // Nếu TOTAL khác Giá trị HĐ gốc (originalContractValue), chỉ tạo TỐI ĐA 1 mục chênh lệch quyết toán duy nhất = TOTAL - originalContractValue
+  // sao cho: originalContractValue + totalAddendaAmount - discountAmount === finalSettlementValue.
+  const projectOriginalContractValue = project
+    ? Math.max(
+        0,
+        Math.round(
+          Number(project.clientPaymentTerms?.actualOriginalContractValue ?? 0) ||
+            Number(project.contractValue ?? 0) ||
+            0
+        )
+      )
+    : 0;
+
   const aiContractBase = aiData
     ? Math.max(
         0,
@@ -9888,58 +9865,36 @@ export async function parseSettlementReport(
       )
     : 0;
 
-  let contractBaseSettled =
-    aiContractBase > 0 ? aiContractBase : excelBoq?.contractBaseSettled ?? 0;
+  const contractBaseSettled =
+    projectOriginalContractValue > 0
+      ? projectOriginalContractValue
+      : totalBeforeDiscount > 0
+      ? totalBeforeDiscount
+      : aiContractBase > 0
+      ? aiContractBase
+      : finalSettlementValue + discountAmount;
 
-  // Nếu AI trả contractBaseSettled bằng luôn grandTotal dù có phát sinh/giảm giá, tính lại từ Excel BOQ hoặc ngược từ GRAND TOTAL
-  if (
-    grandTotalSettlement > 0 &&
-    (contractBaseSettled === 0 ||
-      (Math.abs(contractBaseSettled - grandTotalSettlement) <= 1000 &&
-        (totalVariationsAmount !== 0 || discountAmount > 0)))
-  ) {
-    if (excelBoq && excelBoq.contractBaseSettled > 0) {
-      contractBaseSettled = excelBoq.contractBaseSettled;
-    } else if (textDetectedTotalBeforeDiscount > 0 && discountAmount > 0) {
-      contractBaseSettled = Math.max(0, textDetectedTotalBeforeDiscount - totalVariationsAmount);
-    } else {
-      contractBaseSettled = Math.max(
-        0,
-        grandTotalSettlement + discountAmount - totalVariationsAmount
-      );
-    }
-  }
+  const settlementDelta =
+    contractBaseSettled > 0 && totalBeforeDiscount > 0
+      ? Math.round(totalBeforeDiscount - contractBaseSettled)
+      : 0;
 
-  // Khóa 100% cơ chế tự động trừ Discount: finalSettlementValue = actualOriginalContractValue + totalAddendaAmount - discountAmount
-  const computedAfterDiscount = Math.max(
-    0,
-    contractBaseSettled + totalVariationsAmount - discountAmount
-  );
-  if (discountAmount > 0) {
-    const preDiscountSum = contractBaseSettled + totalVariationsAmount;
-    if (
-      grandTotalSettlement > 0 &&
-      preDiscountSum > 0 &&
-      Math.abs(grandTotalSettlement - preDiscountSum) <= 1000
-    ) {
-      grandTotalSettlement = computedAfterDiscount;
-    } else if (
-      grandTotalSettlement > 0 &&
-      textDetectedTotalBeforeDiscount > 0 &&
-      Math.abs(grandTotalSettlement - textDetectedTotalBeforeDiscount) <= 1000
-    ) {
-      grandTotalSettlement = Math.max(0, textDetectedTotalBeforeDiscount - discountAmount);
-    }
-  }
+  const variations: ParsedSettlementVariationItem[] =
+    Math.abs(settlementDelta) > 1000
+      ? [
+          {
+            code: 'QT-CL-01',
+            description:
+              settlementDelta > 0
+                ? 'Chênh lệch tăng quyết toán so với HĐ gốc (TOTAL - HĐ gốc)'
+                : 'Chênh lệch giảm quyết toán so với HĐ gốc (TOTAL - HĐ gốc)',
+            adjustmentType: settlementDelta > 0 ? 'INCREASE' : 'DECREASE',
+            amount: Math.abs(settlementDelta),
+          },
+        ]
+      : [];
 
-  const finalSettlementValue =
-    discountAmount > 0 && contractBaseSettled > 0
-      ? grandTotalSettlement > 0 && Math.abs(grandTotalSettlement - computedAfterDiscount) <= 1000
-        ? grandTotalSettlement
-        : computedAfterDiscount
-      : grandTotalSettlement > 0
-      ? grandTotalSettlement
-      : computedAfterDiscount;
+  const totalVariationsAmount = variations.length > 0 ? settlementDelta : 0;
 
   const retainedWarrantyAmount = aiData
     ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.retainedWarrantyAmount)))
@@ -9952,7 +9907,7 @@ export async function parseSettlementReport(
     : 0;
 
   const addenda = variations.map((v, idx) => ({
-    addendumNumber: v.code || `PS-${String(idx + 1).padStart(2, '0')}`,
+    addendumNumber: v.code || `QT-CL-${String(idx + 1).padStart(2, '0')}`,
     description: v.description,
     adjustmentType: v.adjustmentType,
     amount: Math.abs(v.amount),

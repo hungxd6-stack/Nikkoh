@@ -3127,7 +3127,9 @@ export default function App() {
     if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
       return { ok: false, error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền cập nhật số liệu quyết toán thưởng.' };
     }
-    const existing = state.projects.find((p) => p.id === projectId);
+    const existing =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!existing) {
       return { ok: false, error: 'Không tìm thấy dự án.' };
     }
@@ -3141,6 +3143,7 @@ export default function App() {
       ...existing,
       bonusSettlement: refreshed,
     };
+    latestProjectsByIdRef.current[projectId] = updatedProject;
     const dbRes = await updateDuAnDirect(updatedProject);
     if (!dbRes.ok) {
       return { ok: false, error: dbRes.error || 'Không thể lưu số liệu quyết toán lên Supabase.' };
@@ -3261,15 +3264,11 @@ export default function App() {
         error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền cấu hình Quỹ thưởng & Ngưỡng lợi nhuận.',
       };
     }
-    const existing = state.projects.find((p) => p.id === projectId);
+    const existing =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!existing) {
       return { ok: false, error: 'Không tìm thấy dự án.' };
-    }
-    if (existing.bonusSettlement?.status === 'PAID') {
-      return {
-        ok: false,
-        error: 'Dự án đã xác nhận Đã chi thưởng, không thể thay đổi cấu hình thưởng.',
-      };
     }
     const clampPct = (val: number) =>
       Math.min(100, Math.max(0, Math.round(val * 100) / 100));
@@ -3304,6 +3303,7 @@ export default function App() {
     if (!dbRes.ok) {
       return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình quỹ thưởng lên Supabase.' };
     }
+    latestProjectsByIdRef.current[projectId] = updatedProject;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
@@ -7953,20 +7953,62 @@ export default function App() {
     reason: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
-    const result = applyDirectPenaltyAdjustment(target, currentUser, state.users, amount, reason);
+    const isSuperAdminClosedUnlock =
+      currentUser.role === 'SUPER_ADMIN' &&
+      (target.stage === 'COMPLETED' || target.bonusSettlement?.status === 'PAID');
+
+    const targetForAdjust: Project = isSuperAdminClosedUnlock
+      ? {
+          ...target,
+          stage: 'IN_EXECUTION',
+          bonusSettlement: undefined,
+        }
+      : target;
+
+    const result = applyDirectPenaltyAdjustment(
+      targetForAdjust,
+      currentUser,
+      state.users,
+      amount,
+      reason
+    );
     if (!result.ok || !result.project) {
       return { ok: false, error: result.error };
     }
 
-    const dbRes = await updateDuAnDirect(result.project);
+    const restoredProject: Project = isSuperAdminClosedUnlock
+      ? {
+          ...result.project,
+          stage: target.stage,
+        }
+      : result.project;
+
+    const recalculatedSettlement =
+      target.bonusSettlement || isProjectBonusSettled(restoredProject)
+        ? buildProjectBonusSettlement(
+            restoredProject,
+            state.users,
+            { id: currentUser.id, name: currentUser.name },
+            target.bonusSettlement?.generatedAt || new Date().toISOString()
+          )
+        : undefined;
+
+    const updatedProj: Project = {
+      ...restoredProject,
+      ...(recalculatedSettlement ? { bonusSettlement: recalculatedSettlement } : {}),
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) {
       return dbRes;
     }
 
-    const updatedProj = result.project;
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -10298,7 +10340,7 @@ export default function App() {
       return f;
     });
 
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...result.project,
       contractManagement: {
         ...existingCm,
@@ -10309,6 +10351,18 @@ export default function App() {
         updatedAt: syncedAt,
         updatedByName: currentUser.name,
       },
+    };
+    const recalculatedSettlement = isProjectBonusSettled(baseUpdatedProj)
+      ? buildProjectBonusSettlement(
+          baseUpdatedProj,
+          state.users,
+          { id: currentUser.id, name: currentUser.name },
+          baseUpdatedProj.bonusSettlement?.generatedAt || syncedAt
+        )
+      : baseUpdatedProj.bonusSettlement;
+    const updatedProj: Project = {
+      ...baseUpdatedProj,
+      ...(recalculatedSettlement ? { bonusSettlement: recalculatedSettlement } : {}),
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) {
