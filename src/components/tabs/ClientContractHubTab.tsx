@@ -2943,8 +2943,84 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     onKbChanged();
   };
 
+  const [draggingZone, setDraggingZone] = useState<'legal' | 'templates' | 'notice' | null>(null);
+  const templateFileInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasDraggedFiles = (e: React.DragEvent): boolean =>
+    Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+  const createZoneDragHandlers = (
+    zone: 'legal' | 'templates' | 'notice',
+    disabled: boolean,
+    onFiles: (files: FileList) => void
+  ) => ({
+    onDragEnter: (e: React.DragEvent) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!disabled) setDraggingZone(zone);
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!hasDraggedFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = disabled ? 'none' : 'copy';
+      if (!disabled && draggingZone !== zone) setDraggingZone(zone);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setDraggingZone((prev) => (prev === zone ? null : prev));
+      }
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDraggingZone(null);
+      if (!disabled && e.dataTransfer.files?.length) {
+        onFiles(e.dataTransfer.files);
+      }
+    },
+  });
+
+  const legalDragHandlers = createZoneDragHandlers('legal', uploadingLegalDoc, (files) => {
+    const f = files[0];
+    if (f) void handleUploadLegalDoc(f);
+  });
+
+  const templatesDragHandlers = createZoneDragHandlers(
+    'templates',
+    uploadingTemplateDocs,
+    (files) => {
+      void handleUploadStandardTemplates(files);
+    }
+  );
+
+  const noticeDragHandlers = createZoneDragHandlers('notice', uploadingChangeNotice, (files) => {
+    const list = Array.from(files);
+    void (async () => {
+      for (const f of list) {
+        await handleUploadChangeNotice(f);
+      }
+    })();
+  });
+
   return (
-    <div className="space-y-4" data-testid="contract-data-view">
+    <div
+      className="space-y-4"
+      data-testid="contract-data-view"
+      onDragOver={(e) => {
+        if (hasDraggedFiles(e)) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (hasDraggedFiles(e)) {
+          e.preventDefault();
+          setDraggingZone(null);
+        }
+      }}
+    >
       {(dataNotice || dataProgressMsg) && (
         <div
           className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center gap-2 ${
@@ -2967,7 +3043,28 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       )}
 
       {/* Mục 1 — Thông tin Pháp nhân Chủ đầu tư */}
-      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+      <section
+        data-testid="data-legal-dropzone"
+        {...legalDragHandlers}
+        className={`relative rounded-2xl bg-white overflow-hidden shadow-xs transition-all ${
+          draggingZone === 'legal'
+            ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-200/70 bg-blue-50/40'
+            : 'border border-slate-200'
+        }`}
+      >
+        {draggingZone === 'legal' && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-blue-50/90 backdrop-blur-[1px] border-2 border-dashed border-blue-500 rounded-2xl p-6 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shadow-xs">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="text-sm font-extrabold text-blue-900">
+              Thả file vào đây để tự động tải lên...
+            </div>
+            <div className="text-xs font-semibold text-blue-700">
+              AI sẽ tự đọc Hợp đồng cũ / ĐKKD và điền thông tin pháp nhân Chủ đầu tư
+            </div>
+          </div>
+        )}
         <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Building2 className="w-4 h-4 text-slate-700" />
@@ -3296,7 +3393,28 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       </section>
 
       {/* Mục 2 — Kho Form Biểu Mẫu Chuẩn của CĐT */}
-      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+      <section
+        data-testid="data-templates-dropzone"
+        {...templatesDragHandlers}
+        className={`relative rounded-2xl bg-white overflow-hidden shadow-xs transition-all ${
+          draggingZone === 'templates'
+            ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-200/70 bg-blue-50/40'
+            : 'border border-slate-200'
+        }`}
+      >
+        {draggingZone === 'templates' && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-blue-50/90 backdrop-blur-[1px] border-2 border-dashed border-blue-500 rounded-2xl p-6 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shadow-xs">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="text-sm font-extrabold text-blue-900">
+              Thả file vào đây để tự động tải lên...
+            </div>
+            <div className="text-xs font-semibold text-blue-700">
+              Hỗ trợ kéo thả cùng lúc nhiều file mẫu chuẩn (.docx, .xlsx, .pdf, ảnh) &amp; tự lưu lên Supabase
+            </div>
+          </div>
+        )}
         <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
@@ -3305,7 +3423,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
                 2. Kho Form Biểu Mẫu Chuẩn ({clientRefKnowledge.samples.length})
               </h2>
               <p className="text-[11px] text-slate-500">
-                Tự tổng hợp mẫu đã duyệt từ dự án trước của cùng CĐT và nạp thêm file mẫu chuẩn (HĐ cũ, ĐNTT, BB nghiệm thu, Quyết toán...).
+                Tự tổng hợp mẫu đã duyệt từ dự án trước của cùng CĐT và nạp thêm file mẫu chuẩn (kéo thả trực tiếp nhiều file vào khung bên dưới).
               </p>
             </div>
           </div>
@@ -3321,6 +3439,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             )}
             <span>📤 Upload file mẫu chuẩn</span>
             <input
+              ref={templateFileInputRef}
               type="file"
               multiple
               accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
@@ -3334,37 +3453,55 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           </label>
         </div>
 
-        <div className="p-4">
+        <div className="p-4 space-y-3">
           {clientRefKnowledge.samples.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-8 text-center text-xs text-slate-500">
-              Chưa có biểu mẫu chuẩn nào cho CĐT này. Bấm <strong>Upload file mẫu chuẩn</strong> để nạp hồ sơ tham chiếu.
+            <div
+              onClick={() => {
+                if (!uploadingTemplateDocs) templateFileInputRef.current?.click();
+              }}
+              className="rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-400 hover:bg-blue-50/30 py-8 px-4 text-center text-xs text-slate-500 transition-colors cursor-pointer"
+            >
+              <Upload className="w-5 h-5 mx-auto mb-1.5 text-slate-400" />
+              <div>
+                Chưa có biểu mẫu chuẩn nào cho CĐT này. <strong>Kéo thả nhiều file vào đây</strong> (.docx, .xlsx, .pdf, ảnh) hoặc bấm <strong>Upload file mẫu chuẩn</strong>.
+              </div>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-              {clientRefKnowledge.samples.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white hover:bg-slate-50 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900 truncate">{doc.title}</div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {doc.stageLabel || doc.phase} · {doc.sourceLabel}
+            <>
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                {clientRefKnowledge.samples.map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white hover:bg-slate-50 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-slate-900 truncate">{doc.title}</div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {doc.stageLabel || doc.phase} · {doc.sourceLabel}
+                      </div>
                     </div>
+                    {doc.fileUrl && (
+                      <a
+                        href={doc.fileUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
+                      >
+                        <Download className="w-3 h-3" /> Mở tệp
+                      </a>
+                    )}
                   </div>
-                  {doc.fileUrl && (
-                    <a
-                      href={doc.fileUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
-                    >
-                      <Download className="w-3 h-3" /> Mở tệp
-                    </a>
-                  )}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              <div
+                onClick={() => {
+                  if (!uploadingTemplateDocs) templateFileInputRef.current?.click();
+                }}
+                className="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/30 hover:bg-emerald-50/70 hover:border-blue-400 px-3.5 py-2.5 text-center text-[11px] font-semibold text-slate-600 transition-colors cursor-pointer"
+              >
+                + Kéo thả thêm nhiều file mẫu chuẩn (.docx, .xlsx, .pdf, ảnh) vào bất kỳ vị trí nào trong khung này hoặc bấm để chọn tệp
+              </div>
+            </>
           )}
 
           {(matchedPartner?.referenceStandards?.length ?? 0) > 0 && (
@@ -3383,7 +3520,28 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       </section>
 
       {/* Mục 3 — Công văn / Thông báo thay đổi từ CĐT */}
-      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+      <section
+        data-testid="data-notice-dropzone"
+        {...noticeDragHandlers}
+        className={`relative rounded-2xl bg-white overflow-hidden shadow-xs transition-all ${
+          draggingZone === 'notice'
+            ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-200/70 bg-blue-50/40'
+            : 'border border-slate-200'
+        }`}
+      >
+        {draggingZone === 'notice' && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-blue-50/90 backdrop-blur-[1px] border-2 border-dashed border-blue-500 rounded-2xl p-6 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shadow-xs">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="text-sm font-extrabold text-blue-900">
+              Thả file vào đây để tự động tải lên...
+            </div>
+            <div className="text-xs font-semibold text-blue-700">
+              Tự động đọc ngày hiệu lực, tóm tắt thay đổi và lưu công văn vào kho Supabase
+            </div>
+          </div>
+        )}
         <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-600" />
@@ -3408,6 +3566,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             )}
             <span>📤 Upload file công văn</span>
             <input
+              ref={noticeFileInputRef}
               type="file"
               accept=".docx,.doc,.pdf,.txt,image/*"
               disabled={uploadingChangeNotice}
@@ -3423,8 +3582,16 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
 
         <div className="p-4">
           {sortedChangeNotices.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-8 text-center text-xs text-slate-500">
-              Chưa có công văn / thông báo thay đổi nào. Khi CĐT đổi người ký, MST, STK hoặc địa chỉ, hãy tải lên tại đây.
+            <div
+              onClick={() => {
+                if (!uploadingChangeNotice) noticeFileInputRef.current?.click();
+              }}
+              className="rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-400 hover:bg-blue-50/30 py-8 px-4 text-center text-xs text-slate-500 transition-colors cursor-pointer"
+            >
+              <Upload className="w-5 h-5 mx-auto mb-1.5 text-slate-400" />
+              <div>
+                Chưa có công văn / thông báo thay đổi nào. <strong>Kéo thả file công văn vào đây</strong> hoặc bấm tải lên khi CĐT đổi người ký, MST, STK hoặc địa chỉ.
+              </div>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -3482,6 +3649,14 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
                   </div>
                 </div>
               ))}
+              <div
+                onClick={() => {
+                  if (!uploadingChangeNotice) noticeFileInputRef.current?.click();
+                }}
+                className="rounded-xl border border-dashed border-amber-300 bg-amber-50/30 hover:bg-amber-50/70 hover:border-blue-400 px-3.5 py-2.5 text-center text-[11px] font-semibold text-slate-600 transition-colors cursor-pointer"
+              >
+                + Kéo thả thêm file công văn thay đổi vào khung này để tự động đọc ngày hiệu lực &amp; lưu vào kho
+              </div>
             </div>
           )}
         </div>
@@ -4127,7 +4302,54 @@ const BatchCrossCheckWorkspace: React.FC<BatchCrossCheckWorkspaceProps> = ({
       {/* Bố cục 2 cột: Cột trái 38% (Upload hàng loạt + nút CHECK) | Cột phải 62% (Bảng lỗi 4 cột) */}
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,38%)_minmax(0,62%)] gap-4 items-start">
         {/* CỘT TRÁI (38%): Vùng Upload hàng loạt + Danh sách file + 1 nút CHECK */}
-        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs flex flex-col">
+        <div
+          onDragEnter={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!isChecking) setIsDragging(true);
+          }}
+          onDragOver={(e) => {
+            if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = isChecking ? 'none' : 'copy';
+            if (!isChecking) setIsDragging(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragging(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsDragging(false);
+            if (!isChecking && e.dataTransfer.files?.length) {
+              addFilesToQueue(e.dataTransfer.files);
+            }
+          }}
+          className={`relative min-w-0 rounded-2xl bg-white overflow-hidden shadow-xs flex flex-col transition-all ${
+            isDragging
+              ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-200/70'
+              : 'border border-slate-200'
+          }`}
+        >
+          {isDragging && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-blue-50/92 backdrop-blur-[1px] border-2 border-dashed border-blue-500 rounded-2xl p-6 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center shadow-xs">
+                <Upload className="w-6 h-6" />
+              </div>
+              <div className="text-sm font-extrabold text-blue-900">
+                Thả file vào đây để tự động tải lên...
+              </div>
+              <div className="text-xs font-semibold text-blue-700">
+                Tự động thêm tất cả file vào danh sách kiểm tra chéo
+              </div>
+            </div>
+          )}
           <div className="px-4 py-3 bg-indigo-950 text-white flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-xs font-extrabold">
               <Upload className="w-4 h-4 text-indigo-300" />
@@ -4149,26 +4371,11 @@ const BatchCrossCheckWorkspace: React.FC<BatchCrossCheckWorkspaceProps> = ({
               onClick={() => {
                 if (!isChecking) fileInputRef.current?.click();
               }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (!isChecking) setIsDragging(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-                if (!isChecking && e.dataTransfer.files?.length) {
-                  addFilesToQueue(e.dataTransfer.files);
-                }
-              }}
               className={`rounded-xl border-2 border-dashed px-4 py-5 text-center transition-all ${
                 isChecking
                   ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
                   : isDragging
-                  ? 'border-indigo-500 bg-indigo-50/90 scale-[0.995] cursor-pointer'
+                  ? 'border-blue-500 bg-blue-50/90 scale-[0.995] cursor-pointer'
                   : 'border-indigo-300 bg-indigo-50/35 hover:bg-indigo-50/70 hover:border-indigo-500 cursor-pointer'
               }`}
             >
@@ -5125,10 +5332,30 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     }
   };
 
+  // Chống mở nhầm file lên tab trình duyệt khi người dùng lỡ kéo thả lệch ra ngoài vùng thả
+  useEffect(() => {
+    const preventFileDropNav = (e: DragEvent) => {
+      if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', preventFileDropNav);
+    window.addEventListener('drop', preventFileDropNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileDropNav);
+      window.removeEventListener('drop', preventFileDropNav);
+    };
+  }, []);
+
   const activeChangeNoticesCount = matchedPartner?.changeNotices?.length ?? 0;
 
   return (
-    <div className="space-y-4" data-testid="standalone-doc-check-hub">
+    <div
+      className="space-y-4"
+      data-testid="standalone-doc-check-hub"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+    >
       {/* Thanh quay lại + Chọn nhanh CĐT / + CĐT mới + 2 nút DATA | CHECK */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5715,8 +5942,28 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     },
   ];
 
+  // Chống mở nhầm file lên tab trình duyệt khi kéo thả lệch ra ngoài ô thả
+  useEffect(() => {
+    const preventFileDropNav = (e: DragEvent) => {
+      if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', preventFileDropNav);
+    window.addEventListener('drop', preventFileDropNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileDropNav);
+      window.removeEventListener('drop', preventFileDropNav);
+    };
+  }, []);
+
   return (
-    <div className="space-y-4" data-testid="client-contract-hub-tab">
+    <div
+      className="space-y-4"
+      data-testid="client-contract-hub-tab"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+    >
       {/* Header + 3 chế độ: Quy trình 3 bước (mặc định) | DATA CĐT | CHECK 4 lớp */}
       <div className="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
