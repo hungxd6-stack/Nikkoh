@@ -553,9 +553,9 @@ ${autoFillBlock}
 - Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn ngữ nghĩa Anh – Việt nếu là văn bản song ngữ, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục (Table of Contents) có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là lỗi sót chỗ trống hay trùng lặp điều khoản.
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn bản dịch song ngữ Anh – Việt trên CÙNG MỘT DÒNG/MỤC do copy-paste nhầm (VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch độ dày/kích thước/vật liệu/ĐVT giữa tiếng Việt và tiếng Anh), gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống). TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục (Table of Contents) có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là lỗi sót chỗ trống hay trùng lặp điều khoản.
 2. formatErrors: sai quy chuẩn số hợp đồng hoặc thiếu mục/bảng biểu bắt buộc từng áp dụng ở các dự án trước của CĐT trong "clientReferenceKnowledge" (nếu có dữ liệu đối chiếu), tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên. TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ..." (vì Mục lục đầu văn bản luôn liệt kê lại tiêu đề các điều khoản).
-3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, sai phép nhân từng dòng bảng BOQ/Quyết toán (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán, tổng % các đợt thanh toán khác 100%, mâu thuẫn tiêu đề song ngữ ĐIỀU X vs ARTICLE X, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT (tách riêng khối Bên A và Bên B), sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", lệch giá trị/đơn giá BOQ. Nếu tài liệu là Excel có tiền tố "[ROW:N]" dưới dòng "--- Sheet: Tên Sheet ---", BẮT BUỘC ghi "location" theo dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Khi kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET BOQ/Quyết toán (chỉ xét các dòng có SL > 0, cùng ĐVT chuẩn hóa pcs/cái, set/bộ, m2/sqm, md/lm, cột REMARKS/Quy cách/Màu sắc/Vật liệu trống hoặc giống nhau — TUYỆT ĐỐI KHÔNG bắt nhầm đổi màu/loại vật liệu, dòng SL = 0, hay khác sheet): (a) báo ngay nếu 2 dòng trùng khớp 100% EN+VI+REMARKS nhưng khác đơn giá; (b) BẮT BUỘC báo ngay lỗi HIGH khi 2 dòng cùng gốc tên thiết bị/vật tư chính (kể cả có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) có đơn giá chênh lệch từ 5 lần trở lên (đặc biệt lệch đúng 10 lần như 410,000 vs 41,000 — nghi ngờ gõ thiếu/thừa số 0), ghi rõ Sheet "[Tên Sheet]" — Hàng [Số hàng Excel] của CẢ 2 dòng. Nếu file có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" vs cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" vs tổng sheet "Phát sinh".
+3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, sai phép nhân từng dòng bảng BOQ/Quyết toán (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán, tổng % các đợt thanh toán khác 100%, mâu thuẫn tiêu đề song ngữ ĐIỀU X vs ARTICLE X, mâu thuẫn thông số/thời lượng/màu sắc/vật liệu/ĐVT giữa phần tiếng Việt và tiếng Anh trên cùng một dòng, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT (tách riêng khối Bên A và Bên B), sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", lệch giá trị/đơn giá BOQ. Nếu tài liệu là Excel có tiền tố "[ROW:N]" dưới dòng "--- Sheet: Tên Sheet ---", BẮT BUỘC ghi "location" theo dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Khi kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET BOQ/Quyết toán, BẮT BUỘC đọc ĐỦ TOÀN BỘ các cột trên cùng hàng Excel (Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách, Ghi chú/Remarks): TUYỆT ĐỐI KHÔNG báo lỗi lệch đơn giá khi 2 dòng khác cột vị trí/khu vực (VD: "Southern side" vs "Northern side"), khác kích thước, khác mã bản vẽ, khác màu/vật liệu, dòng SL = 0, khác sheet, hoặc dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls"). CHỈ báo lỗi khi 2 dòng trùng khớp toàn bộ mô tả + vị trí + quy cách + mã bản vẽ + ghi chú, cùng SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m") mà đơn giá chênh lệch bất thường (đặc biệt lệch đúng ~10 lần do gõ thiếu/thừa số 0 như 410,000 vs 41,000 — ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của CẢ 2 dòng). Nếu file có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" vs cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" vs tổng sheet "Phát sinh".
 ${clauseInstruction}
 5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT".
 6. workCategory: thể loại hạng mục công việc ngắn gọn.
@@ -832,9 +832,9 @@ NGUYÊN TẮC TỐI THƯỢNG (BẮT BUỘC TUÂN THỦ 100%):
      * "newText": Giá trị thực tế chuẩn xác từ contractBaseline để điền thay thế.
    - Nếu biểu mẫu đã điền đầy đủ (hoặc không có chỗ trống rõ ràng), trả về autoFilledFields: [].
 3. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO HAI NGUỒN (DỮ LIỆU DỰ ÁN HIỆN TẠI + KHO HỒ SƠ LỊCH SỬ CĐT "clientReferenceKnowledge"):
-   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn bản dịch Anh – Việt (nếu song ngữ), gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, còn sót thông tin dự án cũ hoặc còn sót ô trống thực sự.
+   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn bản dịch Anh – Việt trên cùng một dòng/hạng mục do copy-paste nhầm (VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch thông số/vật liệu/ĐVT), gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, còn sót thông tin dự án cũ hoặc còn sót ô trống thực sự.
    - formatErrors: Sai quy ước đánh số chứng từ hoặc thiếu bảng/mục bắt buộc mà Chủ đầu tư này luôn yêu cầu trong "clientReferenceKnowledge" (nếu có), thiếu thông tin ký tá / ngày tháng thực sự. TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ...".
-   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, sai tỷ lệ % đợt thanh toán, cộng trừ sai tổng bảng/phụ lục, sai phép nhân từng dòng (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), sai đơn giá/khối lượng so với BOQ trúng thầu hoặc Giá trị Quyết toán, sai tên/MST/địa chỉ/STK Nikkoh hoặc CĐT, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký hoặc chức danh sai so với "authorizedSignatories" & "clientReferenceKnowledge". Với file Excel có "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" đúng dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET (chỉ xét dòng SL > 0, cùng ĐVT chuẩn hóa pcs/cái, set/bộ, m2/sqm, md/lm, cột REMARKS/Quy cách trống hoặc giống nhau, không bắt khác màu/vật liệu, dòng SL = 0, hay khác sheet): (a) báo khi trùng EN+VI+REMARKS mà khác đơn giá; (b) BẮT BUỘC báo HIGH khi 2 dòng cùng gốc tên thiết bị/vật tư chính (kể cả có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) có đơn giá lệch từ 5 lần trở lên (đặc biệt lệch 10 lần như 410,000 vs 41,000), ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của cả 2 dòng. Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" với cột ACTUAL/Thực tế trên "Balance Sheet", và cột DIFFERENCE/Chênh lệch trên "Balance Sheet" với tổng sheet "Phát sinh".
+   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, sai tỷ lệ % đợt thanh toán, cộng trừ sai tổng bảng/phụ lục, sai phép nhân từng dòng (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), sai lệch thông số/thời lượng/màu sắc/vật liệu/ĐVT giữa tiếng Việt và tiếng Anh trên cùng một dòng song ngữ, sai đơn giá/khối lượng so với BOQ trúng thầu hoặc Giá trị Quyết toán, sai tên/MST/địa chỉ/STK Nikkoh hoặc CĐT, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký hoặc chức danh sai so với "authorizedSignatories" & "clientReferenceKnowledge". Với file Excel có "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" đúng dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET BẮT BUỘC đọc ĐỦ TOÀN BỘ các cột trên cùng hàng Excel (Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Ghi chú/Remarks): TUYỆT ĐỐI KHÔNG báo lệch đơn giá khi 2 dòng khác vị trí/khu vực (VD: "Southern side" vs "Northern side"), khác kích thước, khác mã bản vẽ, khác màu/vật liệu, dòng SL = 0, khác sheet, hoặc dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls"). CHỈ báo khi 2 dòng trùng khớp toàn bộ mô tả + vị trí + quy cách + mã bản vẽ + ghi chú, SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m") mà đơn giá lệch bất thường (đặc biệt lệch đúng ~10 lần như 410,000 vs 41,000), ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của cả 2 dòng. Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" với cột ACTUAL/Thực tế trên "Balance Sheet", và cột DIFFERENCE/Chênh lệch trên "Balance Sheet" với tổng sheet "Phát sinh".
    - MỖI lỗi trong spellingErrors / formatErrors / mismatchErrors PHẢI có ĐẦY ĐỦ:
      * "excerpt": Toàn bộ câu / cụm từ nguyên văn giàu ngữ cảnh trong file gốc (VD: "Công ty TNHH SJC Việt Nam").
      * "exactErrorPhrase": Cụm từ/câu sai cần thay thế nằm trong excerpt (hoặc bằng chính excerpt khi sửa cả câu).
@@ -884,15 +884,16 @@ QUY TẮC BẮT BUỘC:
   * "suggestedReplacement" (BẮT BUỘC): CHÍNH XÁC toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác để thay thế trực tiếp cho "excerpt" (khớp ngôn ngữ Anh/Việt gốc, đúng số liệu & bảo vệ quyền lợi Nikkoh) — TUYỆT ĐỐI KHÔNG lặp lại nguyên văn đoạn lỗi cũ và KHÔNG viết lời giải thích chung chung!
 
 Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG (đối chiếu đồng thời Dữ liệu dự án hiện tại + Kho hồ sơ lịch sử CĐT "clientReferenceKnowledge") và gom vào 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn song ngữ Anh – Việt, gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....". TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống.
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn dịch thuật song ngữ Anh – Việt trên CÙNG MỘT DÒNG/MỤC do copy-paste nhầm (VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch kích thước/độ dày/vật liệu/ĐVT), gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....". TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống.
 2. formatErrors: lỗi trình bày, sai quy cách đánh số hoặc thiếu bảng/mục bắt buộc từng có trong hồ sơ các dự án trước của CĐT này ("clientReferenceKnowledge"), nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
 3. mismatchErrors:
    - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / chức danh người ký nghiệm thu so với "authorizedSignatories", "latestClientChangeNotices" & "clientReferenceKnowledge".
+   - Sai lệch thông số kỹ thuật, thời lượng, màu sắc, vật liệu hoặc ĐVT giữa phần tiếng Việt và tiếng Anh trên CÙNG MỘT DÒNG trong biểu mẫu song ngữ (BOQ, Phụ lục, Biên bản nghiệm thu, ĐNTT, Quyết toán — VD: "cửa chống cháy 90 phút" vs "60 mins", "sơn màu đen" vs "white color").
    - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức TỪNG DÒNG (SL × Đơn giá ≠ Thành tiền — VD: "Frosted decan: SL 1 × 350,000 = 3,850,000", Tổng trước thuế + VAT = Tổng cộng, Tổng phụ lục) so với "boqBaseline" / "settlementAddenda".
    - VỊ TRÍ FILE EXCEL: Nếu dòng có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", "N" là số hàng Excel thật. BẮT BUỘC ghi "location" theo mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]) (KHÔNG dùng số dòng tự đếm).
-   - KIỂM TRA CHÉO ĐỒNG NHẤT ĐƠN GIÁ TRONG CÙNG 1 SHEET BOQ / QUYẾT TOÁN: Chỉ xét các dòng nằm trong CÙNG 1 SHEET, cùng ĐVT chuẩn hóa (pcs/cái, set/bộ, m2/sqm, md/lm), CẢ 2 dòng đều có SL > 0, và cột REMARKS/Quy cách/Màu sắc/Vật liệu trống hoặc giống nhau (TUYỆT ĐỐI KHÔNG bắt nhầm đổi màu/loại vật liệu như "Dulux white" vs "Dulux black", dòng SL = 0, hay khác sheet):
-     * (1) Trùng khớp 100% EN + VI + REMARKS nhưng khác đơn giá -> báo ngay.
-     * (2) Cùng nhóm gốc tên thiết bị/vật tư chính (kể cả khi có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) mà đơn giá chênh lệch từ 5 lần trở lên (đặc biệt lệch đúng 10 lần như 410,000 vs 41,000 — nghi gõ thiếu/thừa số 0) -> BẮT BUỘC báo HIGH, ghi rõ Sheet "[Tên Sheet]" — Hàng [Số hàng Excel] của CẢ 2 dòng.
+   - KIỂM TRA CHÉO ĐỒNG NHẤT ĐƠN GIÁ TRONG CÙNG 1 SHEET BOQ / QUYẾT TOÁN: BẮT BUỘC đọc ĐỦ TOÀN BỘ các cột mô tả trên cùng hàng Excel (bao gồm Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách và Ghi chú/Remarks):
+     * TUYỆT ĐỐI KHÔNG báo lỗi lệch đơn giá khi 2 dòng khác nhau ở cột vị trí/khu vực (VD: "Southern side" ở mục 6.05 vs "Northern side" ở mục 6.06), khác kích thước, khác mã bản vẽ, khác màu/vật liệu, dòng SL = 0, khác sheet, HOẶC dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls").
+     * CHỈ báo lỗi khi 2 dòng trùng khớp toàn bộ các cột mô tả + vị trí + quy cách + mã bản vẽ + ghi chú, cùng SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m") mà đơn giá chênh lệch bất thường (đặc biệt lệch đúng ~10 lần do gõ thiếu/thừa số 0 như 410,000 vs 41,000) -> báo HIGH, ghi rõ Sheet "[Tên Sheet]" — Hàng [Số hàng Excel] của CẢ 2 dòng.
    - ĐỐI CHIẾU TỔNG 3 SHEET ("New quotation" ↔ "Balance Sheet" ↔ "Phát sinh"): Khi file Excel chứa các sheet này, kiểm tra tổng "New quotation" vs cột ACTUAL / Thực tế trên "Balance Sheet", và kiểm tra tổng cột DIFFERENCE / Chênh lệch trên "Balance Sheet" vs tổng sheet "Phát sinh". Nếu lệch, báo HIGH trong "mismatchErrors" kèm đúng tên Sheet và số Hàng Excel thật.
    - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), tỷ lệ % đợt thanh toán.
 Nếu KHÔNG có bất kỳ lỗi nào trên cả 4 tiêu chí, trả về passed: true và totalErrors: 0.`,
@@ -1775,6 +1776,15 @@ interface BoqCrossCheckRow {
   viSeg: string;
   enNameNorm: string;
   viNameNorm: string;
+  locationRaw: string;
+  locationNorm: string;
+  dimensionRaw: string;
+  dimensionNorm: string;
+  drawingRefRaw: string;
+  drawingRefNorm: string;
+  extraDescRaw: string;
+  extraDescNorm: string;
+  fullRowDescText: string;
   coreTokens: string[];
   enCoreTokens: string[];
   viCoreTokens: string[];
@@ -2329,15 +2339,94 @@ function matchBoqEquipmentRootFamily(a: BoqCrossCheckRow, b: BoqCrossCheckRow): 
   return matchEquipmentRootOnSegments(a.name, b.name);
 }
 
+const BOQ_STANDARD_MATERIAL_UNIT_KEYS = new Set<string>(['pcs_cai', 'm2', 'm']);
+
+const BOQ_DIRECTION_GROUPS: Array<{ key: string; re: RegExp }> = [
+  { key: 'north', re: /\b(?:north|northern|phia\s*bac|huong\s*bac|mat\s*bac|canh\s*bac|khu\s*bac)\b/ },
+  { key: 'south', re: /\b(?:south|southern|phia\s*nam|huong\s*nam|mat\s*nam|canh\s*nam|khu\s*nam)\b/ },
+  { key: 'east', re: /\b(?:east|eastern|phia\s*dong|huong\s*dong|mat\s*dong|canh\s*dong|khu\s*dong)\b/ },
+  { key: 'west', re: /\b(?:west|western|phia\s*tay|huong\s*tay|mat\s*tay|canh\s*tay|khu\s*tay)\b/ },
+  { key: 'left', re: /\b(?:left\s*side|left\s*wing|ben\s*trai|phia\s*trai|canh\s*trai)\b/ },
+  { key: 'right', re: /\b(?:right\s*side|right\s*wing|ben\s*phai|phia\s*phai|canh\s*phai)\b/ },
+  { key: 'front', re: /\b(?:front\s*side|facade|mat\s*tien|mat\s*truoc|phia\s*truoc)\b/ },
+  { key: 'rear', re: /\b(?:rear\s*side|back\s*side|mat\s*sau|phia\s*sau)\b/ },
+  { key: 'indoor', re: /\b(?:indoor|interior|trong\s*nha|noi\s*that)\b/ },
+  { key: 'outdoor', re: /\b(?:outdoor|exterior|ngoai\s*troi|ngoai\s*that)\b/ },
+];
+
+function extractBoqZoneAreaTokens(rawText: string): Set<string> {
+  const norm = normalizeSimpleCompare(rawText);
+  const tokens = new Set<string>();
+  if (!norm) return tokens;
+
+  const zoneRe =
+    /\b(?:zone|area|khu\s*vuc|khu|floor|level|tang|lau|block|wing|axis|grid|truc|room|phong|bay|section|phan\s*khu)\s*[a-z0-9][a-z0-9.-]{0,6}\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = zoneRe.exec(norm)) !== null) {
+    tokens.add(m[0].replace(/\s+/g, ''));
+  }
+
+  const levelCodeRe = /\b(?:b[1-5]|f\d{1,2}|l\d{1,2}|t\d{1,2}|gl|gf|mezzanine|rooftop|basement|san\s*thuong|tang\s*ham|tang\s*tret)\b/g;
+  while ((m = levelCodeRe.exec(norm)) !== null) {
+    tokens.add(m[0].replace(/\s+/g, ''));
+  }
+
+  const spaceRe =
+    /\b(?:reception|lobby|pantry|kitchen|toilet|wc|restroom|meeting|conference|boardroom|office|corridor|hallway|staircase|warehouse|storage|server\s*room|parking|balcony|terrace|sanh|le\s*tan|bep|nha\s*ve\s*sinh|phong\s*hop|hanh\s*lang|cau\s*thang|nha\s*kho|ban\s*cong)\b/g;
+  while ((m = spaceRe.exec(norm)) !== null) {
+    tokens.add(`sp_${m[0].replace(/\s+/g, '')}`);
+  }
+
+  return tokens;
+}
+
+function hasConflictingBoqLocation(textA: string, textB: string): boolean {
+  const normA = normalizeSimpleCompare(textA);
+  const normB = normalizeSimpleCompare(textB);
+  if (!normA && !normB) return false;
+
+  const extractDirs = (t: string): Set<string> => {
+    const s = new Set<string>();
+    for (const d of BOQ_DIRECTION_GROUPS) {
+      if (d.re.test(t)) s.add(d.key);
+    }
+    return s;
+  };
+
+  const dirA = extractDirs(normA);
+  const dirB = extractDirs(normB);
+  if (dirA.size > 0 || dirB.size > 0) {
+    if (dirA.size !== dirB.size) return true;
+    for (const d of dirA) {
+      if (!dirB.has(d)) return true;
+    }
+  }
+
+  const zoneA = extractBoqZoneAreaTokens(normA);
+  const zoneB = extractBoqZoneAreaTokens(normB);
+  if (zoneA.size > 0 || zoneB.size > 0) {
+    if (zoneA.size !== zoneB.size) return true;
+    for (const z of zoneA) {
+      if (!zoneB.has(z)) return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Kiểm tra chéo đồng nhất Đơn giá trong cùng 1 sheet BOQ / Báo giá / Quyết toán:
- * - CHỈ so sánh 2 dòng nằm trong CÙNG 1 SHEET, cùng ĐVT chuẩn hóa (`pcs`/`cái`, `set`/`bộ`, `m2`/`sqm`, `md`/`lm`...),
- *   CẢ 2 dòng đều có Số lượng (`Quantity`) > 0, và cột REMARKS/Quy cách/Màu sắc/Vật liệu trống hoặc giống nhau.
- * - Chế độ 1 (Trùng khớp 100% EN + VI + REMARKS): cảnh báo mọi sai lệch đơn giá >= 2% (>= 1,000 đ).
- * - Chế độ 2 (Cùng nhóm gốc tên thiết bị/vật tư chính — kể cả khi có bổ ngữ phía sau như "Switch" vs "Switch, control",
- *   "Socket outlet", "LAN outlet", "MCB"...): cảnh báo MẠNH (HIGH) khi đơn giá chênh lệch từ 5 lần trở lên
- *   (đặc biệt lệch ~10 lần như 410,000 vs 41,000 — nghi ngờ gõ thiếu/thừa số 0).
- * - Luôn ghi rõ `Sheet "[Tên Sheet]" — Hàng [Số hàng Excel]` của cả 2 dòng.
+ * - BẮT BUỘC đọc & đối chiếu ĐỦ TOÀN BỘ các cột mô tả trên cùng hàng Excel:
+ *   Vị trí / Location / Side / Area / Zone, Kích thước / Dimension, Mã bản vẽ / Ref, Quy cách & Ghi chú / Remarks,
+ *   cùng mọi cột văn bản mô tả phụ trên cùng hàng.
+ * - TUYỆT ĐỐI KHÔNG báo lỗi lệch đơn giá khi:
+ *   + 2 dòng khác cột vị trí/khu vực (VD: "Southern side" ở mục 6.05 vs "Northern side" ở mục 6.06),
+ *   + khác kích thước / quy cách / mã bản vẽ / ghi chú / màu sắc / vật liệu,
+ *   + dòng SL = 0 hoặc khác sheet,
+ *   + dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls"...).
+ * - CHỈ báo lỗi khi 2 dòng nằm CÙNG 1 SHEET, cùng SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m"),
+ *   trùng khớp toàn bộ các cột mô tả + vị trí + kích thước + mã bản vẽ + ghi chú mà đơn giá chênh lệch bất thường
+ *   (đặc biệt lệch đúng ~10 lần do gõ thiếu/thừa số 0 như 410,000 vs 41,000).
  */
 export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): OfflineRuleIssueEntry[] {
   if (!rawText || rawText.trim().length < 20) return [];
@@ -2356,6 +2445,9 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
   let unitPriceCol = -1;
   let amountCol = -1;
   let specCols: number[] = [];
+  let locationCols: number[] = [];
+  let dimensionCols: number[] = [];
+  let drawingRefCols: number[] = [];
   let hasMappedHeader = false;
 
   const parsedRows: BoqCrossCheckRow[] = [];
@@ -2380,6 +2472,9 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       unitPriceCol = -1;
       amountCol = -1;
       specCols = [];
+      locationCols = [];
+      dimensionCols = [];
+      drawingRefCols = [];
       hasMappedHeader = false;
       continue;
     }
@@ -2417,7 +2512,7 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
     const normCells = cells.map((c) => normalizeSimpleCompare(c));
     const joinedNorm = normCells.join(' ');
 
-    // Detect table header row (bao gồm cột Số lượng, SLHĐ, SLTT, Spec/Color/Material/Note)
+    // Detect table header row (bao gồm Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách/Remarks)
     let hStt = -1;
     let hDesc = -1;
     let hEn = -1;
@@ -2431,12 +2526,42 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
     let hAmount = -1;
     let hActualAmount = -1;
     const hSpecCols: number[] = [];
+    const hLocationCols: number[] = [];
+    const hDimensionCols: number[] = [];
+    const hDrawingRefCols: number[] = [];
 
     for (let c = 0; c < normCells.length; c++) {
       const nc = normCells[c];
       if (!nc) continue;
-      if (hStt === -1 && /^(?:stt|no|tt|item|code|ma|ma so|item no|ref)$/.test(nc)) {
+      const isMoneyOrQtyCol = /(?:don gia|unit price|unit rate|thanh tien|thanh gia|amount|total|so luong|khoi luong|quantity|\bq\s*ty\b)/.test(nc);
+
+      if (hStt === -1 && /^(?:stt|no|tt|item|item no)$/.test(nc)) {
         hStt = c;
+      }
+      if (
+        !isMoneyOrQtyCol &&
+        /(?:vi tri|location|side|area|zone|khu vuc|tang|floor|level|block|wing|phia|huong|position|place|room|phong|axis|grid|truc)/.test(
+          nc
+        )
+      ) {
+        hLocationCols.push(c);
+      }
+      if (
+        !isMoneyOrQtyCol &&
+        /(?:kich thuoc|dimension|dimensions|size|sizes|dai\s*x?\s*rong|do day|thickness|width|height|length|\bw\s*[x*]\s*h\b|\bl\s*[x*]\s*w\b|\bd\s*[x*]\s*r\b)/.test(
+          nc
+        )
+      ) {
+        hDimensionCols.push(c);
+      }
+      if (
+        !isMoneyOrQtyCol &&
+        c !== hStt &&
+        /(?:ma ban ve|ban ve|drawing|dwg|ref|reference|detail|chi tiet|ky hieu|symbol|ma hieu|spec code|item code|code|ma so|\bma\b|\btag\b|\bmark\b)/.test(
+          nc
+        )
+      ) {
+        hDrawingRefCols.push(c);
       }
       if (
         hEn === -1 &&
@@ -2459,10 +2584,10 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         hDesc = c;
       }
       if (
+        !isMoneyOrQtyCol &&
         /(?:quy cach|spec|specification|material|vat lieu|chung loai|mau sac|color|colour|finish|brand|hang|model|xuat xu|origin|ghi chu|note|remark|notes|remarks)/.test(
           nc
-        ) &&
-        !/(?:don gia|unit price|thanh tien|amount|total)/.test(nc)
+        )
       ) {
         hSpecCols.push(c);
       }
@@ -2523,7 +2648,12 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       slttCol = hSltt;
       unitPriceCol = finalUnitPriceCol;
       amountCol = hActualAmount !== -1 ? hActualAmount : hAmount;
-      specCols = hSpecCols.filter((colIdx) => colIdx !== effectiveDescCol && colIdx !== hEn && colIdx !== hVi);
+      const excludeMainDesc = (colIdx: number) =>
+        colIdx !== effectiveDescCol && colIdx !== hEn && colIdx !== hVi;
+      locationCols = hLocationCols.filter(excludeMainDesc);
+      dimensionCols = hDimensionCols.filter(excludeMainDesc);
+      drawingRefCols = hDrawingRefCols.filter(excludeMainDesc);
+      specCols = hSpecCols.filter(excludeMainDesc);
       hasMappedHeader = true;
       continue;
     }
@@ -2546,6 +2676,10 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
     let enOverride = '';
     let viOverride = '';
     let specNoteRaw = '';
+    let locationRaw = '';
+    let dimensionRaw = '';
+    let drawingRefRaw = '';
+    let extraDescRaw = '';
     let rawUnit = '';
     let unitKey = '';
     let unitPrice = 0;
@@ -2593,12 +2727,62 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         rawUnit = candUnit;
         unitKey = candUnitKey;
         unitPrice = candPrice;
+        if (locationCols.length > 0) {
+          locationRaw = locationCols
+            .map((ci) => (cells[ci] || '').trim())
+            .filter(Boolean)
+            .join(' | ');
+        }
+        if (dimensionCols.length > 0) {
+          dimensionRaw = dimensionCols
+            .map((ci) => (cells[ci] || '').trim())
+            .filter(Boolean)
+            .join(' | ');
+        }
+        if (drawingRefCols.length > 0) {
+          drawingRefRaw = drawingRefCols
+            .map((ci) => (cells[ci] || '').trim())
+            .filter(Boolean)
+            .join(' | ');
+        }
         if (specCols.length > 0) {
           specNoteRaw = specCols
             .map((ci) => (cells[ci] || '').trim())
             .filter(Boolean)
             .join(' | ');
         }
+
+        // Quét TOÀN BỘ các cột văn bản mô tả còn lại trên cùng hàng Excel (đảm bảo không bao giờ bỏ sót cột vị trí/khu vực/mã bản vẽ/kích thước bị gộp ô hoặc không có tiêu đề chuẩn)
+        const handledCols = new Set<number>([
+          sttCol,
+          descCol,
+          enCol,
+          viCol,
+          unitCol,
+          qtyCol,
+          slhdCol,
+          slttCol,
+          unitPriceCol,
+          amountCol,
+          ...locationCols,
+          ...dimensionCols,
+          ...drawingRefCols,
+          ...specCols,
+        ]);
+        const unmappedDescParts: string[] = [];
+        for (let c = 0; c < cells.length; c++) {
+          if (handledCols.has(c)) continue;
+          const v = (cells[c] || '').trim();
+          if (!v || v === stt || /^[-–—]+$/.test(v)) continue;
+          // Bỏ qua các ô thuần số tiền/tỷ lệ/số thứ tự không có chữ cái hoặc kích thước
+          if (parseBoqSignedMoneyCell(v, rowCommaThousands) !== null && !/[A-Za-zÀ-ỹ]/.test(v)) {
+            continue;
+          }
+          if (/[A-Za-zÀ-ỹ]/.test(v) || /\d+\s*[x×]\s*\d+/i.test(v)) {
+            unmappedDescParts.push(v);
+          }
+        }
+        extraDescRaw = unmappedDescParts.join(' | ');
       }
     }
 
@@ -2689,20 +2873,26 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
           name = bestName;
           unitPrice = detectedPrice;
           quantity = detectedQty;
-          // Thu thập các ô quy cách/ghi chú phụ nằm giữa tên & ĐVT hoặc sau cột tiền cuối cùng
+          // Thu thập TOÀN BỘ các ô mô tả phụ trên cùng hàng (cột vị trí/kích thước/mã bản vẽ/ghi chú)
+          const numericIdxs = new Set(rawNumsAfter.map((x) => x.idx));
           const extraNotes: string[] = [];
-          for (let c = 1; c < foundUnitIdx; c++) {
-            if (c === bestNameIdx) continue;
+          for (let c = 0; c < cells.length; c++) {
+            if (c === bestNameIdx || c === foundUnitIdx || numericIdxs.has(c)) continue;
             const v = (cells[c] || '').trim();
-            if (v && /[A-Za-zÀ-ỹ0-9]/.test(v) && v !== stt) extraNotes.push(v);
-          }
-          if (lastMoneyIdx !== -1) {
-            for (let c = lastMoneyIdx + 1; c < cells.length; c++) {
-              const v = (cells[c] || '').trim();
-              if (v && /[A-Za-zÀ-ỹ]/.test(v)) extraNotes.push(v);
+            if (!v || v === stt || /^[-–—]+$/.test(v)) continue;
+            if (/[A-Za-zÀ-ỹ]/.test(v) || /\d+\s*[x×]\s*\d+/i.test(v)) {
+              extraNotes.push(v);
             }
           }
-          specNoteRaw = extraNotes.join(' | ');
+          extraDescRaw = extraNotes.join(' | ');
+          if (lastMoneyIdx !== -1) {
+            const tailNotes: string[] = [];
+            for (let c = lastMoneyIdx + 1; c < cells.length; c++) {
+              const v = (cells[c] || '').trim();
+              if (v && /[A-Za-zÀ-ỹ]/.test(v)) tailNotes.push(v);
+            }
+            specNoteRaw = tailNotes.join(' | ');
+          }
         }
       }
     }
@@ -2728,8 +2918,9 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       continue;
     }
 
-    // Bỏ qua đơn vị trọn gói (lot, gói, ls)
-    if (unitKey === 'lot_goi') continue;
+    // CHỈ cho phép so sánh đơn giá đối với ĐƠN VỊ VẬT TƯ CHUẨN (pcs/cái, m2, md/m).
+    // TUYỆT ĐỐI BỎ QUA đơn vị trọn gói/bộ ("set", "bộ", "lot", "gói", "ls", "kit"...)!
+    if (!BOQ_STANDARD_MATERIAL_UNIT_KEYS.has(unitKey)) continue;
     if (unitPrice < 1000) continue;
     if (/^(?:don\s*gia|unit\s*price|dvt|unit|stt|no)$/i.test(normalizeSimpleCompare(name))) {
       continue;
@@ -2741,8 +2932,15 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         : splitBoqBilingualSegments(name);
     const enNameNorm = normalizeBoqExactLabel(splitRes.enSeg);
     const viNameNorm = normalizeBoqExactLabel(splitRes.viSeg);
+    const locationNorm = normalizeBoqExactLabel(locationRaw);
+    const dimensionNorm = normalizeBoqExactLabel(dimensionRaw);
+    const drawingRefNorm = normalizeBoqExactLabel(drawingRefRaw);
     const specNoteNorm = normalizeBoqExactLabel(specNoteRaw);
+    const extraDescNorm = normalizeBoqExactLabel(extraDescRaw);
     const normFull = normalizeSimpleCompare(name);
+    const fullRowDescText = [name, locationRaw, dimensionRaw, drawingRefRaw, specNoteRaw, extraDescRaw]
+      .filter(Boolean)
+      .join(' | ');
 
     if (enNameNorm.length < 3 && viNameNorm.length < 3) continue;
 
@@ -2759,6 +2957,15 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       quantity: Math.round(quantity * 1000) / 1000,
       specNoteRaw: specNoteRaw.slice(0, 160),
       specNoteNorm,
+      locationRaw: locationRaw.slice(0, 120),
+      locationNorm,
+      dimensionRaw: dimensionRaw.slice(0, 120),
+      dimensionNorm,
+      drawingRefRaw: drawingRefRaw.slice(0, 120),
+      drawingRefNorm,
+      extraDescRaw: extraDescRaw.slice(0, 180),
+      extraDescNorm,
+      fullRowDescText: fullRowDescText.slice(0, 420),
       normFull,
       enSeg: splitRes.enSeg,
       viSeg: splitRes.viSeg,
@@ -2767,13 +2974,13 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
       coreTokens: extractBoqCoreTokens(name),
       enCoreTokens: extractBoqCoreTokens(splitRes.enSeg),
       viCoreTokens: extractBoqCoreTokens(splitRes.viSeg),
-      specTokens: extractBoqSpecTokens(`${name} ${specNoteRaw}`),
+      specTokens: extractBoqSpecTokens(fullRowDescText),
     });
   }
 
   if (parsedRows.length < 2) return [];
 
-  // NHÓM NGHIÊM NGẶT: CÙNG 1 SHEET + CÙNG ĐVT (tuyệt đối KHÔNG so chéo giữa 2 sheet khác nhau)
+  // NHÓM NGHIÊM NGẶT: CÙNG 1 SHEET + CÙNG ĐVT VẬT TƯ CHUẨN (tuyệt đối KHÔNG so chéo giữa 2 sheet khác nhau)
   const bySheetAndUnit = new Map<string, BoqCrossCheckRow[]>();
   for (const row of parsedRows) {
     const groupKey = `${row.sheet}|||${row.unitKey}`;
@@ -2798,11 +3005,20 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         const a = group[i];
         const b = group[j];
         if (a.unitPrice === b.unitPrice) continue;
-        // Bảo đảm chắc chắn cả 2 dòng đều có Quantity > 0 và cùng sheet
+        // Bảo đảm chắc chắn cả 2 dòng đều có Quantity > 0, cùng sheet, cùng ĐVT chuẩn
         if (a.sheet !== b.sheet) continue;
         if (a.quantity <= 0 || b.quantity <= 0) continue;
-        // Cột REMARKS / Quy cách / Màu sắc / Vật liệu phải trống hoặc giống hệt nhau
+
+        // BẮT BUỘC trùng khớp TOÀN BỘ các cột mô tả trên cùng hàng Excel:
+        // Vị trí/Location/Side, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách/Remarks, và các cột mô tả phụ!
+        if (a.locationNorm !== b.locationNorm) continue;
+        if (a.dimensionNorm !== b.dimensionNorm) continue;
+        if (a.drawingRefNorm !== b.drawingRefNorm) continue;
         if (a.specNoteNorm !== b.specNoteNorm) continue;
+        if (a.extraDescNorm !== b.extraDescNorm) continue;
+        if (hasConflictingBoqLocation(a.fullRowDescText, b.fullRowDescText)) continue;
+        if (hasConflictingBoqSpecs(a.specTokens, b.specTokens)) continue;
+        if (hasConflictingColorOrMaterial(a.fullRowDescText, b.fullRowDescText)) continue;
 
         const lo = a.unitPrice <= b.unitPrice ? a : b;
         const hi = a.unitPrice <= b.unitPrice ? b : a;
@@ -2814,15 +3030,12 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
         let matchedRootFamily = '';
 
         if (isExactMatch) {
-          // Chế độ 1: trùng khớp 100% EN + VI + REMARKS -> bỏ qua sai số làm tròn nhỏ
+          // Chế độ 1: trùng khớp 100% toàn bộ các cột mô tả + vị trí + quy cách + mã bản vẽ + ghi chú -> bỏ qua sai số làm tròn nhỏ
           if (diff < 1000 || ratio < 1.02) continue;
         } else {
-          // Chế độ 2: cùng nhóm gốc tên thiết bị/vật tư chính trong cùng sheet & cùng ĐVT, lệch đơn giá >= 5 lần
+          // Chế độ 2: cùng nhóm gốc tên thiết bị/vật tư chính trong cùng sheet & cùng ĐVT vật tư chuẩn,
+          // trùng khớp toàn bộ vị trí/kích thước/mã bản vẽ/ghi chú, lệch đơn giá >= 5 lần (đặc biệt ~10 lần)
           if (ratio < 5 || diff < 10_000) continue;
-          if (hasConflictingBoqSpecs(a.specTokens, b.specTokens)) continue;
-          if (hasConflictingColorOrMaterial(`${a.name} ${a.specNoteRaw}`, `${b.name} ${b.specNoteRaw}`)) {
-            continue;
-          }
           matchedRootFamily = matchBoqEquipmentRootFamily(a, b);
           if (!matchedRootFamily) continue;
         }
@@ -2868,47 +3081,53 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
               'vi-VN'
             )} đ vs ${lo.unitPrice.toLocaleString('vi-VN')} đ/${lo.rawUnit}, chênh lệch ${diff.toLocaleString(
               'vi-VN'
-            )} đ) giữa 2 dòng trùng khớp 100% (tên EN, tên VI & quy cách/ghi chú) cùng SL > 0 — nghi ngờ gõ thiếu/thừa số 0!`;
+            )} đ) giữa 2 dòng trùng khớp 100% toàn bộ cột mô tả, vị trí, kích thước, mã bản vẽ & ghi chú cùng SL > 0 — nghi ngờ gõ thiếu/thừa số 0!`;
             priority = 114;
           } else if (isHundredX) {
             suggestion = `🚨 CẢNH BÁO MẠNH: Đơn giá lệch ~100 lần (${hi.unitPrice.toLocaleString(
               'vi-VN'
             )} đ vs ${lo.unitPrice.toLocaleString('vi-VN')} đ/${lo.rawUnit}, chênh lệch ${diff.toLocaleString(
               'vi-VN'
-            )} đ) giữa 2 dòng trùng khớp 100% (tên EN, tên VI & quy cách/ghi chú) cùng SL > 0 — nghi ngờ gõ thiếu/thừa 2 số 0!`;
+            )} đ) giữa 2 dòng trùng khớp 100% toàn bộ cột mô tả, vị trí & quy cách cùng SL > 0 — nghi ngờ gõ thiếu/thừa 2 số 0!`;
             priority = 111;
           } else {
-            suggestion = `Không đồng nhất đơn giá giữa 2 dòng trùng khớp hoàn toàn (cùng tên tiếng Anh, tên tiếng Việt, quy cách/ghi chú, ĐVT "${lo.rawUnit}" và đều có SL > 0): lệch ${pctDiff}% (gấp ${ratioText} lần, chênh lệch ${diff.toLocaleString(
+            suggestion = `Không đồng nhất đơn giá giữa 2 dòng trùng khớp hoàn toàn toàn bộ cột mô tả, vị trí, kích thước, mã bản vẽ, ghi chú và ĐVT vật tư chuẩn "${lo.rawUnit}" (đều có SL > 0): lệch ${pctDiff}% (gấp ${ratioText} lần, chênh lệch ${diff.toLocaleString(
               'vi-VN'
             )} đ/${lo.rawUnit}).`;
             priority = 80 + Math.min(ratio * 2, 15);
           }
         } else {
           if (isTenX) {
-            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ ĐÚNG 10 LẦN (nhóm thiết bị/vật tư "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
+            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ ĐÚNG 10 LẦN (nhóm vật tư/thiết bị "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
               'vi-VN'
             )} đ vs ${lo.unitPrice.toLocaleString('vi-VN')} đ/${lo.rawUnit} (chênh lệch ${diff.toLocaleString(
               'vi-VN'
-            )} đ, cùng sheet & ĐVT chuẩn hóa, SL > 0, không ghi chú đổi vật liệu/màu sắc) — nghi ngờ gõ thiếu/thừa số 0!`;
+            )} đ, cùng sheet, cùng ĐVT vật tư chuẩn, cùng vị trí/quy cách/mã bản vẽ, SL > 0) — nghi ngờ gõ thiếu/thừa số 0!`;
             priority = 112;
           } else if (isHundredX) {
-            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ ~100 LẦN (nhóm thiết bị/vật tư "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
+            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ ~100 LẦN (nhóm vật tư/thiết bị "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
               'vi-VN'
             )} đ vs ${lo.unitPrice.toLocaleString('vi-VN')} đ/${lo.rawUnit} (chênh lệch ${diff.toLocaleString(
               'vi-VN'
             )} đ) — nghi ngờ gõ thiếu/thừa 2 số 0!`;
             priority = 109;
           } else {
-            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ GẤP ${ratioText} LẦN (nhóm thiết bị/vật tư "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
+            suggestion = `🚨 CẢNH BÁO LỆCH ĐƠN GIÁ GẤP ${ratioText} LẦN (nhóm vật tư/thiết bị "${matchedRootFamily}"): ${hi.unitPrice.toLocaleString(
               'vi-VN'
             )} đ vs ${lo.unitPrice.toLocaleString('vi-VN')} đ/${lo.rawUnit} (chênh lệch ${diff.toLocaleString(
               'vi-VN'
-            )} đ, cùng sheet & ĐVT chuẩn hóa, SL > 0, REMARKS trống/giống nhau) — kiểm tra nguy cơ gõ thiếu/thừa số 0!`;
+            )} đ, cùng sheet, cùng ĐVT vật tư chuẩn, cùng vị trí/quy cách/ghi chú, SL > 0) — kiểm tra nguy cơ gõ thiếu/thừa số 0!`;
             priority = 102 + Math.min(Math.floor(ratio), 5);
           }
         }
 
-        const specLabel = a.specNoteRaw ? ` | REMARKS/Quy cách: "${a.specNoteRaw}"` : '';
+        const extraContextParts = [
+          a.locationRaw ? `Vị trí: ${a.locationRaw}` : '',
+          a.dimensionRaw ? `KT: ${a.dimensionRaw}` : '',
+          a.drawingRefRaw ? `Ref: ${a.drawingRefRaw}` : '',
+          a.specNoteRaw ? `Ghi chú: ${a.specNoteRaw}` : '',
+        ].filter(Boolean);
+        const specLabel = extraContextParts.length > 0 ? ` | ${extraContextParts.join(', ')}` : '';
         const candidate: ScoredFinding = {
           priority,
           entry: {
@@ -2953,6 +3172,437 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
     .sort((x, y) => y.priority - x.priority)
     .slice(0, 25)
     .map((f) => f.entry);
+}
+
+const BOQ_HUE_COLOR_KEYS = new Set<string>([
+  'white', 'black', 'grey', 'silver', 'gold', 'red', 'blue', 'green', 'yellow', 'brown', 'beige',
+]);
+
+const BOQ_COLOR_LABEL_VI: Record<string, string> = {
+  white: 'màu trắng (white)',
+  black: 'màu đen (black)',
+  grey: 'màu xám/ghi (grey)',
+  silver: 'màu bạc (silver)',
+  gold: 'màu vàng đồng (gold)',
+  red: 'màu đỏ (red)',
+  blue: 'màu xanh dương (blue)',
+  green: 'màu xanh lá (green)',
+  yellow: 'màu vàng (yellow)',
+  brown: 'màu nâu (brown)',
+  beige: 'màu kem/be (beige)',
+};
+
+const BOQ_MATERIAL_LABEL_VI: Record<string, string> = {
+  wood: 'gỗ (wood)',
+  glass: 'kính (glass)',
+  steel: 'thép/inox (steel)',
+  aluminum: 'nhôm (aluminum)',
+  copper: 'đồng (copper)',
+  plastic: 'nhựa/PVC (plastic)',
+  gypsum: 'thạch cao (gypsum)',
+  stone: 'đá (stone)',
+  ceramic: 'gạch/ceramic (tile)',
+  concrete: 'bê tông (concrete)',
+  fabric: 'vải/thảm/da (fabric)',
+};
+
+const BILINGUAL_WORD_NUMBERS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+  eighteen: 18, nineteen: 19, twenty: 20, twentyfive: 25, thirty: 30, fortyfive: 45,
+  sixty: 60, ninety: 90, hundredtwenty: 120,
+  mot: 1, hai: 2, ba: 3, bon: 4, tu: 4, nam: 5, sau: 6, bay: 7, tam: 8, chin: 9, muoi: 10,
+  muoilam: 15, haimuoi: 20, bamuoi: 30, sauMuoi: 60, saumuoi: 60, chinmuoi: 90,
+};
+
+function parseBilingualNumberToken(raw: string): number | null {
+  const cleaned = normalizeSimpleCompare(raw || '').replace(/[\s-]+/g, '');
+  if (!cleaned) return null;
+  if (/^\d+(?:[.,]\d+)?$/.test(cleaned)) {
+    const n = Number(cleaned.replace(',', '.'));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  const wordVal = BILINGUAL_WORD_NUMBERS[cleaned];
+  return typeof wordVal === 'number' ? wordVal : null;
+}
+
+interface BilingualTimeToken {
+  unit: 'min' | 'hour' | 'day' | 'month' | 'year';
+  value: number;
+  dayType?: 'WORKING' | 'CALENDAR';
+  raw: string;
+}
+
+function extractBilingualTimeTokens(seg: string, lang: 'VI' | 'EN'): BilingualTimeToken[] {
+  const norm = normalizeSimpleCompare(seg);
+  if (!norm) return [];
+  const results: BilingualTimeToken[] = [];
+  if (lang === 'VI') {
+    const re =
+      /\b(\d{1,3}|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi(?:\s*lam)?|hai\s*muoi|ba\s*muoi|sau\s*muoi|chin\s*muoi)\s*(?:\(\s*\d{1,3}\s*\)\s*)?(phut|gio|ngay(?:\s*(?:lam\s*viec|duong\s*lich|lich))?|thang|nam)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(norm)) !== null) {
+      const val = parseBilingualNumberToken(m[1]);
+      if (!val) continue;
+      const uRaw = m[2];
+      let unit: BilingualTimeToken['unit'] = 'day';
+      let dayType: BilingualTimeToken['dayType'];
+      if (uRaw.startsWith('phut')) unit = 'min';
+      else if (uRaw.startsWith('gio')) unit = 'hour';
+      else if (uRaw.startsWith('thang')) unit = 'month';
+      else if (uRaw === 'nam') unit = 'year';
+      else {
+        unit = 'day';
+        if (/lam\s*viec/.test(uRaw)) dayType = 'WORKING';
+        else if (/duong\s*lich|lich/.test(uRaw)) dayType = 'CALENDAR';
+      }
+      results.push({ unit, value: val, dayType, raw: m[0] });
+    }
+  } else {
+    const re =
+      /\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|twenty(?:\s*-?\s*five)?|thirty|forty(?:\s*-?\s*five)?|sixty|ninety)\s*(?:\(\s*\d{1,3}\s*\)\s*)?(?:(working|business|calendar)\s+)?(mins?|minutes?|hrs?|hours?|days?|months?|years?)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(norm)) !== null) {
+      const val = parseBilingualNumberToken(m[1]);
+      if (!val) continue;
+      const mod = m[2] || '';
+      const uRaw = m[3];
+      let unit: BilingualTimeToken['unit'] = 'day';
+      let dayType: BilingualTimeToken['dayType'];
+      if (uRaw.startsWith('min')) unit = 'min';
+      else if (uRaw.startsWith('hr') || uRaw.startsWith('hour')) unit = 'hour';
+      else if (uRaw.startsWith('month')) unit = 'month';
+      else if (uRaw.startsWith('year')) unit = 'year';
+      else {
+        unit = 'day';
+        if (mod === 'working' || mod === 'business') dayType = 'WORKING';
+        else if (mod === 'calendar') dayType = 'CALENDAR';
+      }
+      results.push({ unit, value: val, dayType, raw: m[0] });
+    }
+  }
+  return results;
+}
+
+/**
+ * Rà soát đối chiếu dịch thuật Song ngữ Anh ↔ Việt trên CÙNG MỘT DÒNG / HẠNG MỤC
+ * cho TẤT CẢ các biểu mẫu song ngữ (BOQ, Phụ lục, Biên bản nghiệm thu, ĐNTT, Quyết toán, Hợp đồng song ngữ):
+ * - Bắt lỗi copy-paste dịch nhầm thời lượng / chống cháy (VD: "cửa chống cháy 90 phút" vs "60 mins", "03 ngày" vs "five working days").
+ * - Bắt lỗi lệch màu sắc giữa bản Việt và bản Anh (VD: "sơn màu đen" vs "white color").
+ * - Bắt lỗi lệch thông số kỹ thuật / độ dày / kích thước / công suất (VD: "12mm" vs "10mm", "18W" vs "12W").
+ * - Bắt lỗi lệch vật liệu chính (VD: "vách thạch cao" vs "glass partition").
+ * - Bắt lỗi lệch ĐVT trên cùng ô song ngữ (VD: "cái / m2", "m2 / set").
+ */
+export function detectInlineBilingualTranslationMismatchesFromText(
+  rawText: string
+): OfflineRuleIssueEntry[] {
+  if (!rawText || rawText.trim().length < 20) return [];
+  const lines = rawText.split(/\r?\n/);
+  const viDiacriticRe = /[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i;
+
+  let currentSheet = '';
+  let currentSection = 'Nội dung song ngữ';
+  let sttCol = -1;
+  let enCol = -1;
+  let viCol = -1;
+  let unitCol = -1;
+
+  const findings: OfflineRuleIssueEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushFinding = (key: string, entry: OfflineRuleIssueEntry) => {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    findings.push(entry);
+  };
+
+  const inspectViEnPair = (
+    viSeg: string,
+    enSeg: string,
+    locLabel: string,
+    rowKeyPrefix: string
+  ) => {
+    const cleanVi = (viSeg || '').trim();
+    const cleanEn = (enSeg || '').trim();
+    if (cleanVi.length < 4 || cleanEn.length < 4) return;
+    if (!viDiacriticRe.test(cleanVi) || viDiacriticRe.test(cleanEn)) return;
+    if (!/[A-Za-z]{3,}/.test(cleanEn)) return;
+
+    // 1) Sai lệch thời lượng / chống cháy / số ngày (VD: "cửa chống cháy 90 phút" vs "60 mins", "03 ngày" vs "five working days")
+    const viTimes = extractBilingualTimeTokens(cleanVi, 'VI');
+    const enTimes = extractBilingualTimeTokens(cleanEn, 'EN');
+    if (viTimes.length > 0 && enTimes.length > 0) {
+      const unitNamesVi: Record<BilingualTimeToken['unit'], string> = {
+        min: 'phút',
+        hour: 'giờ',
+        day: 'ngày',
+        month: 'tháng',
+        year: 'năm',
+      };
+      for (const vt of viTimes) {
+        const sameUnitEn = enTimes.filter((et) => et.unit === vt.unit);
+        if (sameUnitEn.length === 0) continue;
+        const exactValMatch = sameUnitEn.find((et) => et.value === vt.value);
+        if (!exactValMatch) {
+          const other = sameUnitEn[0];
+          pushFinding(`${rowKeyPrefix}|time|${vt.unit}|${vt.value}|${other.value}`, {
+            location: `${locLabel} (Mâu thuẫn song ngữ Anh – Việt)`,
+            excerpt: `Việt: "${cleanVi.slice(0, 140)}"  ≠  Anh: "${cleanEn.slice(0, 140)}"`,
+            exactErrorPhrase: other.raw,
+            suggestedReplacement: `Đồng bộ thời lượng/chỉ số "${vt.value} ${unitNamesVi[vt.unit]}" khớp nhau giữa bản Tiếng Việt và bản Tiếng Anh trên cùng dòng (hiện Việt ghi "${vt.raw}" nhưng Anh ghi "${other.raw}").`,
+            suggestion: `Lỗi dịch thuật / copy-paste nhầm thời lượng giữa tiếng Việt (${vt.raw}) và tiếng Anh (${other.raw}) trên cùng một hạng mục.`,
+            riskLevel: 'HIGH',
+          });
+        } else if (
+          vt.unit === 'day' &&
+          vt.dayType &&
+          exactValMatch.dayType &&
+          vt.dayType !== exactValMatch.dayType
+        ) {
+          pushFinding(`${rowKeyPrefix}|daytype|${vt.dayType}|${exactValMatch.dayType}`, {
+            location: `${locLabel} (Mâu thuẫn ngày làm việc / ngày lịch)`,
+            excerpt: `Việt: "${cleanVi.slice(0, 140)}"  ≠  Anh: "${cleanEn.slice(0, 140)}"`,
+            exactErrorPhrase: exactValMatch.raw,
+            suggestedReplacement: `Thống nhất rõ loại ngày ("ngày làm việc / working days" hay "ngày dương lịch / calendar days") giữa bản Việt và bản Anh.`,
+            suggestion: `Mâu thuẫn loại ngày giữa tiếng Việt ("${vt.raw}") và tiếng Anh ("${exactValMatch.raw}") làm thay đổi thời hạn thực hiện/thanh toán.`,
+            riskLevel: 'HIGH',
+          });
+        }
+      }
+    }
+
+    // 2) Sai lệch MÀU SẮC giữa bản Việt và bản Anh (VD: "sơn màu đen" vs "white color")
+    const normVi = normalizeSimpleCompare(cleanVi);
+    const normEn = normalizeSimpleCompare(cleanEn);
+    const extractHues = (t: string): Set<string> => {
+      const s = new Set<string>();
+      for (const g of BOQ_COLOR_GROUPS) {
+        if (BOQ_HUE_COLOR_KEYS.has(g.key) && g.re.test(t)) s.add(g.key);
+      }
+      return s;
+    };
+    const viColors = extractHues(normVi);
+    const enColors = extractHues(normEn);
+    if (viColors.size > 0 && enColors.size > 0) {
+      const hasOverlap = Array.from(viColors).some((c) => enColors.has(c));
+      if (!hasOverlap) {
+        const viColLabel = Array.from(viColors).map((k) => BOQ_COLOR_LABEL_VI[k] || k).join(', ');
+        const enColLabel = Array.from(enColors).map((k) => BOQ_COLOR_LABEL_VI[k] || k).join(', ');
+        pushFinding(`${rowKeyPrefix}|color|${viColLabel}|${enColLabel}`, {
+          location: `${locLabel} (Lệch màu sắc Anh – Việt)`,
+          excerpt: `Việt: "${cleanVi.slice(0, 140)}"  ≠  Anh: "${cleanEn.slice(0, 140)}"`,
+          exactErrorPhrase: cleanEn.slice(0, 80),
+          suggestedReplacement: `Đồng bộ màu sắc giữa bản Tiếng Việt (${viColLabel}) và bản Tiếng Anh (${enColLabel}) trên cùng dòng hạng mục.`,
+          suggestion: `Lỗi dịch thuật / copy-paste nhầm màu sắc: bản Tiếng Việt ghi ${viColLabel} nhưng bản Tiếng Anh lại ghi ${enColLabel}.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+
+    // 3) Sai lệch THÔNG SỐ KỸ THUẬT / ĐỘ DÀY / KÍCH THƯỚC / CÔNG SUẤT (VD: 12mm vs 10mm, 600x600 vs 600x1200, 18W vs 12W)
+    const viSpecs = extractBoqSpecTokens(cleanVi);
+    const enSpecs = extractBoqSpecTokens(cleanEn);
+    if (viSpecs.size > 0 && enSpecs.size > 0 && hasConflictingBoqSpecs(viSpecs, enSpecs)) {
+      const viSpecStr = Array.from(viSpecs).slice(0, 5).join(', ');
+      const enSpecStr = Array.from(enSpecs).slice(0, 5).join(', ');
+      pushFinding(`${rowKeyPrefix}|spec|${viSpecStr}|${enSpecStr}`, {
+        location: `${locLabel} (Lệch thông số kỹ thuật Anh – Việt)`,
+        excerpt: `Việt: "${cleanVi.slice(0, 140)}"  ≠  Anh: "${cleanEn.slice(0, 140)}"`,
+        exactErrorPhrase: enSpecStr,
+        suggestedReplacement: `Kiểm tra và đồng nhất thông số kỹ thuật giữa bản Tiếng Việt (${viSpecStr}) và bản Tiếng Anh (${enSpecStr}).`,
+        suggestion: `Thông số kỹ thuật giữa mô tả Tiếng Việt (${viSpecStr}) và Tiếng Anh (${enSpecStr}) trên cùng một dòng không khớp nhau.`,
+        riskLevel: 'HIGH',
+      });
+    }
+
+    // 4) Sai lệch VẬT LIỆU CHÍNH (chỉ báo khi mỗi bên nêu rõ đúng 1 nhóm vật liệu và hoàn toàn khác nhau)
+    const extractMats = (t: string): Set<string> => {
+      const s = new Set<string>();
+      for (const m of BOQ_MATERIAL_GROUPS) {
+        if (m.re.test(t)) s.add(m.key);
+      }
+      return s;
+    };
+    const viMats = extractMats(normVi);
+    const enMats = extractMats(normEn);
+    if (viMats.size === 1 && enMats.size === 1) {
+      const vm = Array.from(viMats)[0];
+      const em = Array.from(enMats)[0];
+      // Bỏ qua cặp dễ đi kèm hợp lệ (thép/nhôm khung cửa, gỗ/kính tủ, đá/gạch lát)
+      const compatibleMatPair =
+        (vm === 'steel' && em === 'aluminum') ||
+        (vm === 'aluminum' && em === 'steel') ||
+        (vm === 'stone' && em === 'ceramic') ||
+        (vm === 'ceramic' && em === 'stone');
+      if (vm !== em && !compatibleMatPair) {
+        pushFinding(`${rowKeyPrefix}|mat|${vm}|${em}`, {
+          location: `${locLabel} (Lệch vật liệu Anh – Việt)`,
+          excerpt: `Việt: "${cleanVi.slice(0, 140)}"  ≠  Anh: "${cleanEn.slice(0, 140)}"`,
+          exactErrorPhrase: cleanEn.slice(0, 80),
+          suggestedReplacement: `Đồng bộ chủng loại vật liệu giữa bản Tiếng Việt (${BOQ_MATERIAL_LABEL_VI[vm] || vm}) và bản Tiếng Anh (${BOQ_MATERIAL_LABEL_VI[em] || em}).`,
+          suggestion: `Lỗi dịch thuật / copy-paste nhầm vật liệu: tiếng Việt ghi ${BOQ_MATERIAL_LABEL_VI[vm] || vm} nhưng tiếng Anh ghi ${BOQ_MATERIAL_LABEL_VI[em] || em}.`,
+          riskLevel: 'MEDIUM',
+        });
+      }
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const { text: rawLine, rowNum, isRealExcelRow } = stripExcelRowTag(lines[i] || '', i + 1);
+    if (!rawLine || isTableOfContentsDotLeaderLine(rawLine)) continue;
+
+    const sheetMatch = rawLine.match(/^(?:---|===)\s*Sheet\s*:\s*(.+?)\s*(?:---|===)$/i);
+    if (sheetMatch) {
+      currentSheet = sheetMatch[1].trim();
+      currentSection = `Sheet ${currentSheet}`;
+      sttCol = -1;
+      enCol = -1;
+      viCol = -1;
+      unitCol = -1;
+      continue;
+    }
+
+    if (rawLine.includes('|')) {
+      const cells = rawLine.split('|').map((c) => c.trim());
+      const normCells = cells.map((c) => normalizeSimpleCompare(c));
+
+      // Nhận diện dòng tiêu đề cột EN / VI / ĐVT
+      let hStt = -1;
+      let hEn = -1;
+      let hVi = -1;
+      let hUnit = -1;
+      for (let c = 0; c < normCells.length; c++) {
+        const nc = normCells[c];
+        if (!nc) continue;
+        if (hStt === -1 && /^(?:stt|no|tt|item|item no)$/.test(nc)) hStt = c;
+        if (hEn === -1 && /(?:english|ten tieng anh|description en|item en|mo ta en)/.test(nc)) hEn = c;
+        if (hVi === -1 && /(?:vietnamese|tieng viet|ten tieng viet|description vi|item vi|mo ta vi)/.test(nc)) hVi = c;
+        if (
+          hUnit === -1 &&
+          !/(?:don gia|unit price|price|rate)/.test(nc) &&
+          /^(?:dvt|don vi|don vi tinh|unit|uom)$|(?:don vi tinh|\bdvt\b|\bunit\b)/.test(nc)
+        ) {
+          hUnit = c;
+        }
+      }
+      if ((hEn !== -1 && hVi !== -1) || (hUnit !== -1 && cells.length >= 4 && normCells.some((nc) => /(?:noi dung|description|hang muc|don gia|unit price)/.test(nc)))) {
+        sttCol = hStt;
+        if (hEn !== -1 && hVi !== -1) {
+          enCol = hEn;
+          viCol = hVi;
+        }
+        unitCol = hUnit;
+        continue;
+      }
+
+      const sttCode = sttCol !== -1 ? (cells[sttCol] || '').trim() : /^(?:[A-Z]\.?|\d{1,3}(?:\.\d{1,3})*\.?)$/.test(cells[0] || '') ? cells[0] : '';
+      const locLabel = formatExcelAwareLocation({
+        sheet: currentSheet,
+        section: currentSection,
+        rowNum,
+        isRealExcelRow,
+        code: sttCode,
+      });
+
+      // (A) Nếu có 2 cột EN & VI riêng biệt trên bảng Excel/Word
+      if (enCol !== -1 && viCol !== -1 && cells[enCol] && cells[viCol]) {
+        inspectViEnPair(cells[viCol], cells[enCol], locLabel, `${currentSheet}|${rowNum}|col`);
+      }
+
+      // (B) Kiểm tra ô ĐVT song ngữ (VD: "cái / m2", "m2 / set", "bộ / pcs")
+      const unitCandidateCells = unitCol !== -1 && cells[unitCol] ? [cells[unitCol]] : cells.filter((c) => c.includes('/') && c.length <= 24);
+      for (const uCell of unitCandidateCells) {
+        if (!uCell.includes('/')) continue;
+        const uParts = uCell.split('/').map((p) => p.trim()).filter(Boolean);
+        if (uParts.length === 2) {
+          const k0 = normalizeBoqUnitKey(uParts[0]);
+          const k1 = normalizeBoqUnitKey(uParts[1]);
+          if (k0 && k1 && k0 !== k1) {
+            pushFinding(`${currentSheet}|${rowNum}|unit|${k0}|${k1}`, {
+              location: `${locLabel} (Lệch ĐVT song ngữ)`,
+              excerpt: `ĐVT song ngữ ghi "${uCell}"`,
+              exactErrorPhrase: uCell,
+              suggestedReplacement: `Đồng nhất đơn vị tính Việt – Anh trong ô "${uCell}" (2 vế đang thuộc 2 đơn vị khác nhau).`,
+              suggestion: `Đơn vị tính tiếng Việt và tiếng Anh trên cùng một dòng đang mâu thuẫn nhau ("${uParts[0]}" ≠ "${uParts[1]}").`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
+
+      // (C) Kiểm tra từng ô chứa cả tiếng Việt và tiếng Anh (phân tách bằng "/" hoặc ngoặc "(...)")
+      for (let c = 0; c < cells.length; c++) {
+        if (c === enCol || c === viCol) continue;
+        const cell = cells[c];
+        if (!cell || cell.length < 10 || !viDiacriticRe.test(cell)) continue;
+        if (cell.includes('/')) {
+          const { enSeg, viSeg } = splitBoqBilingualSegments(cell);
+          if (enSeg && viSeg) {
+            inspectViEnPair(viSeg, enSeg, locLabel, `${currentSheet}|${rowNum}|c${c}`);
+          }
+        } else {
+          const parenMatch = cell.match(/^(.+?)\s*\(([^()]{4,140})\)\s*$/);
+          if (parenMatch) {
+            const p1 = parenMatch[1].trim();
+            const p2 = parenMatch[2].trim();
+            if (viDiacriticRe.test(p1) && !viDiacriticRe.test(p2)) {
+              inspectViEnPair(p1, p2, locLabel, `${currentSheet}|${rowNum}|p${c}`);
+            } else if (!viDiacriticRe.test(p1) && viDiacriticRe.test(p2)) {
+              inspectViEnPair(p2, p1, locLabel, `${currentSheet}|${rowNum}|p${c}`);
+            }
+          }
+        }
+      }
+
+      // (D) Nếu bảng có 2 ô text liền kề nhau: 1 ô tiếng Anh thuần + 1 ô tiếng Việt có dấu (khi header không ghi rõ "English"/"Vietnamese")
+      if (enCol === -1 || viCol === -1) {
+        for (let c = 0; c < cells.length - 1; c++) {
+          const c1 = cells[c];
+          const c2 = cells[c + 1];
+          if (c1.length < 6 || c2.length < 6) continue;
+          const v1 = viDiacriticRe.test(c1);
+          const v2 = viDiacriticRe.test(c2);
+          if (v1 !== v2) {
+            const viS = v1 ? c1 : c2;
+            const enS = v1 ? c2 : c1;
+            if (/^[A-Za-z0-9\s.,:;()\-–—/%+"']+$/.test(enS) && /[A-Za-z]{4,}/.test(enS)) {
+              inspectViEnPair(viS, enS, locLabel, `${currentSheet}|${rowNum}|adj${c}`);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // Dòng văn bản thường (Word / PDF song ngữ không có "|"): kiểm tra định dạng "Việt / Anh" hoặc "Việt (Anh)"
+    if (rawLine.length >= 12 && rawLine.length <= 360 && viDiacriticRe.test(rawLine)) {
+      const locLabel = formatExcelAwareLocation({
+        sheet: currentSheet,
+        section: currentSection,
+        rowNum,
+        isRealExcelRow,
+      });
+      if (rawLine.includes('/')) {
+        const { enSeg, viSeg } = splitBoqBilingualSegments(rawLine);
+        if (enSeg && viSeg) {
+          inspectViEnPair(viSeg, enSeg, locLabel, `line|${rowNum}|slash`);
+        }
+      } else {
+        const parenMatch = rawLine.match(/^(.+?)\s*\(([^()]{4,160})\)\s*$/);
+        if (parenMatch) {
+          const p1 = parenMatch[1].trim();
+          const p2 = parenMatch[2].trim();
+          if (viDiacriticRe.test(p1) && !viDiacriticRe.test(p2)) {
+            inspectViEnPair(p1, p2, locLabel, `line|${rowNum}|paren`);
+          } else if (!viDiacriticRe.test(p1) && viDiacriticRe.test(p2)) {
+            inspectViEnPair(p2, p1, locLabel, `line|${rowNum}|paren`);
+          }
+        }
+      }
+    }
+  }
+
+  return findings.slice(0, 25);
 }
 
 interface ParsedSheetLine {
@@ -5060,6 +5710,15 @@ export function runThreeWayCrossDocumentAudit(params: {
             quantity: curItem.quantity,
             specNoteRaw: '',
             specNoteNorm: '',
+            locationRaw: '',
+            locationNorm: '',
+            dimensionRaw: '',
+            dimensionNorm: '',
+            drawingRefRaw: '',
+            drawingRefNorm: '',
+            extraDescRaw: '',
+            extraDescNorm: '',
+            fullRowDescText: curItem.name,
             normFull: normalizeSimpleCompare(curItem.name),
             enSeg,
             viSeg,
@@ -6310,6 +6969,12 @@ export function runOfflineRuleBasedDocumentCheck(params: {
   const multiSheetIssues = detectMultiSheetBoqDiscrepanciesFromText(rawText);
   for (const msi of multiSheetIssues) {
     pushUnique(mismatchErrors, msi);
+  }
+
+  // 8. Kiểm tra mâu thuẫn dịch thuật song ngữ Anh – Việt trên cùng một dòng/hạng mục (BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán, HĐ song ngữ)
+  const inlineBilingualIssues = detectInlineBilingualTranslationMismatchesFromText(rawText);
+  for (const ibi of inlineBilingualIssues) {
+    pushUnique(mismatchErrors, ibi);
   }
 
   const totalFoundIssues =
@@ -12150,9 +12815,9 @@ export async function runFourLayerDocumentCheckWithAi(params: {
     auditChecklist: [
       '1) Đối chiếu số tiền bằng số vs bằng chữ (cả Việt & Anh nếu song ngữ), cộng/nhân từng dòng bảng biểu BOQ/Quyết toán (SL × Đơn giá ≠ Thành tiền — VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), thuế VAT, tổng % các đợt = 100%.',
       '2) Đối chiếu tên công ty, MST, địa chỉ, STK, người đại diện/chức danh theo DATA CĐT & Công văn thay đổi mới nhất (ưu tiên ngày hiệu lực cao nhất).',
-      '3) Soi mâu thuẫn song ngữ Anh – Việt, thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ..." (vì Mục lục ở đầu hợp đồng luôn liệt kê lại tiêu đề điều khoản), KHÔNG báo nhầm dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12"), tiêu đề song ngữ hợp lệ ("Điều 1..20 / Article 1..20") hay dòng kẻ chữ ký cuối văn bản ("____________", "Signed: ______").',
+      '3) Soi mâu thuẫn song ngữ Anh – Việt (cả tiêu đề ĐIỀU X ↔ ARTICLE X lẫn trên CÙNG MỘT DÒNG biểu mẫu song ngữ như BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán do copy-paste nhầm — VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch độ dày/kích thước/vật liệu/ĐVT), thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ..." (vì Mục lục ở đầu hợp đồng luôn liệt kê lại tiêu đề điều khoản), KHÔNG báo nhầm dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12"), tiêu đề song ngữ hợp lệ ("Điều 1..20 / Article 1..20") hay dòng kẻ chữ ký cuối văn bản ("____________", "Signed: ______").',
       '4) Soi điều khoản rủi ro / bất lợi cho Nhà thầu Nikkoh (phạt chậm tiến độ > 8% hoặc không trần, giữ bảo hành > 5% / > 12 tháng, thanh toán kéo dài, chấm dứt đơn phương bất lợi, thuế/phát sinh mơ hồ).',
-      '5) Với file Excel có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" theo đúng mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET (SL > 0, cùng ĐVT chuẩn hóa pcs/cái, set/bộ, m2/sqm, md/lm, cột REMARKS/Quy cách/Màu sắc/Vật liệu trống hoặc giống nhau — KHÔNG bắt nhầm đổi màu/vật liệu, dòng SL = 0, hay khác sheet): (a) báo khi trùng 100% EN+VI+REMARKS mà khác đơn giá; (b) BẮT BUỘC báo HIGH khi 2 dòng cùng gốc tên thiết bị/vật tư chính (kể cả có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) lệch đơn giá từ 5 lần trở lên (đặc biệt 10 lần như 410,000 vs 41,000), ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của cả 2 dòng. Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" ↔ tổng sheet "Phát sinh".',
+      '5) Với file Excel có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" theo đúng mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET BẮT BUỘC đọc ĐỦ TOÀN BỘ các cột trên cùng hàng Excel (Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách & Ghi chú/Remarks): TUYỆT ĐỐI KHÔNG báo lỗi lệch đơn giá khi 2 dòng khác cột vị trí/khu vực (VD: "Southern side" ở mục 6.05 vs "Northern side" ở mục 6.06), khác kích thước, khác mã bản vẽ, khác màu/vật liệu, dòng SL = 0, khác sheet, HOẶC dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls"). CHỈ báo lỗi khi 2 dòng trùng khớp toàn bộ cột mô tả + vị trí + quy cách + mã bản vẽ + ghi chú, cùng SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m") mà đơn giá lệch bất thường (đặc biệt lệch đúng ~10 lần do gõ thiếu/thừa số 0 như 410,000 vs 41,000 — ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của CẢ 2 dòng). Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" ↔ tổng sheet "Phát sinh".',
       '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu có BOQ gốc thì so Hợp đồng/Phụ lục (trước VAT, VAT %, sau VAT, số/ngày báo giá, số tiền từng đợt = Tổng BOQ × % đợt — lệch dù chỉ 1 đồng phải báo lỗi) và so tổng giá trị + từng đơn giá/khối lượng trên Nghiệm thu/Quyết toán (báo ngay nếu đổi đơn giá hoặc vượt khối lượng BOQ chưa có mục Phát sinh). Nếu đang kiểm tra ĐNTT thì đối chiếu tỷ lệ %, giá trị BOQ/HĐ, số tiền đợt = Tổng BOQ × % đợt, lũy kế đợt trước với BOQ gốc, Hợp đồng & Nghiệm thu/Quyết toán.',
     ],
   };
@@ -12314,6 +12979,31 @@ export async function runFourLayerDocumentCheckWithAi(params: {
         suggestedFix: msi.suggestedReplacement,
         explanation: msi.suggestion,
         riskLevel: msi.riskLevel,
+      });
+    }
+  });
+
+  // Đảm bảo đối chiếu dịch thuật song ngữ Anh – Việt trên CÙNG MỘT DÒNG (BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán, HĐ song ngữ)
+  const deterministicInlineBilingualIssues = detectInlineBilingualTranslationMismatchesFromText(fullText);
+  deterministicInlineBilingualIssues.forEach((ibi, idx) => {
+    const errNorm = normalizeSimpleCompare(ibi.exactErrorPhrase);
+    const locCore = normalizeSimpleCompare(ibi.location.split('(')[0] || ibi.location);
+    const duplicateWithAi = items.some((it) => {
+      const comb = normalizeSimpleCompare(`${it.location} ${it.wrongContent} ${it.explanation || ''}`);
+      return (
+        (locCore.length >= 6 && comb.includes(locCore) && errNorm.length >= 3 && comb.includes(errNorm)) ||
+        it.wrongContent === ibi.excerpt
+      );
+    });
+    if (!duplicateWithAi) {
+      items.push({
+        id: `num-bi-row-${Date.now()}-${idx}`,
+        location: ibi.location,
+        category: 'NUMBER_FORMULA',
+        wrongContent: ibi.excerpt,
+        suggestedFix: ibi.suggestedReplacement,
+        explanation: ibi.suggestion,
+        riskLevel: ibi.riskLevel,
       });
     }
   });
@@ -12688,44 +13378,144 @@ function prefixLocationWithFile(fileName: string, location: string): string {
 
 function extractContractKeyDurations(rawText: string, lang: 'VI' | 'EN'): {
   articleNumbers: number[];
+  headingsByNum: Map<number, string>;
   constructionDays?: number;
+  constructionDayType?: 'WORKING' | 'CALENDAR';
   warrantyMonths?: number;
   retentionPercent?: number;
   penaltyCapPercent?: number;
   paymentCreditDays?: number;
+  paymentDayType?: 'WORKING' | 'CALENDAR';
+  vatIncludedMode?: 'INCLUDED' | 'EXCLUDED';
+  taxCodes: string[];
+  bankAccounts: string[];
+  signatories: string[];
 } {
-  const text = (rawText || '').normalize('NFC');
+  const text = cleanVietnameseDiacritics(rawText || '').normalize('NFC');
   const lines = text.split(/\r?\n/);
 
   const articleSet = new Set<number>();
+  const headingsByNum = new Map<number, string>();
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed || isTableOfContentsDotLeaderLine(trimmed)) continue;
     const m =
       lang === 'VI'
-        ? trimmed.match(/^(?:ĐIỀU|Điều)\s+(\d{1,2})\b/)
-        : trimmed.match(/^(?:ARTICLE|Article)\s+(\d{1,2})\b/);
+        ? trimmed.match(/^(?:ĐIỀU|Điều)\s+(\d{1,2})\s*(?:[:.\-–—]\s*(.*))?$/)
+        : trimmed.match(/^(?:ARTICLE|Article)\s+(\d{1,2})\s*(?:[:.\-–—]\s*(.*))?$/);
     if (m) {
       const n = Number(m[1]);
-      if (n >= 1 && n <= 50) articleSet.add(n);
+      if (n >= 1 && n <= 50) {
+        articleSet.add(n);
+        const titlePart = (m[2] || '').trim();
+        if (titlePart && (!headingsByNum.has(n) || titlePart.length > (headingsByNum.get(n)?.length || 0))) {
+          headingsByNum.set(n, titlePart.slice(0, 120));
+        }
+      }
     }
   }
+
+  const parseFirstNumberAndDayType = (
+    re: RegExp
+  ): { value?: number; dayType?: 'WORKING' | 'CALENDAR' } => {
+    const m = text.match(re);
+    if (!m) return {};
+    const val = parseBilingualNumberToken(m[1] || '');
+    if (!val) return {};
+    const fullMatchNorm = normalizeSimpleCompare(m[0] || '');
+    let dayType: 'WORKING' | 'CALENDAR' | undefined;
+    if (/(?:working\s*days?|business\s*days?|ngay\s*lam\s*viec)/.test(fullMatchNorm)) {
+      dayType = 'WORKING';
+    } else if (/(?:calendar\s*days?|ngay\s*duong\s*lich|ngay\s*lich)/.test(fullMatchNorm)) {
+      dayType = 'CALENDAR';
+    }
+    return { value: val, dayType };
+  };
 
   const parseFirstInt = (re: RegExp): number | undefined => {
     const m = text.match(re);
     if (!m) return undefined;
-    const n = Number((m[1] || '').replace(/[^\d.]/g, ''));
-    return Number.isFinite(n) && n > 0 ? n : undefined;
+    const val = parseBilingualNumberToken(m[1] || '');
+    return val ?? undefined;
   };
 
+  // Trích xuất MST, STK, Người ký để đối chiếu chéo pháp nhân Việt ↔ Anh
+  const taxCodeSet = new Set<string>();
+  const taxRe =
+    /(?:mã\s*số\s*thuế|mst|tax\s*(?:code|id|no\.?|number)|enterprise\s*code|erc\s*no\.?)[\s:.-]{0,10}(\d{10}(?:-\d{3})?)/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = taxRe.exec(text)) !== null) {
+    taxCodeSet.add(tm[1].replace(/\s+/g, ''));
+  }
+
+  const bankAccSet = new Set<string>();
+  const bankRe =
+    /(?:số\s*tài\s*khoản|tài\s*khoản\s*số|stk|bank\s*account(?:\s*no\.?|\s*number)?|account\s*no\.?)[\s:.-]{0,12}(\d[\d\s.-]{6,22}\d)/gi;
+  let bm: RegExpExecArray | null;
+  while ((bm = bankRe.exec(text)) !== null) {
+    const digits = bm[1].replace(/\D/g, '');
+    if (digits.length >= 8 && digits.length <= 20) bankAccSet.add(digits);
+  }
+
+  const signatorySet = new Set<string>();
+  const sigRe =
+    lang === 'VI'
+      ? /(?:đại\s*diện(?:\s*bởi)?|người\s*đại\s*diện)\s*[:：]\s*(?:ông|bà|mr\.?|ms\.?|mrs\.?)?\s*([A-ZÀ-Ỹ][A-Za-zÀ-ỹ\s]{3,42})/gi
+      : /(?:represented\s*by|representative|authorized\s*signatory)\s*[:：]\s*(?:mr\.?|ms\.?|mrs\.?|ông|bà)?\s*([A-ZÀ-Ỹ][A-Za-zÀ-ỹ\s]{3,42})/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = sigRe.exec(text)) !== null) {
+    const cleanedName = (sm[1] || '')
+      .split(/[\r\n|;,(\[]|chức\s*vụ|position|title/i)[0]
+      .trim();
+    const normSig = normalizeSimpleCompare(cleanedName);
+    if (
+      normSig.split(' ').length >= 2 &&
+      normSig.length >= 5 &&
+      !/^(?:ben\s*a|ben\s*b|party\s*a|party\s*b|chu\s*dau\s*tu|nha\s*thau|employer|contractor|company|cong\s*ty)$/.test(
+        normSig
+      )
+    ) {
+      signatorySet.add(cleanedName);
+    }
+  }
+
+  let vatIncludedMode: 'INCLUDED' | 'EXCLUDED' | undefined;
+  const hasVatIncl =
+    lang === 'VI'
+      ? /(?:đã\s*bao\s*gồm\s*(?:thuế\s*)?(?:vat|gtgt)|bao\s*gồm\s*thuế\s*(?:vat|gtgt))/i.test(text)
+      : /(?:includ(?:ing|es|ed)\s*vat|vat\s*inclusive)/i.test(text);
+  const hasVatExcl =
+    lang === 'VI'
+      ? /(?:chưa\s*bao\s*gồm\s*(?:thuế\s*)?(?:vat|gtgt)|không\s*bao\s*gồm\s*(?:thuế\s*)?(?:vat|gtgt))/i.test(text)
+      : /(?:exclud(?:ing|es|ed)\s*vat|vat\s*exclusive|before\s*vat)/i.test(text);
+  if (hasVatIncl && !hasVatExcl) vatIncludedMode = 'INCLUDED';
+  else if (hasVatExcl && !hasVatIncl) vatIncludedMode = 'EXCLUDED';
+
+  const viNumToken =
+    '(\\d{1,3}|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười(?:\\s*lăm)?|hai\\s*mươi|ba\\s*mươi|sáu\\s*mươi|chín\\s*mươi)';
+  const enNumToken =
+    '(\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fourteen|fifteen|twenty(?:\\s*-?\\s*five)?|thirty|forty(?:\\s*-?\\s*five)?|sixty|ninety)';
+
   if (lang === 'VI') {
+    const constr = parseFirstNumberAndDayType(
+      new RegExp(
+        `(?:thời\\s*gian\\s*thi\\s*công|tiến\\s*độ\\s*thi\\s*công|thời\\s*hạn\\s*hoàn\\s*thành)[^\\n]{0,45}?\\b${viNumToken}\\s*(?:\\(\\s*\\d{1,3}\\s*\\)\\s*)?(?:ngày\\s*(?:làm\\s*việc|dương\\s*lịch|lịch)?)`,
+        'i'
+      )
+    );
+    const pay = parseFirstNumberAndDayType(
+      new RegExp(
+        `(?:thanh\\s*toán[^\\n]{0,45}?trong\\s*vòng)[^\\n]{0,20}?\\b${viNumToken}\\s*(?:\\(\\s*\\d{1,3}\\s*\\)\\s*)?(?:ngày\\s*(?:làm\\s*việc|dương\\s*lịch|lịch)?)`,
+        'i'
+      )
+    );
     return {
       articleNumbers: Array.from(articleSet).sort((a, b) => a - b),
-      constructionDays: parseFirstInt(
-        /(?:thời\s*gian\s*thi\s*công|tiến\s*độ\s*thi\s*công|thời\s*hạn\s*hoàn\s*thành)[^\n\d]{0,40}(\d{1,3})\s*(?:ngày)/i
-      ),
+      headingsByNum,
+      constructionDays: constr.value,
+      constructionDayType: constr.dayType,
       warrantyMonths: parseFirstInt(
-        /(?:thời\s*(?:gian|hạn)\s*bảo\s*hành)[^\n\d]{0,40}(\d{1,2})\s*(?:tháng)/i
+        new RegExp(`(?:thời\\s*(?:gian|hạn)\\s*bảo\\s*hành)[^\\n]{0,45}?\\b${viNumToken}\\s*(?:\\(\\s*\\d{1,2}\\s*\\)\\s*)?tháng`, 'i')
       ),
       retentionPercent: parseFirstInt(
         /(?:giữ\s*lại\s*bảo\s*hành|tiền\s*bảo\s*hành|bảo\s*lãnh\s*bảo\s*hành)[^\n\d]{0,45}(\d{1,2}(?:[.,]\d+)?)\s*%/i
@@ -12733,19 +13523,35 @@ function extractContractKeyDurations(rawText: string, lang: 'VI' | 'EN'): {
       penaltyCapPercent: parseFirstInt(
         /(?:phạt\s*(?:chậm\s*tiến\s*độ|vi\s*phạm)[^\n]{0,70}?(?:tối\s*đa|không\s*(?:vượt\s*)?quá|trần))[^\n\d]{0,20}(\d{1,2}(?:[.,]\d+)?)\s*%/i
       ),
-      paymentCreditDays: parseFirstInt(
-        /(?:thanh\s*toán[^\n]{0,40}?trong\s*vòng)[^\n\d]{0,15}(\d{1,3})\s*(?:ngày)/i
-      ),
+      paymentCreditDays: pay.value,
+      paymentDayType: pay.dayType,
+      vatIncludedMode,
+      taxCodes: Array.from(taxCodeSet),
+      bankAccounts: Array.from(bankAccSet),
+      signatories: Array.from(signatorySet),
     };
   }
 
+  const constrEn = parseFirstNumberAndDayType(
+    new RegExp(
+      `(?:construction\\s*period|completion\\s*(?:time|period)|duration\\s*of\\s*(?:the\\s*)?works?)[^\\n]{0,50}?\\b${enNumToken}\\s*(?:\\(\\s*\\d{1,3}\\s*\\)\\s*)?(?:(?:calendar|working|business)\\s+)?days?`,
+      'i'
+    )
+  );
+  const payEn = parseFirstNumberAndDayType(
+    new RegExp(
+      `(?:pay(?:ment)?[^\\n]{0,45}?within)[^\\n]{0,20}?\\b${enNumToken}\\s*(?:\\(\\s*\\d{1,3}\\s*\\)\\s*)?(?:(?:calendar|working|business)\\s+)?days?`,
+      'i'
+    )
+  );
+
   return {
     articleNumbers: Array.from(articleSet).sort((a, b) => a - b),
-    constructionDays: parseFirstInt(
-      /(?:construction\s*period|completion\s*(?:time|period)|duration\s*of\s*(?:the\s*)?works?)[^\n\d]{0,45}(\d{1,3})\s*(?:calendar\s*|working\s*)?days?/i
-    ),
+    headingsByNum,
+    constructionDays: constrEn.value,
+    constructionDayType: constrEn.dayType,
     warrantyMonths: parseFirstInt(
-      /(?:warranty\s*period|defect(?:s)?\s*liability\s*period)[^\n\d]{0,45}(\d{1,2})\s*months?/i
+      new RegExp(`(?:warranty\\s*period|defect(?:s)?\\s*liability\\s*period)[^\\n]{0,45}?\\b${enNumToken}\\s*(?:\\(\\s*\\d{1,2}\\s*\\)\\s*)?months?`, 'i')
     ),
     retentionPercent: parseFirstInt(
       /(?:retention\s*(?:money|amount|percentage)?|warranty\s*retention)[^\n\d]{0,45}(\d{1,2}(?:[.,]\d+)?)\s*%/i
@@ -12753,16 +13559,23 @@ function extractContractKeyDurations(rawText: string, lang: 'VI' | 'EN'): {
     penaltyCapPercent: parseFirstInt(
       /(?:liquidated\s*damages|delay\s*penalty)[^\n]{0,80}?(?:max(?:imum)?|cap(?:ped)?|not\s*exceed(?:ing)?)[^\n\d]{0,20}(\d{1,2}(?:[.,]\d+)?)\s*%/i
     ),
-    paymentCreditDays: parseFirstInt(
-      /(?:pay(?:ment)?[^\n]{0,40}?within)[^\n\d]{0,15}(\d{1,3})\s*(?:calendar\s*|working\s*|business\s*)?days?/i
-    ),
+    paymentCreditDays: payEn.value,
+    paymentDayType: payEn.dayType,
+    vatIncludedMode,
+    taxCodes: Array.from(taxCodeSet),
+    bankAccounts: Array.from(bankAccSet),
+    signatories: Array.from(signatorySet),
   };
 }
 
 /**
- * Đối chiếu chéo cặp tài liệu Tiếng Việt ↔ Tiếng Anh (cùng là Hợp đồng hoặc cùng là Phụ lục):
- * 1) Xác định bằng code: giá trị trước/sau VAT, thuế suất VAT, số/ngày HĐ, % và tiền từng đợt, số lượng Điều/Article, thời hạn thi công/bảo hành/phạt.
- * 2) AI chuyên sâu: soi sai lệch dịch thuật, đảo ngược nghĩa pháp lý, điều khoản thêm/bớt giữa 2 bản.
+ * Đối chiếu chéo 1-1 cặp tài liệu Tiếng Việt ↔ Tiếng Anh (Hợp đồng, Phụ lục, BOQ, Nghiệm thu, ĐNTT, Quyết toán):
+ * 1) Xác định bằng code: giá trị trước/sau VAT, thuế suất VAT, chế độ gồm/chưa VAT, số/ngày HĐ, % và tiền từng đợt,
+ *    đối chiếu từng Điều X ↔ Article X (thiếu/thừa điều khoản & mâu thuẫn tiêu đề song ngữ),
+ *    thời hạn thi công/thanh toán/bảo hành/phạt (hỗ trợ cả số bằng chữ tiếng Anh/Việt và ngày làm việc vs ngày lịch),
+ *    MST, STK ngân hàng và người đại diện ký tá giữa 2 bản.
+ * 2) AI chuyên sâu: đối chiếu 1-1 từng điều khoản và từng bảng biểu để phát hiện dịch sai nghĩa pháp lý,
+ *    tự ý thêm/bớt điều khoản bất lợi cho Nikkoh ở bản tiếng Anh hoặc bản tiếng Việt.
  */
 async function runBilingualPairCrossAudit(params: {
   viFile: { fileName: string; text: string; snapshot: CrossAuditDocSnapshot };
@@ -12795,7 +13608,7 @@ async function runBilingualPairCrossAudit(params: {
     });
   };
 
-  // 1. Đối chiếu xác định bằng code (đảm bảo không bỏ sót lệch 1 đồng / 1% / 1 ngày / thiếu Điều)
+  // 1. Đối chiếu xác định bằng code (đảm bảo không bỏ sót lệch 1 đồng / 1% / 1 ngày / thiếu Điều / lệch tiêu đề / lệch pháp nhân)
   const vs = viFile.snapshot;
   const es = enFile.snapshot;
 
@@ -12870,38 +13683,130 @@ async function runBilingualPairCrossAudit(params: {
     }
   }
 
-  // So sánh số lượng điều khoản & thời hạn trọng yếu Việt ↔ Anh
+  // So sánh 1-1 Điều khoản, tiêu đề, thời hạn trọng yếu & thông tin pháp nhân Việt ↔ Anh
   const viMeta = extractContractKeyDurations(viFile.text, 'VI');
   const enMeta = extractContractKeyDurations(enFile.text, 'EN');
 
   if (
-    viMeta.articleNumbers.length >= 3 &&
-    enMeta.articleNumbers.length >= 3 &&
+    viMeta.articleNumbers.length >= 2 &&
+    enMeta.articleNumbers.length >= 2 &&
     viMeta.articleNumbers.length !== enMeta.articleNumbers.length
   ) {
+    const viSet = new Set(viMeta.articleNumbers);
+    const enSet = new Set(enMeta.articleNumbers);
+    const onlyInVi = viMeta.articleNumbers.filter((n) => !enSet.has(n));
+    const onlyInEn = enMeta.articleNumbers.filter((n) => !viSet.has(n));
+    const detailDiff = [
+      onlyInVi.length ? `Chỉ có ở bản Việt: Điều ${onlyInVi.join(', ')}` : '',
+      onlyInEn.length ? `Chỉ có ở bản Anh: Article ${onlyInEn.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
     pushPairIssue({
       location: 'Đối chiếu Việt ↔ Anh · Số lượng Điều khoản (Điều vs Article)',
       category: 'LEGAL_RISK',
-      wrongContent: `Bản Việt có ${viMeta.articleNumbers.length} Điều (${viMeta.articleNumbers.join(', ')})  ≠  Bản Anh có ${enMeta.articleNumbers.length} Article (${enMeta.articleNumbers.join(', ')})`,
-      suggestedFix: `Đối chiếu rà soát các Điều/Article bị thiếu hoặc thêm bớt giữa bản Tiếng Việt và bản Tiếng Anh.`,
-      explanation: 'Số lượng điều khoản giữa 2 bản Việt và Anh không bằng nhau — nguy cơ sót hoặc chèn thêm điều khoản.',
+      wrongContent: `Bản Việt có ${viMeta.articleNumbers.length} Điều  ≠  Bản Anh có ${enMeta.articleNumbers.length} Article${detailDiff ? ` (${detailDiff})` : ''}`,
+      suggestedFix: `Đối chiếu 1-1 để bổ sung/đồng bộ các Điều/Article bị thiếu hoặc thêm bớt giữa bản Tiếng Việt và bản Tiếng Anh.`,
+      explanation: 'Số lượng điều khoản giữa 2 bản Việt và Anh không bằng nhau — nguy cơ bỏ sót hoặc tự ý chèn thêm điều khoản bất lợi.',
       riskLevel: 'HIGH',
     });
   }
+
+  // Đối chiếu 1-1 tiêu đề từng Điều X ↔ Article X (VD: ĐIỀU 8: BẤT KHẢ KHÁNG vs ARTICLE 8: PENALTY FOR BREACH OF CONTRACT)
+  for (const [num, viTitle] of viMeta.headingsByNum.entries()) {
+    const enTitle = enMeta.headingsByNum.get(num);
+    if (!enTitle) continue;
+    const viTopics = classifyBilingualTopics(viTitle, 'VI');
+    const enTopics = classifyBilingualTopics(enTitle, 'EN');
+    if (viTopics.length > 0 && enTopics.length > 0) {
+      const hasOverlap = viTopics.some((t) => enTopics.includes(t));
+      if (!hasOverlap) {
+        const viLabel = viTopics.map(getTopicLabelVi).join(', ');
+        const enLabel = enTopics.map(getTopicLabelVi).join(', ');
+        pushPairIssue({
+          location: `Đối chiếu Việt ↔ Anh · Lệch tiêu đề Điều ${num} ↔ Article ${num}`,
+          category: 'LEGAL_RISK',
+          wrongContent: `ĐIỀU ${num}: ${viTitle}  ≠  ARTICLE ${num}: ${enTitle}`,
+          suggestedFix: `Đồng nhất tiêu đề & nội dung Điều ${num} ↔ Article ${num} (hiện bản Việt là "${viLabel}" nhưng bản Anh là "${enLabel}").`,
+          explanation: `Tiêu đề Điều ${num} trên bản Tiếng Việt và Article ${num} trên bản Tiếng Anh mang nội dung hoàn toàn khác nhau — rủi ro pháp lý nghiêm trọng.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    }
+  }
+
   if (
-    viMeta.constructionDays &&
-    enMeta.constructionDays &&
-    viMeta.constructionDays !== enMeta.constructionDays
+    viMeta.vatIncludedMode &&
+    enMeta.vatIncludedMode &&
+    viMeta.vatIncludedMode !== enMeta.vatIncludedMode
   ) {
     pushPairIssue({
-      location: 'Đối chiếu Việt ↔ Anh · Thời gian thi công',
-      category: 'NUMBER_FORMULA',
-      wrongContent: `Bản Việt: ${viMeta.constructionDays} ngày  ≠  Bản Anh: ${enMeta.constructionDays} days`,
-      suggestedFix: `Đồng bộ thời gian thi công khớp nhau giữa bản Tiếng Việt và bản Tiếng Anh.`,
-      explanation: 'Thời gian thi công giữa bản Việt và bản Anh lệch nhau.',
+      location: 'Đối chiếu Việt ↔ Anh · Điều khoản bao gồm / chưa bao gồm VAT',
+      category: 'LEGAL_RISK',
+      wrongContent: `Bản Việt: ${viMeta.vatIncludedMode === 'INCLUDED' ? 'Đã bao gồm VAT' : 'Chưa bao gồm VAT'}  ≠  Bản Anh: ${enMeta.vatIncludedMode === 'INCLUDED' ? 'Including VAT' : 'Excluding VAT'}`,
+      suggestedFix: `Thống nhất giá trị hợp đồng đã bao gồm hay chưa bao gồm thuế VAT trên cả 2 bản Việt và Anh.`,
+      explanation: 'Bản Việt và bản Anh đang ghi trái ngược nhau về việc giá hợp đồng đã bao gồm hay chưa bao gồm thuế VAT.',
       riskLevel: 'HIGH',
     });
   }
+
+  const formatDayTypeVi = (dt?: 'WORKING' | 'CALENDAR') =>
+    dt === 'WORKING' ? 'ngày làm việc' : dt === 'CALENDAR' ? 'ngày dương lịch' : 'ngày';
+  const formatDayTypeEn = (dt?: 'WORKING' | 'CALENDAR') =>
+    dt === 'WORKING' ? 'working days' : dt === 'CALENDAR' ? 'calendar days' : 'days';
+
+  if (viMeta.constructionDays && enMeta.constructionDays) {
+    if (viMeta.constructionDays !== enMeta.constructionDays) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Thời gian thi công',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: ${viMeta.constructionDays} ${formatDayTypeVi(viMeta.constructionDayType)}  ≠  Bản Anh: ${enMeta.constructionDays} ${formatDayTypeEn(enMeta.constructionDayType)}`,
+        suggestedFix: `Đồng bộ thời gian thi công khớp nhau giữa bản Tiếng Việt và bản Tiếng Anh.`,
+        explanation: 'Thời gian thi công giữa bản Việt và bản Anh lệch nhau.',
+        riskLevel: 'HIGH',
+      });
+    } else if (
+      viMeta.constructionDayType &&
+      enMeta.constructionDayType &&
+      viMeta.constructionDayType !== enMeta.constructionDayType
+    ) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Loại ngày thi công (ngày làm việc vs ngày lịch)',
+        category: 'LEGAL_RISK',
+        wrongContent: `Bản Việt: ${viMeta.constructionDays} ${formatDayTypeVi(viMeta.constructionDayType)}  ≠  Bản Anh: ${enMeta.constructionDays} ${formatDayTypeEn(enMeta.constructionDayType)}`,
+        suggestedFix: `Thống nhất tính tiến độ theo "ngày dương lịch / calendar days" hay "ngày làm việc / working days" trên cả 2 bản.`,
+        explanation: 'Mâu thuẫn giữa "ngày làm việc" và "calendar days" làm thay đổi thực tế thời hạn hoàn thành thi công.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  if (viMeta.paymentCreditDays && enMeta.paymentCreditDays) {
+    if (viMeta.paymentCreditDays !== enMeta.paymentCreditDays) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Thời hạn thanh toán (số ngày)',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: ${viMeta.paymentCreditDays} ${formatDayTypeVi(viMeta.paymentDayType)}  ≠  Bản Anh: ${enMeta.paymentCreditDays} ${formatDayTypeEn(enMeta.paymentDayType)}`,
+        suggestedFix: `Đồng bộ số ngày thời hạn thanh toán giữa bản Tiếng Việt và bản Tiếng Anh (tránh tình trạng Việt ghi "${viMeta.paymentCreditDays} ngày" nhưng Anh ghi "${enMeta.paymentCreditDays} ${formatDayTypeEn(enMeta.paymentDayType)}").`,
+        explanation: 'Thời hạn thanh toán giữa bản Tiếng Việt và bản Tiếng Anh không khớp nhau.',
+        riskLevel: 'HIGH',
+      });
+    } else if (
+      viMeta.paymentDayType &&
+      enMeta.paymentDayType &&
+      viMeta.paymentDayType !== enMeta.paymentDayType
+    ) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Loại ngày thanh toán (ngày làm việc vs ngày lịch)',
+        category: 'LEGAL_RISK',
+        wrongContent: `Bản Việt: ${viMeta.paymentCreditDays} ${formatDayTypeVi(viMeta.paymentDayType)}  ≠  Bản Anh: ${enMeta.paymentCreditDays} ${formatDayTypeEn(enMeta.paymentDayType)}`,
+        suggestedFix: `Thống nhất loại ngày thanh toán ("ngày làm việc / working days" hoặc "ngày dương lịch / calendar days") trên cả 2 bản.`,
+        explanation: 'Mâu thuẫn loại ngày thanh toán giữa bản Việt và bản Anh gây rủi ro kéo dài thời gian thu tiền của Nikkoh.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
   if (
     viMeta.warrantyMonths &&
     enMeta.warrantyMonths &&
@@ -12945,7 +13850,59 @@ async function runBilingualPairCrossAudit(params: {
     });
   }
 
-  // 2. Đối chiếu dịch thuật & điều khoản thêm/bớt chuyên sâu bằng AI (1 lần gọi duy nhất cho cặp Việt ↔ Anh)
+  // Đối chiếu pháp nhân (MST, STK, Người ký) giữa bản Việt và bản Anh
+  if (viMeta.taxCodes.length > 0 && enMeta.taxCodes.length > 0) {
+    const viTaxSet = new Set(viMeta.taxCodes);
+    const enTaxSet = new Set(enMeta.taxCodes);
+    const missingInEn = viMeta.taxCodes.filter((t) => !enTaxSet.has(t));
+    const missingInVi = enMeta.taxCodes.filter((t) => !viTaxSet.has(t));
+    if (missingInEn.length > 0 || missingInVi.length > 0) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Mã số thuế (MST / Tax Code)',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: [${viMeta.taxCodes.join(', ')}]  ≠  Bản Anh: [${enMeta.taxCodes.join(', ')}]`,
+        suggestedFix: `Rà soát và đồng bộ chính xác Mã số thuế của Bên A và Bên B giữa bản Tiếng Việt và bản Tiếng Anh.`,
+        explanation: 'Mã số thuế ghi trên bản Tiếng Việt và bản Tiếng Anh không trùng khớp nhau.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  if (viMeta.bankAccounts.length > 0 && enMeta.bankAccounts.length > 0) {
+    const viBankSet = new Set(viMeta.bankAccounts);
+    const enBankSet = new Set(enMeta.bankAccounts);
+    const diffVi = viMeta.bankAccounts.filter((b) => !enBankSet.has(b));
+    const diffEn = enMeta.bankAccounts.filter((b) => !viBankSet.has(b));
+    if (diffVi.length > 0 || diffEn.length > 0) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Số tài khoản ngân hàng (Bank Account)',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: [${viMeta.bankAccounts.join(', ')}]  ≠  Bản Anh: [${enMeta.bankAccounts.join(', ')}]`,
+        suggestedFix: `Đồng bộ chính xác Số tài khoản ngân hàng trên cả bản Tiếng Việt và bản Tiếng Anh để tránh chuyển nhầm tiền.`,
+        explanation: 'Số tài khoản ngân hàng giữa bản Tiếng Việt và bản Tiếng Anh đang khác nhau.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  if (viMeta.signatories.length > 0 && enMeta.signatories.length > 0) {
+    const normEnSigs = new Set(enMeta.signatories.map((s) => normalizeSimpleCompare(s)));
+    const normViSigs = new Set(viMeta.signatories.map((s) => normalizeSimpleCompare(s)));
+    const unmatchedVi = viMeta.signatories.filter((s) => !normEnSigs.has(normalizeSimpleCompare(s)));
+    const unmatchedEn = enMeta.signatories.filter((s) => !normViSigs.has(normalizeSimpleCompare(s)));
+    if (unmatchedVi.length > 0 && unmatchedEn.length > 0) {
+      pushPairIssue({
+        location: 'Đối chiếu Việt ↔ Anh · Người đại diện / Người ký tá',
+        category: 'NUMBER_FORMULA',
+        wrongContent: `Bản Việt: [${viMeta.signatories.join(', ')}]  ≠  Bản Anh: [${enMeta.signatories.join(', ')}]`,
+        suggestedFix: `Kiểm tra và thống nhất đúng họ tên Người đại diện / Người ký tá trên cả bản Tiếng Việt và bản Tiếng Anh.`,
+        explanation: 'Tên người đại diện ký tá giữa bản Tiếng Việt và bản Tiếng Anh không trùng khớp.',
+        riskLevel: 'HIGH',
+      });
+    }
+  }
+
+  // 2. Đối chiếu dịch thuật 1-1 từng điều khoản, từng bảng biểu & điều khoản thêm/bớt chuyên sâu bằng AI
   if (viFile.text.trim().length > 100 && enFile.text.trim().length > 100) {
     const combinedText = [
       `=== BẢN TIẾNG VIỆT (${viFile.fileName}) ===`,
@@ -12964,11 +13921,13 @@ async function runBilingualPairCrossAudit(params: {
         viFileName: viFile.fileName,
         enFileName: enFile.fileName,
         auditChecklist: [
-          'CHỈ tập trung ĐỐI CHIẾU CHÉO GIỮA BẢN TIẾNG VIỆT VÀ BẢN TIẾNG ANH được gửi cùng lúc:',
-          '1) Sai lệch dịch thuật làm thay đổi nghĩa pháp lý hoặc nghĩa vụ (VD: "ngày làm việc" vs "calendar days", "bao gồm VAT" vs "excluding VAT", "tối đa" vs "at least", bên chịu thuế/rủi ro bị đảo ngược).',
-          '2) Sai lệch con số, số tiền, tỷ lệ %, thời hạn thi công/thanh toán/bảo hành, phạt chậm tiến độ, ngày tháng giữa bản Việt và bản Anh.',
-          '3) Điều khoản, đoạn văn hoặc nghĩa vụ có ở bản Tiếng Anh nhưng bị bỏ sót ở bản Tiếng Việt (hoặc ngược lại).',
-          '4) Đưa lỗi sai số liệu/con số/%/ngày vào mismatchErrors; đưa lỗi sai nghĩa pháp lý/thêm bớt điều khoản vào unfavorableClauses. KHÔNG báo lỗi chính tả lặt vặt, KHÔNG báo nhầm tiêu đề Mục lục hay tiêu đề Điều/Article.',
+          'BẮT BUỘC ĐỐI CHIẾU CHÉO 1-1 TỪNG ĐIỀU KHOẢN (Điều X ↔ Article X) VÀ TỪNG BẢNG BIỂU GIỮA BẢN TIẾNG VIỆT VÀ BẢN TIẾNG ANH:',
+          '1) Dịch sai nghĩa pháp lý hoặc đảo ngược nghĩa vụ/rủi ro (VD: "ngày làm việc" vs "calendar days", "bao gồm VAT" vs "excluding VAT", "tối đa" vs "at least", bên chịu thuế/bồi thường bị đảo ngược).',
+          '2) Tự ý thêm hoặc bớt điều khoản/câu/nghĩa vụ bất lợi cho Nhà thầu Nikkoh có ở bản Tiếng Anh nhưng không có ở bản Tiếng Việt (hoặc ngược lại).',
+          '3) Mâu thuẫn tiêu đề Điều khoản (VD: "ĐIỀU 8: BẤT KHẢ KHÁNG" vs "ARTICLE 8: PENALTY FOR BREACH OF CONTRACT").',
+          '4) Lệch số tiền, tỷ lệ %, thời hạn (kể cả số viết bằng chữ tiếng Anh như "five working days" vs "03 ngày"), khối lượng, đơn giá, quy cách, màu sắc, thông số kỹ thuật trong từng bảng biểu giữa bản Việt và bản Anh.',
+          '5) Lệch thông tin pháp nhân (Tên công ty, MST, Địa chỉ, STK ngân hàng) hoặc Người đại diện / Chức danh ký tá giữa 2 bản.',
+          '6) Đưa lỗi lệch số liệu/con số/%/thời hạn/pháp nhân/bảng biểu vào mismatchErrors; đưa lỗi dịch sai nghĩa pháp lý/lệch tiêu đề Điều khoản/thêm bớt điều khoản bất lợi vào unfavorableClauses. KHÔNG báo lỗi chính tả lặt vặt, KHÔNG báo nhầm dòng Mục lục hay trùng lặp số hiệu Điều/Article.',
         ],
       },
       onProgress: params.onProgress,
@@ -12999,6 +13958,7 @@ async function runBilingualPairCrossAudit(params: {
             sug ||
             'Chỉnh sửa đồng bộ nội dung giữa bản Tiếng Việt và bản Tiếng Anh.';
           if (!wrong && !sug) continue;
+          if (isDuplicateClauseNumberFalsePositive(wrong, `${sug} ${fix}`)) continue;
           // Tránh trùng với lỗi xác định đã bắt phía trên
           const isDup = results.some(
             (r) =>
@@ -13023,6 +13983,18 @@ async function runBilingualPairCrossAudit(params: {
       };
       addAiPairList(aiPairRes.data.mismatchErrors, 'NUMBER_FORMULA');
       addAiPairList(aiPairRes.data.unfavorableClauses, 'LEGAL_RISK');
+      // Bắt thêm trường hợp AI phân loại mâu thuẫn dịch thuật song ngữ vào spellingErrors
+      if (Array.isArray(aiPairRes.data.spellingErrors)) {
+        const translationOnly = aiPairRes.data.spellingErrors.filter((raw) => {
+          if (!raw || typeof raw !== 'object') return false;
+          const r = raw as Record<string, unknown>;
+          const txt = `${String(r.location || '')} ${String(r.excerpt || '')} ${String(r.suggestion || '')}`;
+          return /(?:song\s*ngữ|dịch|bản\s*(?:việt|anh)|tiếng\s*(?:việt|anh)|english|vietnamese|mâu\s*thuẫn|≠|vs\.?)/i.test(
+            txt
+          );
+        });
+        addAiPairList(translationOnly, 'NUMBER_FORMULA');
+      }
     }
   }
 
@@ -13173,9 +14145,10 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
         snapshot: updatedSnap,
       });
     } else {
-      // Nếu 1 file lỗi mạng/API tạm thời vẫn giữ kiểm tra chéo xác định 3 chiều + so sánh đơn giá BOQ để không bị trống
+      // Nếu 1 file lỗi mạng/API tạm thời vẫn giữ kiểm tra chéo xác định 3 chiều + so sánh đơn giá BOQ + song ngữ cùng dòng để không bị trống
       const fallbackCross = [
         ...detectBoqUnitPriceInconsistenciesFromText(doc.fullText),
+        ...detectInlineBilingualTranslationMismatchesFromText(doc.fullText),
         ...runThreeWayCrossDocumentAudit({
           currentRole: doc.role,
           currentSnapshot: doc.snapshot,
@@ -13202,11 +14175,18 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
   }
 
   // =========================================================================
-  // BƯỚC 3/4: Đối chiếu chéo Việt ↔ Anh giữa các cặp file Tiếng Việt & Tiếng Anh
+  // BƯỚC 3/4: Đối chiếu chéo Việt ↔ Anh giữa các cặp file Tiếng Việt & Tiếng Anh (áp dụng cho mọi loại biểu mẫu)
   // =========================================================================
   const bilingualItems: ContractCheckRowItem[] = [];
   let bilingualPairCount = 0;
-  const pairRoles: CrossAuditDocRole[] = ['CONTRACT', 'APPENDIX'];
+  const pairRoles: CrossAuditDocRole[] = [
+    'CONTRACT',
+    'APPENDIX',
+    'BOQ',
+    'ACCEPTANCE',
+    'DNTT',
+    'SETTLEMENT',
+  ];
   for (const pRole of pairRoles) {
     const viCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'VI');
     const enCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'EN');
