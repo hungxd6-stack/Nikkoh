@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
   canDirectAdjustPenalty,
   canProposePenaltyAdjustment,
 } from '../utils/calculations';
+import { CurrencyInput } from './CurrencyInput';
 
 interface PenaltyAdjustmentPanelProps {
   project: Project;
@@ -46,7 +47,8 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
   onProposePenaltyAdjustment,
   onReviewPenaltyProposal,
 }) => {
-  const isSuperAdmin = canDirectAdjustPenalty(currentUser);
+  const isSuperAdmin =
+    currentUser.role === 'SUPER_ADMIN' || canDirectAdjustPenalty(currentUser);
   const isAssignedGdda = canProposePenaltyAdjustment(currentUser, project);
 
   const [showDirectForm, setShowDirectForm] = useState(false);
@@ -66,6 +68,11 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
     null
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    setDirectAmount(String(summary.effectiveTotalPenalty));
+    setProposedAmount(String(summary.effectiveTotalPenalty));
+  }, [project.id, summary.effectiveTotalPenalty]);
 
   const penaltyState = project.penaltyAdjustment;
   const pendingProposal =
@@ -88,21 +95,46 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
     setShowProposeForm((v) => !v);
   };
 
+  const handleQuickWaivePenalty = async () => {
+    if (!isSuperAdmin || !onDirectAdjustPenalty) return;
+    setIsSubmitting(true);
+    setFeedback(null);
+    try {
+      const reasonText =
+        directReason.trim() || 'Giám đốc miễn giảm khấu trừ phạt về 0 đ';
+      const res = await onDirectAdjustPenalty(project.id, 0, reasonText);
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: res.error ?? 'Không thể miễn phạt dự án.' });
+        return;
+      }
+      setDirectAmount('0');
+      setShowDirectForm(false);
+      setDirectReason('');
+      setFeedback({
+        type: 'success',
+        text: 'Đã miễn toàn bộ khấu trừ phạt về 0 ₫, lưu lên Supabase và tính lại Quỹ thưởng ngay lập tức.',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleSubmitDirect = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onDirectAdjustPenalty) return;
-    const numeric = Number(directAmount);
+    const numeric = Number(String(directAmount).replace(/[^\d.-]/g, ''));
     if (!Number.isFinite(numeric) || numeric < 0) {
       setFeedback({ type: 'error', text: 'Vui lòng nhập mức phạt hợp lệ (>= 0 VNĐ).' });
       return;
     }
-    if (!directReason.trim()) {
-      setFeedback({ type: 'error', text: 'Vui lòng nhập lý do điều chỉnh khấu trừ phạt.' });
-      return;
-    }
+    const reasonText =
+      directReason.trim() ||
+      (Math.round(numeric) === 0
+        ? 'Giám đốc miễn giảm khấu trừ phạt về 0 đ'
+        : 'Giám đốc điều chỉnh mức khấu trừ phạt');
     setIsSubmitting(true);
     try {
-      const res = await onDirectAdjustPenalty(project.id, Math.round(numeric), directReason.trim());
+      const res = await onDirectAdjustPenalty(project.id, Math.round(numeric), reasonText);
       if (!res.ok) {
         setFeedback({ type: 'error', text: res.error ?? 'Không thể lưu điều chỉnh mức phạt.' });
         return;
@@ -206,9 +238,22 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isSuperAdmin && onDirectAdjustPenalty && summary.effectiveTotalPenalty > 0 && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              data-testid="penalty-panel-quick-waive-btn"
+              onClick={() => void handleQuickWaivePenalty()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 font-semibold cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Miễn phạt về 0 đ</span>
+            </button>
+          )}
           {isSuperAdmin && onDirectAdjustPenalty && (
             <button
               type="button"
+              data-testid="penalty-panel-direct-adjust-btn"
               onClick={handleOpenDirectForm}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
             >
@@ -324,14 +369,12 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
               >
                 Số tiền phạt mới (VNĐ) *
               </label>
-              <input
+              <CurrencyInput
                 id={`direct-penalty-amount-${project.id}`}
-                type="number"
-                step={1}
-                min={0}
-                required
-                value={directAmount}
-                onChange={(e) => setDirectAmount(e.target.value)}
+                value={Math.max(0, Math.round(Number(String(directAmount).replace(/[^\d.-]/g, '')) || 0))}
+                onChangeValue={(val: number) =>
+                  setDirectAmount(String(Math.max(0, Math.round(val || 0))))
+                }
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono-tabular bg-white"
               />
               <p className="text-[11px] text-slate-500 mt-1">
@@ -343,12 +386,11 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
                 htmlFor={`direct-penalty-reason-${project.id}`}
                 className="block font-semibold text-slate-700 mb-1"
               >
-                Lý do điều chỉnh *
+                Lý do điều chỉnh
               </label>
               <input
                 id={`direct-penalty-reason-${project.id}`}
                 type="text"
-                required
                 value={directReason}
                 onChange={(e) => setDirectReason(e.target.value)}
                 placeholder="VD: Miễn giảm phạt do chủ đầu tư thay đổi thiết kế & chậm bàn giao mặt bằng"

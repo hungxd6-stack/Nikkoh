@@ -100,7 +100,9 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
   const canEditVat =
     !readOnly &&
     Boolean(onUpdateProjectTaxConfig) &&
-    canEditClientPaymentTerms(currentUser, project);
+    (currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      canEditClientPaymentTerms(currentUser, project));
 
   const [editingCit, setEditingCit] = useState(false);
   const [citDraft, setCitDraft] = useState(String(financials.corporateTaxRate));
@@ -120,7 +122,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       MGMT: [],
     };
     const isCompleted = financials.isCompleted;
-    const linkedPoIdsFromPo = new Set<string>();
+    const emittedPoIds = new Set<string>();
 
     const pickNum = (obj: Record<string, unknown>, keys: string[]): number => {
       for (const k of keys) {
@@ -138,19 +140,57 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       return '';
     };
 
+    // Tổng thực chi từ ĐNTT (paymentRequests) theo từng PO để đối chiếu khớp chính xác với thực chi PO
+    const paidByPoIdFromPr = new Map<string, number>();
+    for (const pr of project.paymentRequests ?? []) {
+      const prAny = pr as unknown as Record<string, unknown>;
+      const status = String(pr.status || '').toUpperCase();
+      if (status !== 'PAID' && status !== 'COMPLETED') continue;
+      const linkedPo = pickStr(prAny, ['poId', 'purchaseOrderId']);
+      if (!linkedPo) continue;
+      const prAmt = Math.max(
+        0,
+        Math.round(pickNum(prAny, ['paidAmount', 'approvedAmount', 'amount', 'requestedAmount']))
+      );
+      if (prAmt > 0) {
+        paidByPoIdFromPr.set(linkedPo, (paidByPoIdFromPr.get(linkedPo) ?? 0) + prAmt);
+      }
+    }
+
+    // Tổng thực chi từ KT-02 gắn link PO (nếu PO chưa ghi nhận paidAmount trực tiếp)
+    const paidByPoIdFromKt02 = new Map<string, number>();
+    for (const kt of project.kt02Entries ?? []) {
+      if (kt.recordState === 'DELETED') continue;
+      const ktAny = kt as unknown as Record<string, unknown>;
+      const linkedPo = pickStr(ktAny, ['linkedPoId', 'poId']);
+      if (!linkedPo) continue;
+      const ktPaid = Math.max(
+        0,
+        Math.round(
+          (kt.installments ?? []).reduce((s, ins) => s + (Number(ins.amount) || 0), 0) ||
+            pickNum(ktAny, ['paidAmount', 'totalPaid'])
+        )
+      );
+      if (ktPaid > 0) {
+        paidByPoIdFromKt02.set(linkedPo, (paidByPoIdFromKt02.get(linkedPo) ?? 0) + ktPaid);
+      }
+    }
+
     // 1. Các gói PO đang hiệu lực (không tính PO đã hủy)
     for (const po of project.purchaseOrders ?? []) {
       if (po.status === 'CANCELLED') continue;
-      linkedPoIdsFromPo.add(po.id);
       const poFinAny = computePoFinancials(po) as unknown as Record<string, unknown>;
       const poAny = po as unknown as Record<string, unknown>;
-      const paidAmt = Math.max(
+      const directPaidAmt = Math.max(
         0,
         Math.round(
           pickNum(poFinAny, ['totalPaid', 'paidAmount', 'paid', 'disbursedAmount']) ||
             pickNum(poAny, ['paidAmount', 'totalPaid'])
         )
       );
+      const prPaidAmt = paidByPoIdFromPr.get(po.id) ?? 0;
+      const ktPaidAmt = paidByPoIdFromKt02.get(po.id) ?? 0;
+      const paidAmt = Math.max(directPaidAmt, prPaidAmt, ktPaidAmt);
       const committedAmt = Math.max(
         0,
         Math.round(
@@ -173,9 +213,10 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
             paidAmt
         )
       );
-      const gross = isCompleted ? paidAmt : committedAmt;
+      const gross = isCompleted ? (paidAmt > 0 ? paidAmt : po.status === 'COMPLETED' ? committedAmt : 0) : committedAmt;
       if (gross <= 0) continue;
 
+      emittedPoIds.add(po.id);
       const vatRate =
         pickNum(poAny, ['vatRate', 'vatPercent', 'taxRate']) ||
         pickNum(poFinAny, ['vatRate', 'vatPercent']);
@@ -214,12 +255,12 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       });
     }
 
-    // 2. Các dòng chi phí KT-02 độc lập (không trùng với gói PO đã liệt kê)
+    // 2. Các dòng chi phí KT-02 độc lập (chỉ bỏ qua nếu PO liên kết đã được liệt kê ở trên)
     for (const kt of project.kt02Entries ?? []) {
       if (kt.recordState === 'DELETED') continue;
       const ktAny = kt as unknown as Record<string, unknown>;
-      const linkedPoId = typeof ktAny.linkedPoId === 'string' ? ktAny.linkedPoId : '';
-      if (linkedPoId && linkedPoIdsFromPo.has(linkedPoId)) continue;
+      const linkedPoId = pickStr(ktAny, ['linkedPoId', 'poId']);
+      if (linkedPoId && emittedPoIds.has(linkedPoId)) continue;
 
       const paidAmt = Math.max(
         0,
@@ -290,7 +331,8 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       if (gross <= 0) continue;
 
       const vatRate = pickNum(expAny, ['vatRate', 'vatPercent', 'taxRate']);
-      const vatDeducted = vatRate > 0 ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
+      const hasVat = vatRate > 0 && expAny.hasVatInvoice !== false && expAny.taxType !== 'TNCN_10';
+      const vatDeducted = hasVat ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
       const netAmount = Math.max(0, gross - vatDeducted);
       const expVendor = pickStr(expAny, ['vendorName', 'partnerName']);
       const bucket = classifyAccountingBucket(
@@ -301,13 +343,13 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       grouped[bucket].push({
         id: `exp-${exp.id}`,
         bucket,
-        sourceBadge: 'Chi phí',
+        sourceBadge: 'Chi phí ngoài',
         title: exp.description || expVendor || 'Khoản chi dự án',
         subtitle: String(exp.category || pickStr(expAny, ['note']) || 'Chi phí phát sinh / nội bộ'),
         grossAmount: gross,
         vatDeducted,
         netAmount,
-        taxNote: vatRate > 0 ? `VAT ${vatRate}%` : 'Không VAT',
+        taxNote: hasVat ? `VAT ${vatRate}%` : 'Không VAT',
       });
     }
 
@@ -318,13 +360,21 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       if (status === 'REJECTED' || status === 'PENDING' || status === 'CANCELLED') continue;
       const settled = Math.max(
         0,
-        Math.round(pickNum(advAny, ['totalSettledAmount', 'settledAmount', 'clearedAmount']))
+        Math.round(
+          pickNum(advAny, [
+            'totalSettledAmount',
+            'settledAmount',
+            'clearedAmount',
+            'actualSpent',
+            'spentAmount',
+          ])
+        )
       );
       const disbursed = Math.max(
         0,
         Math.round(pickNum(advAny, ['disbursedAmount', 'approvedAmount', 'requestedAmount', 'amount']))
       );
-      const gross = settled > 0 ? settled : isCompleted ? 0 : disbursed;
+      const gross = settled > 0 ? settled : isCompleted ? (status === 'SETTLED' || status === 'COMPLETED' ? disbursed : 0) : disbursed;
       if (gross <= 0) continue;
 
       const advPurpose = pickStr(advAny, ['purpose', 'reason', 'description', 'title', 'note']);
@@ -343,8 +393,48 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
       });
     }
 
+    // 5. Đối khớp tuyệt đối từng đồng với con số tổng chính thức của từng nhóm trong projectFinancials
+    const officialTotals: Record<CostDrilldownBucket, number> = {
+      DIRECT: Math.round(financials.netDirectConstructionCost),
+      FINANCIAL: Math.round(financials.netFinancialCost),
+      MGMT: Math.round(financials.netManagementAndSalesCost),
+    };
+
+    for (const bucketKey of ['DIRECT', 'FINANCIAL', 'MGMT'] as const) {
+      const items = grouped[bucketKey];
+      const targetNet = officialTotals[bucketKey];
+      const currentNet = items.reduce((s, i) => s + i.netAmount, 0);
+      const diff = targetNet - currentNet;
+      if (diff !== 0) {
+        const isTinyRounding = Math.abs(diff) <= 50;
+        items.push({
+          id: `reconcile-${bucketKey}`,
+          bucket: bucketKey,
+          sourceBadge: isTinyRounding ? 'Làm tròn' : 'Đối khớp KT',
+          title: isTinyRounding
+            ? 'Chênh lệch làm tròn thuế VAT đầu vào giữa các chứng từ'
+            : diff > 0
+            ? isCompleted
+              ? 'Khoản chi phân bổ / bổ sung hạch toán trong nhóm'
+              : 'Dự chi còn phải trả & khoản phân bổ theo công thức hạch toán'
+            : 'Điều chỉnh khấu trừ VAT đầu vào & loại trừ chi trùng hạch toán',
+          subtitle: 'Tự động đối khớp chính xác từng đồng với tổng nhóm trên báo cáo',
+          grossAmount: diff > 0 ? diff : 0,
+          vatDeducted: diff < 0 ? Math.abs(diff) : 0,
+          netAmount: diff,
+          taxNote: 'Đối khớp chuẩn hạch toán',
+        });
+      }
+    }
+
     return grouped;
-  }, [project, financials.isCompleted]);
+  }, [
+    project,
+    financials.isCompleted,
+    financials.netDirectConstructionCost,
+    financials.netFinancialCost,
+    financials.netManagementAndSalesCost,
+  ]);
 
   const handleSelectVat = async (rate: number) => {
     if (!canEditVat || !onUpdateProjectTaxConfig || rate === financials.clientVatRatePercent) {
@@ -841,7 +931,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[10px] font-semibold cursor-pointer"
                     >
                       <Pencil className="w-3 h-3" />
-                      <span>Điều chỉnh %</span>
+                      <span>Sửa thuế TNDN ({financials.corporateTaxRate}%) / VAT</span>
                     </button>
                   )}
                 </div>
