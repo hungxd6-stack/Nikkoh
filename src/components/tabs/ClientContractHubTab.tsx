@@ -425,7 +425,37 @@ interface ClientLegalBranchRecord {
 
 type PartnerKnowledgeProfileWithBranches = PartnerKnowledgeProfile & {
   legalBranches?: ClientLegalBranchRecord[];
+  hiddenTemplateKeys?: string[];
 };
+
+function normalizeTemplateKey(raw?: string): string {
+  return (raw || '').trim().toLowerCase();
+}
+
+function getHiddenTemplateKeySet(
+  partner?: PartnerKnowledgeProfile | null
+): Set<string> {
+  const raw = (partner as PartnerKnowledgeProfileWithBranches | null | undefined)
+    ?.hiddenTemplateKeys;
+  if (!Array.isArray(raw) || raw.length === 0) return new Set();
+  return new Set(raw.map((k) => normalizeTemplateKey(k)).filter(Boolean));
+}
+
+function filterVisibleReferenceSamples<
+  T extends { id: string; title: string; fileName?: string }
+>(samples: T[], partner?: PartnerKnowledgeProfile | null): T[] {
+  const hiddenSet = getHiddenTemplateKeySet(partner);
+  if (hiddenSet.size === 0) return samples;
+  return samples.filter((doc) => {
+    const idKey = normalizeTemplateKey(doc.id);
+    const titleKey = normalizeTemplateKey(doc.title);
+    const fileKey = normalizeTemplateKey(doc.fileName);
+    if (idKey && hiddenSet.has(idKey)) return false;
+    if (titleKey && hiddenSet.has(titleKey)) return false;
+    if (fileKey && hiddenSet.has(fileKey)) return false;
+    return true;
+  });
+}
 
 function sanitizeBranchRecord(raw: unknown, fallbackIdx = 0): ClientLegalBranchRecord | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -849,6 +879,11 @@ function parseRawObjectToPartnerProfile(
     ? rawStandards.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : [];
 
+  const rawHiddenTemplates = r.hiddenTemplateKeys ?? r.hidden_template_keys;
+  const hiddenTemplateKeys = Array.isArray(rawHiddenTemplates)
+    ? rawHiddenTemplates.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
+
   const rawSigs = r.signatories ?? r.nguoi_ky;
   type SignatoryItem = NonNullable<PartnerKnowledgeProfile['signatories']>[number];
   const signatories: SignatoryItem[] = Array.isArray(rawSigs)
@@ -909,6 +944,7 @@ function parseRawObjectToPartnerProfile(
     learnedSummary: safeStrField(r, ['learnedSummary', 'ghi_chu', 'notes']) || undefined,
     referenceStandards,
     legalBranches: legalBranches.length > 0 ? legalBranches : undefined,
+    hiddenTemplateKeys: hiddenTemplateKeys.length > 0 ? hiddenTemplateKeys : undefined,
     updatedAt,
     updatedByName: safeStrField(r, ['updatedByName', 'nguoi_cap_nhat_ten', 'updated_by']) || undefined,
   };
@@ -979,6 +1015,14 @@ function mergeTwoPartnerProfiles(
     older.legalBranches ?? []
   );
 
+  const mergedHiddenTemplateKeys = Array.from(
+    new Set(
+      [...(newer.hiddenTemplateKeys ?? []), ...(older.hiddenTemplateKeys ?? [])]
+        .map((k) => k.trim())
+        .filter(Boolean)
+    )
+  );
+
   const canonicalName =
     scoreCanonicalClientName(newer.partnerLegal?.companyName || newer.partnerName, true) >=
     scoreCanonicalClientName(older.partnerLegal?.companyName || older.partnerName, true)
@@ -1012,6 +1056,7 @@ function mergeTwoPartnerProfiles(
     signatories,
     referenceStandards,
     legalBranches: mergedBranches.length > 0 ? mergedBranches : undefined,
+    hiddenTemplateKeys: mergedHiddenTemplateKeys.length > 0 ? mergedHiddenTemplateKeys : undefined,
     updatedAt: incTs > baseTs ? incoming.updatedAt : base.updatedAt,
     updatedByName: newer.updatedByName || older.updatedByName,
   };
@@ -1564,6 +1609,7 @@ function mergePartnerProfilesForView(
   const stdSeen = new Set<string>();
   const mergedStandards: NonNullable<PartnerKnowledgeProfile['referenceStandards']> = [];
   let mergedBranches: ClientLegalBranchRecord[] = [];
+  const hiddenTemplateKeySet = new Set<string>();
 
   for (const prof of sortedByNewest) {
     for (const tpl of prof.templates ?? []) {
@@ -1597,6 +1643,12 @@ function mergePartnerProfilesForView(
     const profBranches = (prof as PartnerKnowledgeProfileWithBranches).legalBranches;
     if (Array.isArray(profBranches) && profBranches.length > 0) {
       mergedBranches = mergeBranchLists(mergedBranches, profBranches);
+    }
+    const profHidden = (prof as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys;
+    if (Array.isArray(profHidden)) {
+      for (const hk of profHidden) {
+        if (typeof hk === 'string' && hk.trim()) hiddenTemplateKeySet.add(hk.trim());
+      }
     }
   }
 
@@ -1638,6 +1690,8 @@ function mergePartnerProfilesForView(
     signatories: mergedSignatories,
     referenceStandards: mergedStandards,
     legalBranches: mergedBranches.length > 0 ? mergedBranches : undefined,
+    hiddenTemplateKeys:
+      hiddenTemplateKeySet.size > 0 ? Array.from(hiddenTemplateKeySet) : undefined,
   };
 }
 
@@ -2585,6 +2639,11 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     ]
   );
 
+  const visibleSamples = useMemo(
+    () => filterVisibleReferenceSamples(clientRefKnowledge.samples, effectivePartner),
+    [clientRefKnowledge.samples, effectivePartner]
+  );
+
   const buildUpdatedProfile = (
     overrides: Partial<PartnerKnowledgeProfileWithBranches>
   ): PartnerKnowledgeProfileWithBranches => {
@@ -2593,13 +2652,27 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       overrides.partnerName?.trim() ||
       legalForm.companyName?.trim() ||
       effectivePartner?.partnerName ||
-      effectiveClientName;
+      effectiveClientName ||
+      activeBranch?.companyName?.trim() ||
+      activeBranch?.label?.trim() ||
+      '';
     const resolvedBranches =
       overrides.legalBranches !== undefined ? overrides.legalBranches : branches;
+    const existingHiddenKeys = Array.isArray(
+      (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
+    )
+      ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+      : [];
+    const resolvedHiddenKeys =
+      overrides.hiddenTemplateKeys !== undefined
+        ? overrides.hiddenTemplateKeys
+        : existingHiddenKeys;
 
     if (isDraftNewClient && forcedNewClientId) {
       return {
-        id: forcedNewClientId,
+        id: isAllowedChuDauTuProfileId(forcedNewClientId)
+          ? forcedNewClientId
+          : `cdt-${Date.now()}`,
         partnerName: resolvedName,
         partnerType: 'CLIENT',
         partnerLegal: overrides.partnerLegal ?? {
@@ -2614,13 +2687,19 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         learnedSummary: overrides.learnedSummary,
         referenceStandards: overrides.referenceStandards ?? [],
         legalBranches: resolvedBranches,
+        hiddenTemplateKeys: resolvedHiddenKeys.length > 0 ? resolvedHiddenKeys : undefined,
         updatedAt: nowIso,
         updatedByName: currentUser.name,
       };
     }
 
+    const canonicalId =
+      effectivePartner?.id && isAllowedChuDauTuProfileId(effectivePartner.id)
+        ? effectivePartner.id
+        : `cdt-${Date.now()}`;
+
     return {
-      id: effectivePartner?.id || `cdt-${Date.now()}`,
+      id: canonicalId,
       partnerName: resolvedName,
       partnerType: effectivePartner?.partnerType ?? 'CLIENT',
       partnerLegal: overrides.partnerLegal ?? {
@@ -2640,6 +2719,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       referenceStandards:
         overrides.referenceStandards ?? effectivePartner?.referenceStandards ?? [],
       legalBranches: resolvedBranches,
+      hiddenTemplateKeys: resolvedHiddenKeys.length > 0 ? resolvedHiddenKeys : undefined,
       updatedAt: nowIso,
       updatedByName: currentUser.name,
     };
@@ -2946,26 +3026,55 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     }
   };
 
+  const syncBranchesAcrossAllClientKeys = (
+    targetClientName: string,
+    branchList: ClientLegalBranchRecord[]
+  ) => {
+    const allKeys = new Set<string>(
+      getAllClientBranchKeys(normalizeClientKey(targetClientName))
+    );
+    for (const b of branchList) {
+      const bk1 = normalizeClientKey(b.companyName);
+      const bk2 = normalizeClientKey(b.label);
+      if (bk1) allKeys.add(bk1);
+      if (bk2) allKeys.add(bk2);
+    }
+    for (const k of allKeys) {
+      saveClientBranches(k, branchList);
+    }
+  };
+
   const handleUploadStandardTemplates = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const targetClientName = (
       legalForm.companyName ||
       effectivePartner?.partnerName ||
-      effectiveClientName
+      effectiveClientName ||
+      activeBranch?.companyName ||
+      activeBranch?.label ||
+      ''
     ).trim();
     if (!targetClientName) {
       setDataNotice({
         type: 'err',
-        text: 'Vui lòng nhập Tên công ty (Chủ đầu tư) trước khi nạp biểu mẫu chuẩn.',
+        text: 'Vui lòng nhập Tên công ty (Chủ đầu tư) hoặc tên Chi nhánh trước khi nạp biểu mẫu chuẩn.',
       });
       return;
+    }
+    if (!legalForm.companyName?.trim()) {
+      setLegalForm((prev) => ({ ...prev, companyName: targetClientName }));
     }
     const files = Array.from(fileList);
     setUploadingTemplateDocs(true);
     setDataNotice(null);
     setDataProgressMsg(`Đang nạp ${files.length} biểu mẫu chuẩn...`);
     try {
-      const targetTaxCode = legalForm.taxCode || (isDraftNewClient ? '' : initialTaxCode);
+      const targetTaxCode = sanitizeClientTaxCode(
+        legalForm.taxCode ||
+          (isDraftNewClient ? '' : initialTaxCode) ||
+          activeBranch?.taxCode ||
+          ''
+      );
       const res = await ingestHistoricalClientReferenceDocsWithAi({
         clientName: targetClientName,
         taxCode: targetTaxCode,
@@ -2981,38 +3090,155 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         });
         return;
       }
-      const latestSaved = findPartnerKnowledgeProfileByName(
-        targetClientName,
-        targetTaxCode
-      ) as PartnerKnowledgeProfileWithBranches | null;
-      if (latestSaved) {
-        const enriched: PartnerKnowledgeProfileWithBranches = {
-          ...latestSaved,
-          ...(forcedNewClientId ? { id: forcedNewClientId } : {}),
-          legalBranches: branches,
-        };
-        savePartnerKnowledgeProfile(enriched, { syncRemote: false });
-        const saveRes = await pushSharedClientDataToSupabase({
-          profiles: [enriched],
-          actorName: currentUser.name,
-          authoritativeBranches: true,
-        });
-        if (!saveRes.ok) {
-          setDataNotice({
-            type: 'err',
-            text: `Đã nạp biểu mẫu cục bộ nhưng lỗi lưu lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
-          });
-          onKbChanged();
-          return;
-        }
-        if (isDraftNewClient) {
-          onNewClientCreated?.(enriched);
+
+      // Quét toàn bộ loadPartnerKnowledgeBase(), gom tất cả templates & referenceStandards từ các hồ sơ khớp tên/MST (kể cả bản ghi ID tạm vừa sinh ra)
+      const allKbProfiles = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
+      const candidateNames = new Set<string>(
+        [
+          targetClientName,
+          legalForm.companyName,
+          effectivePartner?.partnerName,
+          effectivePartner?.partnerLegal?.companyName,
+          effectiveClientName,
+          ...branches.flatMap((b) => [b.companyName, b.label]),
+        ]
+          .map((n) => (n || '').trim())
+          .filter(Boolean)
+      );
+      const candidateTaxDigits = new Set<string>(
+        [
+          normalizeTaxDigitsForMerge(targetTaxCode),
+          normalizeTaxDigitsForMerge(effectivePartner?.partnerLegal?.taxCode),
+          ...branches.map((b) => normalizeTaxDigitsForMerge(b.taxCode)),
+        ].filter(Boolean)
+      );
+
+      const matchedKbProfiles = allKbProfiles.filter((p) => {
+        if (forcedNewClientId && p.id === forcedNewClientId) return true;
+        if (effectivePartner?.id && p.id === effectivePartner.id) return true;
+        const pTax = normalizeTaxDigitsForMerge(p.partnerLegal?.taxCode);
+        if (pTax && candidateTaxDigits.has(pTax)) return true;
+        const pNames = [p.partnerName, p.partnerLegal?.companyName].filter(
+          (x): x is string => Boolean(x && x.trim())
+        );
+        return pNames.some((pn) =>
+          Array.from(candidateNames).some((cn) => namesLikelySameClient(pn, cn))
+        );
+      });
+
+      const sortedMatchedProfiles = [...matchedKbProfiles].sort(
+        (a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
+      );
+
+      const seenTplIds = new Set<string>();
+      const seenTplFiles = new Set<string>();
+      const mergedTemplates: PartnerKnowledgeTemplate[] = [];
+      const candidateTemplates: PartnerKnowledgeTemplate[] = [
+        ...sortedMatchedProfiles.flatMap((p) => p.templates ?? []),
+        ...(effectivePartner?.templates ?? []),
+      ];
+      for (const tpl of candidateTemplates) {
+        if (!tpl) continue;
+        const idKey = (tpl.id || '').trim();
+        const fileKey = normalizeTemplateKey(tpl.fileName);
+        if (idKey && seenTplIds.has(idKey)) continue;
+        if (fileKey && seenTplFiles.has(fileKey)) continue;
+        if (idKey) seenTplIds.add(idKey);
+        if (fileKey) seenTplFiles.add(fileKey);
+        mergedTemplates.push(tpl);
+      }
+
+      const stdSeen = new Set<string>();
+      const mergedStandards: string[] = [];
+      for (const std of [
+        ...sortedMatchedProfiles.flatMap((p) => p.referenceStandards ?? []),
+        ...(effectivePartner?.referenceStandards ?? []),
+        ...(res.extractedStandards ?? []),
+      ]) {
+        const clean = (std || '').trim();
+        const k = clean.toLowerCase();
+        if (clean && !stdSeen.has(k)) {
+          stdSeen.add(k);
+          mergedStandards.push(clean);
         }
       }
+
+      // Nếu người dùng nạp lại file trùng tên với mẫu đã từng ẩn, tự động bỏ ẩn mẫu đó
+      const newlyUploadedKeys = new Set<string>();
+      for (const f of files) {
+        const fn = normalizeTemplateKey(f.name);
+        const base = normalizeTemplateKey(f.name.replace(/\.[^.]+$/, ''));
+        if (fn) newlyUploadedKeys.add(fn);
+        if (base) newlyUploadedKeys.add(base);
+      }
+      const combinedHiddenKeys = Array.from(
+        new Set(
+          [
+            ...((effectivePartner as PartnerKnowledgeProfileWithBranches | null)
+              ?.hiddenTemplateKeys ?? []),
+            ...sortedMatchedProfiles.flatMap((p) => p.hiddenTemplateKeys ?? []),
+          ]
+            .map((k) => k.trim())
+            .filter(Boolean)
+        )
+      ).filter((k) => !newlyUploadedKeys.has(normalizeTemplateKey(k)));
+
+      const canonicalId =
+        (forcedNewClientId && isAllowedChuDauTuProfileId(forcedNewClientId)
+          ? forcedNewClientId
+          : effectivePartner?.id && isAllowedChuDauTuProfileId(effectivePartner.id)
+          ? effectivePartner.id
+          : sortedMatchedProfiles.find((p) => isAllowedChuDauTuProfileId(p.id))?.id) ||
+        `cdt-${Date.now()}`;
+
+      const enriched: PartnerKnowledgeProfileWithBranches = {
+        ...buildUpdatedProfile({
+          partnerName: targetClientName,
+          partnerLegal: {
+            ...(effectivePartner?.partnerLegal ?? {}),
+            ...legalForm,
+            companyName: targetClientName,
+            ...(targetTaxCode ? { taxCode: targetTaxCode } : {}),
+          },
+          legalBranches: branches,
+          templates: mergedTemplates,
+          referenceStandards: mergedStandards,
+          hiddenTemplateKeys: combinedHiddenKeys,
+        }),
+        id: canonicalId,
+      };
+
+      // Xóa sạch các bản ghi tạm không bắt đầu bằng cdt- / partner-kb- khỏi localStorage
+      for (const p of matchedKbProfiles) {
+        if (p.id && p.id !== enriched.id && !isAllowedChuDauTuProfileId(p.id)) {
+          deletePartnerKnowledgeProfile(p.id, { syncRemote: false });
+        }
+      }
+
+      syncBranchesAcrossAllClientKeys(targetClientName, branches);
+      savePartnerKnowledgeProfile(enriched, { syncRemote: false });
+      const saveRes = await pushSharedClientDataToSupabase({
+        profiles: [enriched],
+        actorName: currentUser.name,
+        authoritativeBranches: true,
+      });
+
+      if (isDraftNewClient || Boolean(forcedNewClientId)) {
+        onNewClientCreated?.(enriched);
+      }
       onKbChanged();
+
+      if (!saveRes.ok) {
+        setDataNotice({
+          type: 'err',
+          text: `Đã nạp biểu mẫu cục bộ nhưng lỗi lưu lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
+        });
+        return;
+      }
+
       setDataNotice({
         type: 'ok',
-        text: `Đã lưu ${res.addedCount} biểu mẫu chuẩn trực tiếp vào bảng chu_dau_tu trên Supabase${
+        text: `Đã lưu ${res.addedCount} biểu mẫu chuẩn (tổng ${mergedTemplates.length} mẫu) trực tiếp vào bảng chu_dau_tu trên Supabase${
           res.extractedStandards.length > 0
             ? ` (rút trích ${res.extractedStandards.length} quy chuẩn đối chiếu)`
             : ''
@@ -3024,14 +3250,105 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     }
   };
 
-  const handleUploadChangeNotice = async (file?: File) => {
-    if (!file) return;
-    if (isDraftNewClient && !legalForm.companyName?.trim()) {
+  const handleDeleteStandardTemplate = async (doc: {
+    id: string;
+    title: string;
+    fileName?: string;
+  }) => {
+    const confirmed = window.confirm(
+      `Bạn có chắc chắn muốn xóa biểu mẫu "${doc.title}" khỏi kho chuẩn của Chủ đầu tư này?\n\n(Biểu mẫu sẽ bị xóa/ẩn vĩnh viễn và đồng bộ ngay lên Supabase, không hiện lại khi F5.)`
+    );
+    if (!confirmed) return;
+
+    const targetClientName = (
+      legalForm.companyName ||
+      effectivePartner?.partnerName ||
+      effectiveClientName ||
+      activeBranch?.companyName ||
+      activeBranch?.label ||
+      ''
+    ).trim();
+
+    const targetIdKey = normalizeTemplateKey(doc.id);
+    const targetTitleKey = normalizeTemplateKey(doc.title);
+    const targetFileKey = normalizeTemplateKey(doc.fileName);
+
+    const nextTemplates = (effectivePartner?.templates ?? []).filter((t) => {
+      const tId = normalizeTemplateKey(t.id);
+      const tTitle = normalizeTemplateKey(t.title);
+      const tFile = normalizeTemplateKey(t.fileName);
+      if (targetIdKey && tId && tId === targetIdKey) return false;
+      if (targetTitleKey && tTitle && tTitle === targetTitleKey) return false;
+      if (targetFileKey && tFile && tFile === targetFileKey) return false;
+      return true;
+    });
+
+    const existingHidden = Array.isArray(
+      (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
+    )
+      ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+      : [];
+    const nextHiddenKeys = Array.from(
+      new Set(
+        [
+          ...existingHidden,
+          doc.id,
+          doc.title,
+          ...(doc.fileName ? [doc.fileName] : []),
+        ]
+          .map((k) => (k || '').trim())
+          .filter(Boolean)
+      )
+    );
+
+    const nextProfile = buildUpdatedProfile({
+      ...(targetClientName ? { partnerName: targetClientName } : {}),
+      templates: nextTemplates,
+      hiddenTemplateKeys: nextHiddenKeys,
+      legalBranches: branches,
+    });
+
+    savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+    const saveRes = await pushSharedClientDataToSupabase({
+      profiles: [nextProfile],
+      actorName: currentUser.name,
+      authoritativeBranches: true,
+    });
+    onKbChanged();
+
+    if (!saveRes.ok) {
       setDataNotice({
         type: 'err',
-        text: 'Vui lòng nhập Tên công ty (Chủ đầu tư) trước khi tải công văn thay đổi.',
+        text: `Đã xóa biểu mẫu "${doc.title}" cục bộ nhưng lỗi đồng bộ Supabase: ${saveRes.error || 'Lỗi kết nối'}.`,
       });
       return;
+    }
+
+    setDataNotice({
+      type: 'ok',
+      text: `Đã xóa vĩnh viễn biểu mẫu "${doc.title}" và đồng bộ ngay lên bảng chu_dau_tu (Supabase).`,
+    });
+  };
+
+  const handleUploadChangeNotice = async (file?: File) => {
+    if (!file) return;
+    const targetClientName = (
+      legalForm.companyName ||
+      effectivePartner?.partnerName ||
+      effectiveClientName ||
+      activeBranch?.companyName ||
+      activeBranch?.label ||
+      ''
+    ).trim();
+    if (!targetClientName) {
+      setDataNotice({
+        type: 'err',
+        text: 'Vui lòng nhập Tên công ty (Chủ đầu tư) hoặc tên Chi nhánh trước khi tải công văn thay đổi.',
+      });
+      return;
+    }
+    if (!legalForm.companyName?.trim()) {
+      setLegalForm((prev) => ({ ...prev, companyName: targetClientName }));
     }
     setUploadingChangeNotice(true);
     setDataNotice(null);
@@ -3046,7 +3363,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       }
 
       const aiRes = await analyzePartnerSingleDocumentWithAi({
-        partnerName: legalForm.companyName || effectiveClientName,
+        partnerName: targetClientName,
         partnerType: effectivePartner?.partnerType ?? 'CLIENT',
         docTitle: file.name.replace(/\.[^.]+$/, ''),
         category: 'CHANGE_NOTICE',
@@ -3076,6 +3393,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       const safeExtTaxCode = sanitizeClientTaxCode(extLegal.taxCode);
       const nextLegal: PartnerLegalInfo = {
         ...legalForm,
+        companyName: legalForm.companyName?.trim() || targetClientName,
         ...(extLegal.companyName ? { companyName: extLegal.companyName } : {}),
         ...(safeExtTaxCode ? { taxCode: safeExtTaxCode } : {}),
         ...(extLegal.address ? { address: extLegal.address } : {}),
@@ -3096,13 +3414,16 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         ),
       ];
 
+      const resolvedPartnerName = nextLegal.companyName?.trim() || targetClientName;
       const nextProfile = buildUpdatedProfile({
-        partnerLegal: nextLegal,
+        partnerName: resolvedPartnerName,
+        partnerLegal: { ...nextLegal, companyName: resolvedPartnerName },
         signatories: nextSigs,
         changeNotices: nextNotices,
         latestChangeNoticeSummary: nextNotices[0]?.summary,
         legalBranches: branches,
       });
+      syncBranchesAcrossAllClientKeys(resolvedPartnerName, branches);
       savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
       const saveRes = await pushSharedClientDataToSupabase({
         profiles: [nextProfile],
@@ -3110,47 +3431,47 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         authoritativeBranches: true,
       });
       setLegalForm(nextLegal);
-      onKbChanged();
-      if (isDraftNewClient && nextProfile.partnerName?.trim()) {
+      if (isDraftNewClient || Boolean(forcedNewClientId)) {
         onNewClientCreated?.(nextProfile);
       }
-        if (!saveRes.ok) {
-          setDataNotice({
-            type: 'err',
-            text: `Không thể lưu công văn lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
-          });
-          return;
-        }
-        setDataNotice({
-          type: 'ok',
-          text: `Đã lưu Công văn "${newNotice.title}" (hiệu lực ${formatDateVN(newNotice.effectiveDate)}) trực tiếp vào bảng chu_dau_tu trên Supabase.`,
-        });
-      } catch (err) {
+      onKbChanged();
+      if (!saveRes.ok) {
         setDataNotice({
           type: 'err',
-          text: err instanceof Error ? err.message : 'Không thể đọc công văn thay đổi.',
+          text: `Không thể lưu công văn lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
         });
-      } finally {
-        setUploadingChangeNotice(false);
-        setDataProgressMsg('');
+        return;
       }
-    };
+      setDataNotice({
+        type: 'ok',
+        text: `Đã lưu Công văn "${newNotice.title}" (hiệu lực ${formatDateVN(newNotice.effectiveDate)}) trực tiếp vào bảng chu_dau_tu trên Supabase.`,
+      });
+    } catch (err) {
+      setDataNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Không thể đọc công văn thay đổi.',
+      });
+    } finally {
+      setUploadingChangeNotice(false);
+      setDataProgressMsg('');
+    }
+  };
 
-    const handleDeleteChangeNotice = (noticeId: string) => {
-      const nextNotices = sortedChangeNotices.filter((n) => n.id !== noticeId);
-      const nextProfile = buildUpdatedProfile({
-        changeNotices: nextNotices,
-        latestChangeNoticeSummary: nextNotices[0]?.summary,
-        legalBranches: branches,
-      });
-      savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
-      void pushSharedClientDataToSupabase({
-        profiles: [nextProfile],
-        actorName: currentUser.name,
-        authoritativeBranches: true,
-      });
-      onKbChanged();
-    };
+  const handleDeleteChangeNotice = (noticeId: string) => {
+    const nextNotices = sortedChangeNotices.filter((n) => n.id !== noticeId);
+    const nextProfile = buildUpdatedProfile({
+      changeNotices: nextNotices,
+      latestChangeNoticeSummary: nextNotices[0]?.summary,
+      legalBranches: branches,
+    });
+    savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+    void pushSharedClientDataToSupabase({
+      profiles: [nextProfile],
+      actorName: currentUser.name,
+      authoritativeBranches: true,
+    });
+    onKbChanged();
+  };
 
   const [draggingZone, setDraggingZone] = useState<'legal' | 'templates' | 'notice' | null>(null);
   const templateFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -3649,7 +3970,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
             <div>
               <h2 className="text-sm font-extrabold text-slate-900">
-                2. Kho Form Biểu Mẫu Chuẩn ({clientRefKnowledge.samples.length})
+                2. Kho Form Biểu Mẫu Chuẩn ({visibleSamples.length})
               </h2>
               <p className="text-[11px] text-slate-500">
                 Tự tổng hợp mẫu đã duyệt từ dự án trước của cùng CĐT và nạp thêm file mẫu chuẩn (kéo thả trực tiếp nhiều file vào khung bên dưới).
@@ -3683,7 +4004,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         </div>
 
         <div className="p-4 space-y-3">
-          {clientRefKnowledge.samples.length === 0 ? (
+          {visibleSamples.length === 0 ? (
             <div
               onClick={() => {
                 if (!uploadingTemplateDocs) templateFileInputRef.current?.click();
@@ -3698,7 +4019,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           ) : (
             <>
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
-                {clientRefKnowledge.samples.map((doc) => (
+                {visibleSamples.map((doc) => (
                   <div
                     key={doc.id}
                     className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white hover:bg-slate-50 text-xs"
@@ -3709,16 +4030,28 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
                         {doc.stageLabel || doc.phase} · {doc.sourceLabel}
                       </div>
                     </div>
-                    {doc.fileUrl && (
-                      <a
-                        href={doc.fileUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {doc.fileUrl && (
+                        <a
+                          href={doc.fileUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
+                        >
+                          <Download className="w-3 h-3" /> Mở tệp
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`delete-standard-template-${doc.id}`}
+                        onClick={() => void handleDeleteStandardTemplate(doc)}
+                        title={`Xóa biểu mẫu "${doc.title}"`}
+                        aria-label={`Xóa biểu mẫu ${doc.title}`}
+                        className="p-1.5 rounded border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-500 hover:text-rose-700 transition-colors cursor-pointer"
                       >
-                        <Download className="w-3 h-3" /> Mở tệp
-                      </a>
-                    )}
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -3733,13 +4066,13 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
             </>
           )}
 
-          {(matchedPartner?.referenceStandards?.length ?? 0) > 0 && (
+          {(effectivePartner?.referenceStandards?.length ?? 0) > 0 && (
             <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
               <div className="text-[11px] font-extrabold text-emerald-900 mb-1">
                 Quy chuẩn đã rút trích từ biểu mẫu CĐT:
               </div>
               <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-emerald-900/90">
-                {matchedPartner!.referenceStandards!.slice(0, 6).map((s, idx) => (
+                {effectivePartner!.referenceStandards!.slice(0, 6).map((s, idx) => (
                   <li key={idx}>{s}</li>
                 ))}
               </ul>
@@ -5054,7 +5387,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           taxCode,
           hasKb: uniqueProfiles.length > 0,
           noticeCount: mergedProfile?.changeNotices?.length ?? 0,
-          tplCount: refKnowledge.samples.length,
+          tplCount: filterVisibleReferenceSamples(refKnowledge.samples, mergedProfile).length,
           profiles: uniqueProfiles,
           profileIds: uniqueProfiles.map((p) => p.id),
           aliasNames,
@@ -5117,6 +5450,11 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
         partnerProfile: matchedPartner,
       }),
     [matchedPartner, selectedClientName, selectedOption?.taxCode, allProjects]
+  );
+
+  const visibleSelectedSamples = useMemo(
+    () => filterVisibleReferenceSamples(selectedClientRefKnowledge.samples, matchedPartner),
+    [selectedClientRefKnowledge.samples, matchedPartner]
   );
 
   const clientKey = useMemo(
@@ -5866,9 +6204,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             </>
           )}
 
-          {!isCreatingNewClient && (matchedPartner || selectedClientRefKnowledge.samples.length > 0) && (
+          {!isCreatingNewClient && (matchedPartner || visibleSelectedSamples.length > 0) && (
             <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-              Kho DATA: {selectedClientRefKnowledge.samples.length} mẫu · {activeChangeNoticesCount} công văn hiệu lực
+              Kho DATA: {visibleSelectedSamples.length} mẫu · {activeChangeNoticesCount} công văn hiệu lực
             </span>
           )}
         </div>
@@ -6207,6 +6545,11 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     [matchedPartner, project.client, project.id, cm.clientTaxCode, allProjects]
   );
 
+  const visibleProjectSamples = useMemo(
+    () => filterVisibleReferenceSamples(projectClientRefKnowledge.samples, matchedPartner),
+    [projectClientRefKnowledge.samples, matchedPartner]
+  );
+
   // Kiểm tra xem kho DATA CĐT có thông tin pháp nhân mới hơn/bổ sung so với HĐ dự án không
   const hasNewerLegalInData = useMemo(() => {
     const pl = matchedPartner?.partnerLegal;
@@ -6430,10 +6773,10 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
                 </span>
               )}
             </div>
-            {(matchedPartner || projectClientRefKnowledge.samples.length > 0) && (
+            {(matchedPartner || visibleProjectSamples.length > 0) && (
               <div className="text-[11px] text-indigo-800/90 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                 <span>
-                  Biểu mẫu chuẩn: <strong>{projectClientRefKnowledge.samples.length}</strong>
+                  Biểu mẫu chuẩn: <strong>{visibleProjectSamples.length}</strong>
                 </span>
                 <span>Công văn hiệu lực: <strong>{sortedChangeNotices.length}</strong></span>
                 {sortedChangeNotices[0] && (
