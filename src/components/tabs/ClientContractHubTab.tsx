@@ -73,7 +73,7 @@ import {
   CrossAuditDocSnapshot,
   detectDocumentRoleAndLanguage,
   exportAuditReportPdfLight,
-  ingestHistoricalClientReferenceDocsWithAi,
+  extractTemplateTextFromFile,
   isNikkohTaxCode,
   lookupBusinessByTaxCode,
   NIKKOH_TAX_CODE,
@@ -3075,72 +3075,80 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           activeBranch?.taxCode ||
           ''
       );
-      const res = await ingestHistoricalClientReferenceDocsWithAi({
-        clientName: targetClientName,
-        taxCode: targetTaxCode,
-        partnerType: effectivePartner?.partnerType ?? 'CLIENT',
-        files,
-        actorName: currentUser.name,
-        onProgress: (p) => setDataProgressMsg(p.message),
-      });
-      if (!res.ok) {
-        setDataNotice({
-          type: 'err',
-          text: res.error || 'Chưa nạp được biểu mẫu chuẩn.',
+
+      const nowIso = new Date().toISOString();
+      const baseTs = Date.now();
+      const newTemplates: PartnerKnowledgeTemplate[] = [];
+      const extractedStandards: string[] = [];
+
+      for (let idx = 0; idx < files.length; idx++) {
+        const file = files[idx];
+        const baseTitle = file.name.replace(/\.[^.]+$/, '').trim() || file.name;
+        setDataProgressMsg(
+          `Đang tải & đọc biểu mẫu ${idx + 1}/${files.length}: "${file.name}"...`
+        );
+
+        let fileUrl: string | undefined;
+        try {
+          const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+          if (up.ok && up.publicUrl) {
+            fileUrl = up.publicUrl;
+          }
+        } catch {
+          // Vẫn lưu trực tiếp biểu mẫu vào kho DATA & Supabase kể cả khi Storage tạm lỗi
+        }
+
+        let extractedContent = '';
+        try {
+          extractedContent = (await extractTemplateTextFromFile(file)).trim();
+        } catch {
+          extractedContent = '';
+        }
+
+        // Chỉ gọi AI đọc bổ sung nếu tệp là ảnh/PDF scan không trích xuất được văn bản trực tiếp (tuyệt đối không làm rớt mẫu nếu AI lỗi)
+        if (!extractedContent) {
+          try {
+            const aiRes = await analyzePartnerSingleDocumentWithAi({
+              partnerName: targetClientName,
+              partnerType: effectivePartner?.partnerType ?? 'CLIENT',
+              docTitle: baseTitle,
+              category: 'CONTRACT',
+              file,
+            });
+            if (aiRes.ok && aiRes.data?.summary) {
+              extractedContent = aiRes.data.summary.trim();
+            }
+          } catch {
+            // Không chặn lưu biểu mẫu chuẩn khi phân tích AI bổ sung lỗi
+          }
+        }
+
+        newTemplates.push({
+          id: `tpl-${baseTs}-${idx}`,
+          owner: 'CLIENT',
+          title: baseTitle,
+          clientName: targetClientName,
+          phase: 'BOTH',
+          fileName: file.name,
+          fileUrl,
+          originalFileMimeType: file.type || undefined,
+          content:
+            extractedContent ||
+            `Biểu mẫu chuẩn "${file.name}" của Chủ đầu tư ${targetClientName}.`,
+          placeholders: [],
+          uploadedAt: nowIso,
+          uploadedByName: currentUser.name,
         });
-        return;
       }
 
-      // Quét toàn bộ loadPartnerKnowledgeBase(), gom tất cả templates & referenceStandards từ các hồ sơ khớp tên/MST (kể cả bản ghi ID tạm vừa sinh ra)
-      const allKbProfiles = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
-      const candidateNames = new Set<string>(
-        [
-          targetClientName,
-          legalForm.companyName,
-          effectivePartner?.partnerName,
-          effectivePartner?.partnerLegal?.companyName,
-          effectiveClientName,
-          ...branches.flatMap((b) => [b.companyName, b.label]),
-        ]
-          .map((n) => (n || '').trim())
-          .filter(Boolean)
-      );
-      const candidateTaxDigits = new Set<string>(
-        [
-          normalizeTaxDigitsForMerge(targetTaxCode),
-          normalizeTaxDigitsForMerge(effectivePartner?.partnerLegal?.taxCode),
-          ...branches.map((b) => normalizeTaxDigitsForMerge(b.taxCode)),
-        ].filter(Boolean)
-      );
-
-      const matchedKbProfiles = allKbProfiles.filter((p) => {
-        if (forcedNewClientId && p.id === forcedNewClientId) return true;
-        if (effectivePartner?.id && p.id === effectivePartner.id) return true;
-        const pTax = normalizeTaxDigitsForMerge(p.partnerLegal?.taxCode);
-        if (pTax && candidateTaxDigits.has(pTax)) return true;
-        const pNames = [p.partnerName, p.partnerLegal?.companyName].filter(
-          (x): x is string => Boolean(x && x.trim())
-        );
-        return pNames.some((pn) =>
-          Array.from(candidateNames).some((cn) => namesLikelySameClient(pn, cn))
-        );
-      });
-
-      const sortedMatchedProfiles = [...matchedKbProfiles].sort(
-        (a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
-      );
-
+      // Gộp trực tiếp danh sách mẫu vừa tải với mẫu đang có của CĐT (ưu tiên bản mới nếu trùng tên file)
       const seenTplIds = new Set<string>();
       const seenTplFiles = new Set<string>();
       const mergedTemplates: PartnerKnowledgeTemplate[] = [];
-      const candidateTemplates: PartnerKnowledgeTemplate[] = [
-        ...sortedMatchedProfiles.flatMap((p) => p.templates ?? []),
-        ...(effectivePartner?.templates ?? []),
-      ];
-      for (const tpl of candidateTemplates) {
+      for (const tpl of [...newTemplates, ...(effectivePartner?.templates ?? [])]) {
         if (!tpl) continue;
         const idKey = (tpl.id || '').trim();
-        const fileKey = normalizeTemplateKey(tpl.fileName);
+        const fileKey = normalizeTemplateKey(tpl.fileName || tpl.title);
         if (idKey && seenTplIds.has(idKey)) continue;
         if (fileKey && seenTplFiles.has(fileKey)) continue;
         if (idKey) seenTplIds.add(idKey);
@@ -3151,9 +3159,8 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       const stdSeen = new Set<string>();
       const mergedStandards: string[] = [];
       for (const std of [
-        ...sortedMatchedProfiles.flatMap((p) => p.referenceStandards ?? []),
         ...(effectivePartner?.referenceStandards ?? []),
-        ...(res.extractedStandards ?? []),
+        ...extractedStandards,
       ]) {
         const clean = (std || '').trim();
         const k = clean.toLowerCase();
@@ -3163,24 +3170,23 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         }
       }
 
-      // Nếu người dùng nạp lại file trùng tên với mẫu đã từng ẩn, tự động bỏ ẩn mẫu đó
+      // Nếu người dùng nạp lại file trùng tên với mẫu đã từng xóa/ẩn, tự động bỏ ẩn mẫu đó
       const newlyUploadedKeys = new Set<string>();
-      for (const f of files) {
-        const fn = normalizeTemplateKey(f.name);
-        const base = normalizeTemplateKey(f.name.replace(/\.[^.]+$/, ''));
+      for (const tpl of newTemplates) {
+        const fn = normalizeTemplateKey(tpl.fileName);
+        const base = normalizeTemplateKey(tpl.title);
+        const idK = normalizeTemplateKey(tpl.id);
         if (fn) newlyUploadedKeys.add(fn);
         if (base) newlyUploadedKeys.add(base);
+        if (idK) newlyUploadedKeys.add(idK);
       }
-      const combinedHiddenKeys = Array.from(
-        new Set(
-          [
-            ...((effectivePartner as PartnerKnowledgeProfileWithBranches | null)
-              ?.hiddenTemplateKeys ?? []),
-            ...sortedMatchedProfiles.flatMap((p) => p.hiddenTemplateKeys ?? []),
-          ]
-            .map((k) => k.trim())
-            .filter(Boolean)
-        )
+      const existingHidden = Array.isArray(
+        (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
+      )
+        ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+        : [];
+      const nextHiddenKeys = Array.from(
+        new Set(existingHidden.map((k) => k.trim()).filter(Boolean))
       ).filter((k) => !newlyUploadedKeys.has(normalizeTemplateKey(k)));
 
       const canonicalId =
@@ -3188,8 +3194,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           ? forcedNewClientId
           : effectivePartner?.id && isAllowedChuDauTuProfileId(effectivePartner.id)
           ? effectivePartner.id
-          : sortedMatchedProfiles.find((p) => isAllowedChuDauTuProfileId(p.id))?.id) ||
-        `cdt-${Date.now()}`;
+          : '') || `cdt-${Date.now()}`;
 
       const enriched: PartnerKnowledgeProfileWithBranches = {
         ...buildUpdatedProfile({
@@ -3203,17 +3208,10 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
           legalBranches: branches,
           templates: mergedTemplates,
           referenceStandards: mergedStandards,
-          hiddenTemplateKeys: combinedHiddenKeys,
+          hiddenTemplateKeys: nextHiddenKeys,
         }),
         id: canonicalId,
       };
-
-      // Xóa sạch các bản ghi tạm không bắt đầu bằng cdt- / partner-kb- khỏi localStorage
-      for (const p of matchedKbProfiles) {
-        if (p.id && p.id !== enriched.id && !isAllowedChuDauTuProfileId(p.id)) {
-          deletePartnerKnowledgeProfile(p.id, { syncRemote: false });
-        }
-      }
 
       syncBranchesAcrossAllClientKeys(targetClientName, branches);
       savePartnerKnowledgeProfile(enriched, { syncRemote: false });
@@ -3231,18 +3229,23 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       if (!saveRes.ok) {
         setDataNotice({
           type: 'err',
-          text: `Đã nạp biểu mẫu cục bộ nhưng lỗi lưu lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
+          text: `Đã nạp ${newTemplates.length} biểu mẫu cục bộ (tổng ${mergedTemplates.length} mẫu) nhưng lỗi lưu lên bảng chu_dau_tu: ${saveRes.error || 'Lỗi kết nối'}.`,
         });
         return;
       }
 
       setDataNotice({
         type: 'ok',
-        text: `Đã lưu ${res.addedCount} biểu mẫu chuẩn (tổng ${mergedTemplates.length} mẫu) trực tiếp vào bảng chu_dau_tu trên Supabase${
-          res.extractedStandards.length > 0
-            ? ` (rút trích ${res.extractedStandards.length} quy chuẩn đối chiếu)`
+        text: `Đã lưu ${newTemplates.length} biểu mẫu chuẩn (tổng ${mergedTemplates.length} mẫu) trực tiếp vào bảng chu_dau_tu trên Supabase${
+          extractedStandards.length > 0
+            ? ` (rút trích ${extractedStandards.length} quy chuẩn đối chiếu)`
             : ''
         }.`,
+      });
+    } catch (err) {
+      setDataNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Chưa nạp được biểu mẫu chuẩn.',
       });
     } finally {
       setUploadingTemplateDocs(false);
