@@ -4503,21 +4503,19 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       });
     }
 
-    // Chỉ lấy thêm tên `project.client` từ `allProjects` để hiển thị trong dropdown nếu bảng `chu_dau_tu` chưa có dữ liệu
-    // (chỉ hiển thị, tuyệt đối không tự ghi đè vào bảng `chu_dau_tu`)
-    if (rawEntries.length === 0) {
-      for (const proj of allProjects) {
-        const name = (proj.client || '').trim();
-        const key = normalizeClientKey(name);
-        if (!key || hiddenClientKeys.has(key)) continue;
-        const taxCode = sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode) || undefined;
-        rawEntries.push({
-          name,
-          taxCode,
-          taxDigits: normalizeTaxDigitsForMerge(taxCode),
-          key,
-        });
-      }
+    // Nguồn 2: Luôn kết hợp thêm toàn bộ tên Chủ đầu tư (`proj.client`) từ danh sách dự án `allProjects`
+    // để không bao giờ bị ẩn/mất các CĐT khác sau khi lưu 1 CĐT vào bảng `chu_dau_tu`
+    for (const proj of allProjects) {
+      const name = (proj.client || '').trim();
+      const key = normalizeClientKey(name);
+      if (!key || hiddenClientKeys.has(key)) continue;
+      const taxCode = sanitizeClientTaxCode(proj.contractManagement?.clientTaxCode) || undefined;
+      rawEntries.push({
+        name,
+        taxCode,
+        taxDigits: normalizeTaxDigitsForMerge(taxCode),
+        key,
+      });
     }
 
     // Tự động gộp các bản ghi trùng MST hoặc tên viết tắt nằm gọn trong tên đầy đủ
@@ -4605,12 +4603,20 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           new Set(aliasNames.map((n) => normalizeClientKey(n)).filter(Boolean))
         );
 
+        const refKnowledge = buildClientReferenceKnowledge({
+          clientName: canonicalName,
+          currentProjectId: '__standalone__',
+          taxCode,
+          allProjects,
+          partnerProfile: mergedProfile,
+        });
+
         return {
           name: canonicalName,
           taxCode,
           hasKb: uniqueProfiles.length > 0,
           noticeCount: mergedProfile?.changeNotices?.length ?? 0,
-          tplCount: mergedProfile?.templates?.length ?? 0,
+          tplCount: refKnowledge.samples.length,
           profiles: uniqueProfiles,
           profileIds: uniqueProfiles.map((p) => p.id),
           aliasNames,
@@ -4662,6 +4668,18 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedOption, selectedClientName, kbTick]);
+
+  const selectedClientRefKnowledge = useMemo(
+    () =>
+      buildClientReferenceKnowledge({
+        clientName: matchedPartner?.partnerLegal?.companyName || selectedClientName,
+        currentProjectId: '__standalone__',
+        taxCode: matchedPartner?.partnerLegal?.taxCode || selectedOption?.taxCode,
+        allProjects,
+        partnerProfile: matchedPartner,
+      }),
+    [matchedPartner, selectedClientName, selectedOption?.taxCode, allProjects]
+  );
 
   const clientKey = useMemo(
     () => normalizeClientKey(selectedClientName || matchedPartner?.partnerName || ''),
@@ -5188,7 +5206,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
               <option key={opt.name} value={opt.name}>
                 {opt.name}
                 {opt.taxCode ? ` · MST ${opt.taxCode}` : ''}
-                {opt.hasKb ? ` (${opt.tplCount} mẫu, ${opt.noticeCount} CV)` : ''}
+                {opt.hasKb || opt.tplCount > 0 || opt.noticeCount > 0
+                  ? ` (${opt.tplCount} mẫu, ${opt.noticeCount} CV)`
+                  : ''}
               </option>
             ))}
           </select>
@@ -5332,9 +5352,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             </>
           )}
 
-          {matchedPartner && (
+          {(matchedPartner || selectedClientRefKnowledge.samples.length > 0) && (
             <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-              Kho DATA: {matchedPartner.templates?.length ?? 0} mẫu · {activeChangeNoticesCount} công văn hiệu lực
+              Kho DATA: {selectedClientRefKnowledge.samples.length} mẫu · {activeChangeNoticesCount} công văn hiệu lực
             </span>
           )}
         </div>
@@ -5585,6 +5605,18 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     [matchedPartner]
   );
 
+  const projectClientRefKnowledge = useMemo(
+    () =>
+      buildClientReferenceKnowledge({
+        clientName: matchedPartner?.partnerLegal?.companyName || project.client,
+        currentProjectId: project.id,
+        taxCode: matchedPartner?.partnerLegal?.taxCode || cm.clientTaxCode,
+        allProjects,
+        partnerProfile: matchedPartner,
+      }),
+    [matchedPartner, project.client, project.id, cm.clientTaxCode, allProjects]
+  );
+
   // Kiểm tra xem kho DATA CĐT có thông tin pháp nhân mới hơn/bổ sung so với HĐ dự án không
   const hasNewerLegalInData = useMemo(() => {
     const pl = matchedPartner?.partnerLegal;
@@ -5769,9 +5801,11 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
                 </span>
               )}
             </div>
-            {matchedPartner && (
+            {(matchedPartner || projectClientRefKnowledge.samples.length > 0) && (
               <div className="text-[11px] text-indigo-800/90 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                <span>Biểu mẫu chuẩn: <strong>{matchedPartner.templates?.length ?? 0}</strong></span>
+                <span>
+                  Biểu mẫu chuẩn: <strong>{projectClientRefKnowledge.samples.length}</strong>
+                </span>
                 <span>Công văn hiệu lực: <strong>{sortedChangeNotices.length}</strong></span>
                 {sortedChangeNotices[0] && (
                   <span className="font-semibold text-amber-800">
