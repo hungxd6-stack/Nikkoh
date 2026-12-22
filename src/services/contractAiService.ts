@@ -9275,46 +9275,64 @@ async function parseExcelBoqSettlementDeterministic(
     let bestResult: DeterministicBoqSettlementResult | null = null;
     let bestScore = -1;
 
+    const getExactCellNumericValue = (cell: XLSX.CellObject | undefined): number | null => {
+      if (!cell) return null;
+      if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+        return cell.v;
+      }
+      if (typeof cell.v === 'string') {
+        const trimmed = cell.v.trim();
+        if (!trimmed || trimmed === '-' || trimmed === '—' || trimmed === '–') return null;
+        const parenMatch = trimmed.match(/^\(([^)]+)\)$/);
+        if (parenMatch) {
+          const inner = parseCellNumberOrNull(parenMatch[1]);
+          return inner !== null ? -Math.abs(inner) : null;
+        }
+        return parseCellNumberOrNull(trimmed);
+      }
+      return null;
+    };
+
+    const getCellDisplayText = (cell: XLSX.CellObject | undefined): string => {
+      if (!cell) return '';
+      if (typeof cell.v === 'string') return cell.v.trim();
+      if (typeof cell.w === 'string' && cell.w.trim()) return cell.w.trim();
+      if (cell.v !== null && cell.v !== undefined) return String(cell.v).trim();
+      return '';
+    };
+
     for (const sheetName of workbook.SheetNames) {
       const sheet = workbook.Sheets[sheetName];
-      if (!sheet) continue;
-      const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-        header: 1,
-        raw: true,
-        defval: '',
-      });
-      if (rows.length < 3) continue;
+      if (!sheet || !sheet['!ref']) continue;
+      const range = XLSX.utils.decode_range(sheet['!ref']);
+      const totalRowCount = range.e.r - range.s.r + 1;
+      const totalColCount = range.e.c - range.s.c + 1;
+      if (totalRowCount < 3 || totalColCount < 2) continue;
 
-      // 1. Tìm hàng tiêu đề cột (quét 40 dòng đầu)
+      const getCell = (r: number, c: number): XLSX.CellObject | undefined =>
+        sheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+
+      // 1. Tìm hàng tiêu đề cột (quét 40 dòng đầu) để hỗ trợ nhận diện cột Thành tiền Quyết toán
       let headerRowIdx = -1;
-      let sttCol = -1;
-      let descCol = -1;
       let slhdCol = -1;
       let slttCol = -1;
-      let unitPriceCol = -1;
       const amountCols: Array<{ col: number; label: string; isActualHint: boolean; isContractHint: boolean }> = [];
 
-      const scanLimit = Math.min(rows.length, 40);
-      for (let r = 0; r < scanLimit; r++) {
-        const row = rows[r] || [];
-        const nextRow = rows[r + 1] || [];
+      const scanEndR = Math.min(range.e.r, range.s.r + 40);
+      for (let r = range.s.r; r <= scanEndR; r++) {
         let foundSlhd = -1;
         let foundSltt = -1;
         let foundDesc = -1;
-        let foundStt = -1;
         let foundUnitPrice = -1;
         const foundAmounts: typeof amountCols = [];
 
-        const maxCols = Math.max(row.length, nextRow.length);
-        for (let c = 0; c < maxCols; c++) {
-          const cellTop = normalizeHeaderCell(row[c]);
-          const cellSub = normalizeHeaderCell(nextRow[c]);
+        for (let c = range.s.c; c <= range.e.c; c++) {
+          const cellTop = normalizeHeaderCell(getCellDisplayText(getCell(r, c)));
+          const cellSub =
+            r + 1 <= range.e.r ? normalizeHeaderCell(getCellDisplayText(getCell(r + 1, c))) : '';
           const combined = `${cellTop} ${cellSub}`.trim();
           if (!combined) continue;
 
-          if (foundStt === -1 && /^(STT|NO\.?|ITEM|MA|CODE)$/.test(cellTop)) {
-            foundStt = c;
-          }
           if (
             foundDesc === -1 &&
             /(NOI DUNG|HANG MUC|CONG VIEC|DIEN GIAI|DESCRIPTION|WORK ITEM|TEN HANG MUC)/.test(
@@ -9370,18 +9388,14 @@ async function parseExcelBoqSettlementDeterministic(
 
         if (matchedSignals >= 4 || (foundDesc !== -1 && foundAmounts.length > 0 && headerRowIdx === -1)) {
           headerRowIdx = r;
-          sttCol = foundStt;
-          descCol = foundDesc;
           slhdCol = foundSlhd;
           slttCol = foundSltt;
-          unitPriceCol = foundUnitPrice;
           amountCols.length = 0;
           amountCols.push(...foundAmounts);
           if (matchedSignals >= 4) break;
         }
       }
 
-      // Chọn cột Thành tiền Quyết toán (ưu tiên cột có chữ TT/Thực tế/Quyết toán, hoặc cột Thành tiền phải nhất)
       let settlementAmountCol = -1;
       if (amountCols.length > 0) {
         const explicitActual = amountCols.find((a) => a.isActualHint && !a.isContractHint);
@@ -9390,92 +9404,89 @@ async function parseExcelBoqSettlementDeterministic(
           : amountCols[amountCols.length - 1].col;
       }
 
-      // Hàm lấy số tiền có nghĩa lớn nhất trên một dòng tổng kết (bên phải nhãn; hỗ trợ cả số âm dạng "-3,552,400" hoặc "(3,552,400)")
-      const parseSignedOrParenCell = (rawCell: unknown): number | null => {
-        if (typeof rawCell === 'string') {
-          const trimmed = rawCell.trim();
-          const parenMatch = trimmed.match(/^\(([^)]+)\)$/);
-          if (parenMatch) {
-            const inner = parseCellNumberOrNull(parenMatch[1]);
-            return inner !== null ? -Math.abs(inner) : null;
-          }
-        }
-        return parseCellNumberOrNull(rawCell);
-      };
-
-      const pickRowSummaryAmount = (row: unknown[], labelColIdx: number): number => {
-        if (settlementAmountCol !== -1) {
-          const direct = parseSignedOrParenCell(row[settlementAmountCol]);
-          if (direct !== null && Math.abs(direct) > 0) return Math.round(direct);
-        }
-        // Quét từ phải sang trái để lấy tổng cuối cùng của dòng (ưu tiên bên phải nhãn)
-        for (let c = row.length - 1; c > labelColIdx; c--) {
-          const val = parseSignedOrParenCell(row[c]);
-          if (val !== null && Math.abs(val) >= 1000) {
-            return Math.round(val);
-          }
-        }
-        // Fallback nếu nhãn nằm cùng ô hoặc ở bên phải số tiền
-        for (let c = row.length - 1; c >= 0; c--) {
+      // Đọc trực tiếp giá trị số gốc cell.v trên một dòng tổng kết (tuyệt đối không dùng text làm tròn cell.w)
+      const pickExactSummaryAmountFromRow = (r: number, labelColIdx: number): number => {
+        const candidatesRight: Array<{ c: number; val: number; isRawNumber: boolean }> = [];
+        for (let c = range.s.c; c <= range.e.c; c++) {
           if (c === labelColIdx) continue;
-          const val = parseSignedOrParenCell(row[c]);
-          if (val !== null && Math.abs(val) >= 1000) {
-            return Math.round(val);
+          const cell = getCell(r, c);
+          const num = getExactCellNumericValue(cell);
+          if (num !== null && Math.abs(num) >= 1000) {
+            candidatesRight.push({
+              c,
+              val: Math.round(num),
+              isRawNumber: typeof cell?.v === 'number',
+            });
           }
         }
-        return 0;
+        if (candidatesRight.length === 0) return 0;
+
+        // Ưu tiên ô nằm đúng cột Thành tiền Quyết toán (nếu có và nằm trong bảng cùng cấu trúc)
+        if (settlementAmountCol !== -1) {
+          const exactColMatch = candidatesRight.find((x) => x.c === settlementAmountCol);
+          if (exactColMatch) return exactColMatch.val;
+        }
+        // Ưu tiên số bên phải nhãn (cột tổng cuối cùng nằm bên phải nhất, ưu tiên raw numeric cell.v)
+        const strictlyRight = candidatesRight.filter((x) => x.c > labelColIdx);
+        if (strictlyRight.length > 0) {
+          const rawRight = strictlyRight.filter((x) => x.isRawNumber);
+          const pool = rawRight.length > 0 ? rawRight : strictlyRight;
+          return pool[pool.length - 1].val;
+        }
+        const rawAll = candidatesRight.filter((x) => x.isRawNumber);
+        const pool = rawAll.length > 0 ? rawAll : candidatesRight;
+        return pool[pool.length - 1].val;
       };
 
-      let inVariationSection = false;
-      let totalBeforeDiscount = 0;
-      let discountAmount = 0;
-      let grandTotalSettlement = 0;
-      let variationSectionSubtotal = 0;
-      let baseSectionsSubtotal = 0;
-      const variations: ParsedSettlementVariationItem[] = [];
-      const seenVariationRowIndexes = new Set<number>();
+      const totalRowCandidates: Array<{ r: number; amount: number; isPureTotal: boolean }> = [];
+      const discountRowCandidates: Array<{ r: number; amount: number }> = [];
+      const grandTotalRowCandidates: Array<{ r: number; amount: number }> = [];
       const textLines: string[] = [`=== SHEET: ${sheetName} ===`];
 
-      const startRow = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
-
-      for (let r = 0; r < rows.length; r++) {
-        const row = rows[r] || [];
-        const nonEmptyCells = row
-          .map((cell) => String(cell ?? '').trim())
-          .filter((s) => s.length > 0);
-        if (nonEmptyCells.length === 0) continue;
-        if (textLines.length < 400) {
-          textLines.push(nonEmptyCells.join(' | '));
-        }
-        if (r < startRow) continue;
-
-        // Tìm nhãn mô tả dòng
-        const rawDesc =
-          descCol !== -1 && String(row[descCol] ?? '').trim()
-            ? String(row[descCol]).trim()
-            : nonEmptyCells.find((cell) => /[A-Za-zÀ-ỹ]/.test(cell)) || '';
-        const normDesc = normalizeHeaderCell(rawDesc);
-        const normRowJoined = normalizeHeaderCell(nonEmptyCells.join(' '));
-        const rawCode = sttCol !== -1 ? String(row[sttCol] ?? '').trim() : '';
-        const normCode = normalizeHeaderCell(rawCode);
-
-        // Xác định cột chứa nhãn tổng kết
+      // QUÉT TOÀN BỘ DÒNG (KHÔNG bỏ qua phần bảng tổng hợp ở đầu sheet phía trên headerRowIdx!)
+      for (let r = range.s.r; r <= range.e.r; r++) {
+        const rowTexts: string[] = [];
         let summaryLabelCol = -1;
-        for (let c = 0; c < row.length; c++) {
-          const normCell = normalizeHeaderCell(row[c]);
+        let summaryLabelNorm = '';
+        let firstAlphaText = '';
+
+        for (let c = range.s.c; c <= range.e.c; c++) {
+          const cell = getCell(r, c);
+          const exactNum = getExactCellNumericValue(cell);
+          const displayText =
+            typeof cell?.v === 'number' && Number.isFinite(cell.v)
+              ? String(Math.round(cell.v))
+              : getCellDisplayText(cell);
+          if (!displayText) continue;
+          rowTexts.push(displayText);
+
+          if (!firstAlphaText && /[A-Za-zÀ-ỹ]/.test(displayText)) {
+            firstAlphaText = displayText;
+          }
+
+          const normCell = normalizeHeaderCell(displayText);
           if (
-            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|DISCOUNT|GIAM GIA|CHIET KHAU|GIAM TRU QUYET TOAN|^TOTAL$|TONG CONG|SUB TOTAL|SUBTOTAL)/.test(
+            summaryLabelCol === -1 &&
+            exactNum === null &&
+            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|TONG SAU GIAM|FINAL SETTLEMENT|DISCOUNT|GIAM GIA|CHIET KHAU|GIAM TRU QUYET TOAN|^TOTAL\b|\bTOTAL\b|^TONG CONG\b|SUB ?TOTAL)/.test(
               normCell
             )
           ) {
             summaryLabelCol = c;
-            break;
+            summaryLabelNorm = normCell;
           }
         }
 
-        // Nhận diện các dòng tổng kết ở cuối bảng
+        if (rowTexts.length === 0) continue;
+        if (textLines.length < 400) {
+          textLines.push(rowTexts.join(' | '));
+        }
+
+        const normDesc = normalizeHeaderCell(firstAlphaText);
+        const normRowJoined = normalizeHeaderCell(rowTexts.join(' '));
+
         const isGrandTotalRow =
-          /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG QUYET TOAN|TONG CONG SAU GIAM GIA|TONG SAU GIAM GIA|TONG THANH TOAN QUYET TOAN|FINAL SETTLEMENT)/.test(
+          /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG QUYET TOAN|TONG CONG SAU GIAM|TONG SAU GIAM|TONG THANH TOAN QUYET TOAN|FINAL SETTLEMENT)/.test(
             normRowJoined
           ) && !/(CHUA|TRUOC)/.test(normRowJoined);
 
@@ -9484,126 +9495,87 @@ async function parseExcelBoqSettlementDeterministic(
             normRowJoined
           ) &&
           !isGrandTotalRow &&
-          !/(SAU GIAM GIA|AFTER DISCOUNT)/.test(normRowJoined);
+          !/(SAU GIAM|AFTER DISCOUNT)/.test(normRowJoined);
+
+        const isSectionSubtotal =
+          /(PHAT SINH|VARIATION|EXTRA|XAY DUNG|THIET BI DIEN|QUAN LY CONG TRINH|NOI THAT|MEP|PART\s+[A-Z]|MUC\s+[A-Z])/.test(
+            normRowJoined
+          ) || /^[A-D]\.\s/.test(normDesc);
 
         const isTotalRow =
           !isGrandTotalRow &&
           !isDiscountRow &&
-          (/(^TOTAL\b|\bTOTAL\b|^TONG CONG\b|^CONG\b|TONG GIA TRI TRUOC GIAM|SUB ?TOTAL)/.test(
-            normDesc
-          ) ||
+          !isSectionSubtotal &&
+          (/(^TOTAL\b|^TONG CONG\b|TONG GIA TRI TRUOC GIAM|^SUB ?TOTAL\b)/.test(normDesc) ||
             (summaryLabelCol !== -1 &&
-              /^(TOTAL|TONG CONG|TONG|SUB ?TOTAL|TONG PHAT SINH)/.test(
-                normalizeHeaderCell(row[summaryLabelCol])
+              /^(TOTAL(\s*\(?VND\)?)?|TONG CONG|TONG GIA TRI TRUOC GIAM|SUB ?TOTAL)/.test(
+                summaryLabelNorm
               )));
 
         if (isGrandTotalRow) {
-          const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
-          if (amt > 0) grandTotalSettlement = amt;
+          const amt = Math.abs(pickExactSummaryAmountFromRow(r, summaryLabelCol));
+          if (amt >= 100_000) {
+            grandTotalRowCandidates.push({ r, amount: amt });
+          }
           continue;
         }
 
         if (isDiscountRow) {
-          const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
-          if (amt > 0) discountAmount = amt;
+          const amt = Math.abs(pickExactSummaryAmountFromRow(r, summaryLabelCol));
+          if (amt > 0) {
+            discountRowCandidates.push({ r, amount: amt });
+          }
           continue;
         }
 
         if (isTotalRow) {
-          const amt = Math.abs(pickRowSummaryAmount(row, Math.max(0, summaryLabelCol)));
-          if (amt > 0) {
-            if (/(PHAT SINH|VARIATION|EXTRA)/.test(normRowJoined)) {
-              variationSectionSubtotal = amt;
-            } else if (/(HOP DONG GOC|PHAN HOP DONG|CONTRACT BASE|A\+B|A \+ B)/.test(normRowJoined)) {
-              baseSectionsSubtotal = amt;
-            } else if (inVariationSection && variationSectionSubtotal === 0 && amt < (totalBeforeDiscount || Infinity)) {
-              // Subtotal của riêng mục D (Phát sinh) nếu chưa tới tổng chung
-              if (/^(CONG|SUB ?TOTAL|TONG MUC|TONG PHAN|TONG D|TONG PHAT SINH)/.test(normDesc)) {
-                variationSectionSubtotal = amt;
-              } else {
-                totalBeforeDiscount = Math.max(totalBeforeDiscount, amt);
-              }
-            } else {
-              totalBeforeDiscount = Math.max(totalBeforeDiscount, amt);
-            }
+          const amt = Math.abs(pickExactSummaryAmountFromRow(r, summaryLabelCol));
+          if (amt >= 100_000) {
+            const isPureTotal = /^(TOTAL(\s*\(?VND\)?)?|TONG CONG)$/.test(
+              summaryLabelNorm || normDesc
+            );
+            totalRowCandidates.push({ r, amount: amt, isPureTotal });
           }
           continue;
         }
+      }
 
-        // Nhận diện tiêu đề nhóm (A., B., C., D. CÁC CÔNG VIỆC PHÁT SINH...)
-        const isVariationSectionHeader =
-          /(CAC CONG VIEC PHAT SINH|HANG MUC PHAT SINH|PHAN PHAT SINH|CONG VIEC PHAT SINH|VARIATION WORK|ADDITIONAL WORK|EXTRA WORK|PHU LUC PHAT SINH)/.test(
-            normRowJoined
-          ) ||
-          (/^[A-Z]\.?$/.test(normCode) && /(PHAT SINH|VARIATION)/.test(normDesc));
+      // 2. Ghép chuẩn bộ 3 (TOTAL, DISCOUNT, GRAND TOTAL) liền kề nhau trên cùng bảng tổng hợp để khớp tuyệt đối từng đồng
+      let totalBeforeDiscount = 0;
+      let discountAmount = 0;
+      let grandTotalSettlement = 0;
+      let matchedExactTriplet = false;
 
-        if (isVariationSectionHeader) {
-          inVariationSection = true;
-          continue;
-        }
-
-        // Nếu sang nhóm chữ cái mới không phải phát sinh (VD: E. BẢO HÀNH / TỔNG HỢP)
-        if (
-          inVariationSection &&
-          /^[A-Z]\.?$/.test(normCode) &&
-          !/(PHAT SINH|VARIATION|PHU LUC)/.test(normDesc) &&
-          /(TONG HOP|SUMMARY|BAO HANH|GHI CHU|DIEU KHOAN)/.test(normDesc)
-        ) {
-          inVariationSection = false;
-          continue;
-        }
-
-        // Đọc số liệu dòng chi tiết
-        const slhdVal = slhdCol !== -1 ? parseCellNumberOrNull(row[slhdCol]) : null;
-        const slttVal = slttCol !== -1 ? parseCellNumberOrNull(row[slttCol]) : null;
-        const unitPriceVal = unitPriceCol !== -1 ? parseCellNumberOrNull(row[unitPriceCol]) : null;
-
-        let lineAmount =
-          settlementAmountCol !== -1 ? parseCellNumberOrNull(row[settlementAmountCol]) : null;
-        if (lineAmount === null && slttVal !== null && unitPriceVal !== null) {
-          lineAmount = Math.round(slttVal * unitPriceVal);
-        }
-
-        // Bỏ qua dòng không có tên hạng mục hoặc thành tiền = 0 hoặc dòng tiêu đề con không có đơn giá & SL
-        if (!rawDesc || lineAmount === null || Math.abs(lineAmount) < 1) continue;
-        if (/(OPTIONAL|TUY CHON|KHONG THUC HIEN)/.test(normDesc)) continue;
-
-        const isGroupSubtotalLine =
-          /^[IVX]+\.?$/.test(normCode) && slttVal === null && unitPriceVal === null;
-        if (isGroupSubtotalLine) continue;
-
-        const isZeroContractQtyExtra =
-          slhdCol !== -1 &&
-          slttCol !== -1 &&
-          (slhdVal === null || slhdVal === 0) &&
-          slttVal !== null &&
-          slttVal > 0 &&
-          Math.abs(lineAmount) > 0;
-
-        const isVariationRow =
-          inVariationSection ||
-          isZeroContractQtyExtra ||
-          (/^PHAT SINH\b/.test(normDesc) && slttVal !== null && slttVal > 0);
-
-        if (isVariationRow && !seenVariationRowIndexes.has(r)) {
-          // Tránh bắt nhầm dòng tổng của chính nhóm D (không có SLTT và đơn giá, nhưng có tổng lớn bằng tổng các dòng con)
-          if (slttVal === null && unitPriceVal === null && slhdVal === null) {
-            if (inVariationSection && variationSectionSubtotal === 0 && Math.abs(lineAmount) > 0) {
-              variationSectionSubtotal = Math.abs(Math.round(lineAmount));
+      for (const gt of grandTotalRowCandidates) {
+        for (const disc of discountRowCandidates) {
+          if (Math.abs(gt.r - disc.r) > 6) continue;
+          for (const tot of totalRowCandidates) {
+            if (Math.abs(gt.r - tot.r) > 8) continue;
+            if (Math.abs(tot.amount - disc.amount - gt.amount) <= 10) {
+              totalBeforeDiscount = tot.amount;
+              discountAmount = disc.amount;
+              grandTotalSettlement = gt.amount;
+              matchedExactTriplet = true;
+              break;
             }
-            continue;
           }
-          seenVariationRowIndexes.add(r);
-          const signedAmt = Math.round(lineAmount);
-          variations.push({
-            code: rawCode || `PS-${String(variations.length + 1).padStart(2, '0')}`,
-            description: rawDesc,
-            contractQty: slhdVal ?? 0,
-            actualQty: slttVal ?? undefined,
-            unitPrice: unitPriceVal !== null ? Math.round(unitPriceVal) : undefined,
-            adjustmentType: signedAmt < 0 ? 'DECREASE' : 'INCREASE',
-            amount: Math.abs(signedAmt),
-          });
+          if (matchedExactTriplet) break;
+        }
+        if (matchedExactTriplet) break;
+      }
+
+      if (!matchedExactTriplet) {
+        if (grandTotalRowCandidates.length > 0) {
+          grandTotalSettlement =
+            grandTotalRowCandidates[grandTotalRowCandidates.length - 1].amount;
+        }
+        if (discountRowCandidates.length > 0) {
+          discountAmount = discountRowCandidates[discountRowCandidates.length - 1].amount;
+        }
+        const pureTotals = totalRowCandidates.filter((t) => t.isPureTotal);
+        const totalPool = pureTotals.length > 0 ? pureTotals : totalRowCandidates;
+        if (totalPool.length > 0) {
+          totalBeforeDiscount = totalPool.reduce((max, t) => Math.max(max, t.amount), 0);
         }
       }
 
@@ -9630,17 +9602,14 @@ async function parseExcelBoqSettlementDeterministic(
 
       // KHÔNG bóc tách các nhóm breakdown (A, B, C, D) hay dòng chi tiết bên dưới bảng tổng hợp thành variations/addenda gây cộng đúp
       const contractBaseSettled =
-        resolvedTotalBeforeDiscount > 0
-          ? resolvedTotalBeforeDiscount
-          : baseSectionsSubtotal > 0
-          ? baseSectionsSubtotal
-          : grandTotalSettlement;
+        resolvedTotalBeforeDiscount > 0 ? resolvedTotalBeforeDiscount : grandTotalSettlement;
 
       const sheetScore =
+        (matchedExactTriplet ? 30 : 0) +
         (grandTotalSettlement > 0 ? 6 : 0) +
         (resolvedTotalBeforeDiscount > 0 ? 4 : 0) +
-        (discountAmount > 0 ? 5 : 0) +
-        (slhdCol !== -1 && slttCol !== -1 ? 3 : 0) +
+        (discountAmount > 0 ? 8 : 0) +
+        (slhdCol !== -1 && slttCol !== -1 ? 2 : 0) +
         (/(QUYET TOAN|SETTLEMENT|BOQ|TONG HOP|SUMMARY)/.test(normalizeHeaderCell(sheetName))
           ? 4
           : 0);
@@ -9776,15 +9745,14 @@ export async function parseSettlementReport(
   const aiDiscount = aiData
     ? Math.max(0, Math.round(Math.abs(parseFlexibleVndNumber(aiData.discountAmount))))
     : 0;
+  // Luôn ưu tiên tuyệt đối giá trị số gốc cell.v đọc trực tiếp từ Excel (không để AI làm tròn/đoán lệch)
   const discountAmount = Math.max(
     0,
     excelBoq && excelBoq.discountAmount > 0
-      ? aiDiscount > 0 && Math.abs(aiDiscount - excelBoq.discountAmount) <= 1000
-        ? aiDiscount
-        : excelBoq.discountAmount
-      : aiDiscount > 0
-      ? aiDiscount
-      : textDetectedDiscount
+      ? Math.round(excelBoq.discountAmount)
+      : textDetectedDiscount > 0
+      ? Math.round(textDetectedDiscount)
+      : aiDiscount
   );
 
   const aiGrandTotal = aiData
@@ -9798,14 +9766,12 @@ export async function parseSettlementReport(
     : 0;
   let grandTotalSettlement =
     excelBoq && excelBoq.grandTotalSettlement > 0
-      ? aiGrandTotal > 0 && Math.abs(aiGrandTotal - excelBoq.grandTotalSettlement) <= 1000
-        ? aiGrandTotal
-        : excelBoq.grandTotalSettlement
+      ? Math.round(excelBoq.grandTotalSettlement)
       : textDetectedGrandTotal > 0 &&
-        discountAmount > 0 &&
-        (aiGrandTotal === 0 || Math.abs(aiGrandTotal - textDetectedTotalBeforeDiscount) <= 1000)
-      ? textDetectedGrandTotal
-      : aiGrandTotal || textDetectedGrandTotal;
+        (aiGrandTotal === 0 ||
+          (discountAmount > 0 && Math.abs(aiGrandTotal - textDetectedTotalBeforeDiscount) <= 1000))
+      ? Math.round(textDetectedGrandTotal)
+      : aiGrandTotal || Math.round(textDetectedGrandTotal);
 
   let totalBeforeDiscount =
     excelBoq && excelBoq.totalBeforeDiscount > 0

@@ -7960,12 +7960,18 @@ export default function App() {
 
     const isSuperAdminClosedUnlock =
       currentUser.role === 'SUPER_ADMIN' &&
-      (target.stage === 'COMPLETED' || target.bonusSettlement?.status === 'PAID');
+      (target.stage === 'COMPLETED' ||
+        target.bonusSettlement?.status === 'PAID' ||
+        Boolean(target.bonusSettlement) ||
+        Boolean(target.handoverAccepted) ||
+        Boolean(target.completedDate));
 
     const targetForAdjust: Project = isSuperAdminClosedUnlock
       ? {
           ...target,
           stage: 'IN_EXECUTION',
+          handoverAccepted: false,
+          completedDate: undefined,
           bonusSettlement: undefined,
         }
       : target;
@@ -7985,6 +7991,8 @@ export default function App() {
       ? {
           ...result.project,
           stage: target.stage,
+          handoverAccepted: target.handoverAccepted,
+          completedDate: target.completedDate,
         }
       : result.project;
 
@@ -10388,7 +10396,9 @@ export default function App() {
     patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const updatingCit = patch.corporateTaxRate !== undefined;
@@ -10405,7 +10415,12 @@ export default function App() {
       };
     }
 
-    if (updatingVat && !canEditClientPaymentTerms(currentUser, target)) {
+    if (
+      updatingVat &&
+      currentUser.role !== 'SUPER_ADMIN' &&
+      currentUser.role !== 'ACCOUNTANT' &&
+      !canEditClientPaymentTerms(currentUser, target)
+    ) {
       return {
         ok: false,
         error: 'Bạn không có quyền điều chỉnh thuế suất VAT hợp đồng của dự án này.',
@@ -10459,6 +10474,7 @@ export default function App() {
       return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình thuế lên Supabase.' };
     }
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
