@@ -1160,8 +1160,8 @@ QUY TẮC BẮT BUỘC:
    - VÀ MỌI dòng trong toàn bảng có cột SLHĐ = 0 (hoặc để trống) nhưng SLTT > 0 và có thành tiền > 0 (VD: Làm hậu tủ, Phát sinh đèn bảng hiệu, Sơn nước trần...).
    - Mỗi mục trả về: { code, description, contractQty, actualQty, unitPrice, adjustmentType: "INCREASE" | "DECREASE", amount (số dương VNĐ) }.
 4. totalVariationsAmount: Tổng cộng giá trị tất cả các hạng mục phát sinh (VNĐ).
-5. discountAmount: Giá trị giảm giá / chiết khấu quyết toán (dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU nếu có, số dương VNĐ, mặc định 0).
-6. grandTotalSettlement (đồng thời gán finalSettlementValue): Tổng giá trị Quyết toán chốt cuối cùng (dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi đã cộng phát sinh và trừ giảm giá, VNĐ).
+5. discountAmount (BẮT BUỘC): Giá trị giảm giá / chiết khấu quyết toán (dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU / GIẢM TRỪ QUYẾT TOÁN nếu có). Nếu trong bảng ghi số âm như "-3.552.400" hoặc "(3,552,400)", BẮT BUỘC chuyển thành số DƯƠNG VNĐ (VD: 3552400). Nếu không có dòng giảm giá mới trả về 0.
+6. grandTotalSettlement (đồng thời gán finalSettlementValue — BẮT BUỘC SAU GIẢM GIÁ): Tổng giá trị Quyết toán chốt cuối cùng (dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi đã cộng phát sinh và TRỪ discountAmount). Công thức bắt buộc: finalSettlementValue = actualOriginalContractValue + totalVariationsAmount - discountAmount. VÍ DỤ: nếu bảng có TOTAL = 373.552.400, DISCOUNT = -3.552.400, GRAND TOTAL = 370.000.000 -> bắt buộc trả về discountAmount = 3552400, grandTotalSettlement = 370000000, finalSettlementValue = 370000000 (TUYỆT ĐỐI KHÔNG lấy số TOTAL trước giảm giá 373552400).
 7. addenda: Danh sách tóm tắt các khoản phát sinh/phụ lục (có thể map trực tiếp từ variations: addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
 8. retainedWarrantyAmount, alreadyPaidByClient, remainingPayable: các số liệu bảo hành giữ lại, đã thanh toán, còn phải thu nếu có trong bảng (mặc định 0).
 9. extractedText: toàn văn nội dung bảng quyết toán trình bày rõ dạng bảng (dùng "|" phân tách cột).
@@ -4303,6 +4303,7 @@ export interface CrossAuditDocSnapshot {
   subtotal?: number;
   vatRate?: number;
   vatAmount?: number;
+  discountAmount?: number;
   totalAfterVat?: number;
   referenceDocNumber?: string;
   referenceDocDate?: string;
@@ -5041,7 +5042,9 @@ export function extractCrossAuditDocSnapshot(params: {
   let subtotal = 0;
   let vatRate = 0;
   let vatAmount = 0;
+  let discountAmount = 0;
   let totalAfterVat = 0;
+  let explicitGrandTotalAfterDiscount = 0;
   let genericTotal = 0;
   let genericTotalMentionsExclVat = false;
   let genericTotalMentionsInclVat = false;
@@ -5225,16 +5228,33 @@ export function extractCrossAuditDocSnapshot(params: {
         !/trước\s*(?:thuế|vat|gtgt)|sau\s*(?:thuế|vat|gtgt)|chưa\s*(?:bao\s*gồm|gồm)|đã\s*(?:bao\s*gồm|gồm)|bao\s*gồm|including|incl\.?|excluding|excl\.?|before|after|grand\s*total|tổng\s*(?:cộng|giá\s*trị|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng/i.test(
           trimmed
         );
+      const isDiscountLine =
+        !isInstallmentLine &&
+        /(?:^|\|\s*|\b)(?:discount|giảm\s*giá|chiết\s*khấu|giảm\s*trừ\s*(?:quyết\s*toán|làm\s*tròn)|less\s*:?\s*discount)\b/i.test(
+          trimmed
+        ) &&
+        !/(?:sau\s*giảm\s*giá|after\s*discount|grand\s*total|tổng\s*(?:cộng\s*)?giá\s*trị\s*quyết\s*toán)/i.test(
+          trimmed
+        );
+      const isExplicitGrandTotalLine =
+        !isInstallmentLine &&
+        !isBeforeVatLabel &&
+        !isDiscountLine &&
+        /(?:grand\s*total|final\s*(?:total|settlement)|tổng\s*(?:cộng\s*)?(?:giá\s*trị\s*)?(?:sau\s*giảm\s*giá|quyết\s*toán\s*(?:cuối\s*cùng|sau\s*giảm\s*giá)))/i.test(
+          trimmed
+        );
       const isAfterVatOrGrandLabel =
         !isInstallmentLine &&
         !isBeforeVatLabel &&
-        /grand\s*total|final\s*total|total\s*(?:after|incl\.?|including)\s*(?:vat|tax)|total\s*contract(?:\s*(?:price|value|amount))?|total\s*payable|tổng\s*(?:cộng\s*)?(?:giá\s*trị\s*)?(?:sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)|thanh\s*toán|hợp\s*đồng|quyết\s*toán)|giá\s*trị\s*hợp\s*đồng|sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)/i.test(
+        !isDiscountLine &&
+        /grand\s*total|final\s*total|total\s*(?:after|incl\.?|including)\s*(?:vat|tax)|total\s*contract(?:\s*(?:price|value|amount))?|total\s*payable|tổng\s*(?:cộng\s*)?(?:giá\s*trị\s*)?(?:sau\s*(?:thuế|vat|gtgt|giảm\s*giá)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)|thanh\s*toán|hợp\s*đồng|quyết\s*toán)|giá\s*trị\s*hợp\s*đồng|sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)\s*(?:thuế|vat|gtgt)/i.test(
           trimmed
         );
       const isGenericTotalLabel =
         !isInstallmentLine &&
         !isBeforeVatLabel &&
         !isVatOnlyLabel &&
+        !isDiscountLine &&
         !isAfterVatOrGrandLabel &&
         !/(?:đơn\s*giá|unit\s*price|unit\s*rate|discount|giảm\s*giá|chiết\s*khấu)/i.test(trimmed) &&
         (/(?:^|\|\s*)(?:total|tổng\s*cộng|tổng\s*giá\s*trị|tổng\s*tiền|tổng\s*báo\s*giá|tổng\s*cộng\s*báo\s*giá|tổng)\b/i.test(
@@ -5244,7 +5264,9 @@ export function extractCrossAuditDocSnapshot(params: {
             trimmed
           ));
 
-      if (isBeforeVatLabel && lastMoney >= 100_000) {
+      if (isDiscountLine && lastMoney >= 10_000) {
+        discountAmount = Math.abs(Math.round(lastMoney));
+      } else if (isBeforeVatLabel && lastMoney >= 100_000) {
         if (!subtotal || lastMoney > subtotal) subtotal = lastMoney;
       } else if (isVatOnlyLabel) {
         const rm = trimmed.match(/(\d{1,2})\s*%/);
@@ -5252,8 +5274,13 @@ export function extractCrossAuditDocSnapshot(params: {
         if (!vatAmount || (subtotal > 0 && lastMoney < subtotal) || lastMoney > vatAmount) {
           if (!subtotal || lastMoney < subtotal) vatAmount = lastMoney;
         }
+      } else if (isExplicitGrandTotalLine && lastMoney >= 100_000) {
+        explicitGrandTotalAfterDiscount = lastMoney;
+        totalAfterVat = lastMoney;
       } else if (isAfterVatOrGrandLabel && lastMoney >= 100_000) {
-        if (!totalAfterVat || lastMoney > totalAfterVat) totalAfterVat = lastMoney;
+        if (!explicitGrandTotalAfterDiscount && (!totalAfterVat || lastMoney > totalAfterVat)) {
+          totalAfterVat = lastMoney;
+        }
       } else if (isGenericTotalLabel && lastMoney >= 100_000) {
         // Trên dòng TOTAL / TỔNG CỘNG (VD: Excel BOQ có dòng TOTAL trước VAT, hoặc chỉ có 1 dòng TỔNG CỘNG)
         if (!genericTotal || lastMoney > genericTotal) {
@@ -5472,6 +5499,16 @@ export function extractCrossAuditDocSnapshot(params: {
     }
   }
 
+  if (discountAmount > 0) {
+    if (explicitGrandTotalAfterDiscount > 0) {
+      totalAfterVat = explicitGrandTotalAfterDiscount;
+    } else if (genericTotal > 0 && totalAfterVat > 0 && Math.abs(totalAfterVat - genericTotal) <= 1000) {
+      totalAfterVat = Math.max(0, totalAfterVat - discountAmount);
+    } else if (genericTotal > 0 && !totalAfterVat) {
+      totalAfterVat = Math.max(0, genericTotal - discountAmount);
+    }
+  }
+
   return {
     role: params.role,
     fileName: params.fileName,
@@ -5481,6 +5518,7 @@ export function extractCrossAuditDocSnapshot(params: {
     subtotal: subtotal > 0 ? Math.round(subtotal) : undefined,
     vatRate: vatRate > 0 ? vatRate : undefined,
     vatAmount: vatAmount > 0 ? Math.round(vatAmount) : undefined,
+    discountAmount: discountAmount > 0 ? Math.round(discountAmount) : undefined,
     totalAfterVat: totalAfterVat > 0 ? Math.round(totalAfterVat) : undefined,
     referenceDocNumber: referenceDocNumber || undefined,
     referenceDocDate: referenceDocDate || undefined,
@@ -9349,15 +9387,35 @@ async function parseExcelBoqSettlementDeterministic(
           : amountCols[amountCols.length - 1].col;
       }
 
-      // Hàm lấy số tiền có nghĩa lớn nhất trên một dòng tổng kết (bên phải nhãn)
+      // Hàm lấy số tiền có nghĩa lớn nhất trên một dòng tổng kết (bên phải nhãn; hỗ trợ cả số âm dạng "-3,552,400" hoặc "(3,552,400)")
+      const parseSignedOrParenCell = (rawCell: unknown): number | null => {
+        if (typeof rawCell === 'string') {
+          const trimmed = rawCell.trim();
+          const parenMatch = trimmed.match(/^\(([^)]+)\)$/);
+          if (parenMatch) {
+            const inner = parseCellNumberOrNull(parenMatch[1]);
+            return inner !== null ? -Math.abs(inner) : null;
+          }
+        }
+        return parseCellNumberOrNull(rawCell);
+      };
+
       const pickRowSummaryAmount = (row: unknown[], labelColIdx: number): number => {
         if (settlementAmountCol !== -1) {
-          const direct = parseCellNumberOrNull(row[settlementAmountCol]);
+          const direct = parseSignedOrParenCell(row[settlementAmountCol]);
           if (direct !== null && Math.abs(direct) > 0) return Math.round(direct);
         }
-        // Quét từ phải sang trái để lấy tổng cuối cùng của dòng
+        // Quét từ phải sang trái để lấy tổng cuối cùng của dòng (ưu tiên bên phải nhãn)
         for (let c = row.length - 1; c > labelColIdx; c--) {
-          const val = parseCellNumberOrNull(row[c]);
+          const val = parseSignedOrParenCell(row[c]);
+          if (val !== null && Math.abs(val) >= 1000) {
+            return Math.round(val);
+          }
+        }
+        // Fallback nếu nhãn nằm cùng ô hoặc ở bên phải số tiền
+        for (let c = row.length - 1; c >= 0; c--) {
+          if (c === labelColIdx) continue;
+          const val = parseSignedOrParenCell(row[c]);
           if (val !== null && Math.abs(val) >= 1000) {
             return Math.round(val);
           }
@@ -9403,7 +9461,7 @@ async function parseExcelBoqSettlementDeterministic(
         for (let c = 0; c < row.length; c++) {
           const normCell = normalizeHeaderCell(row[c]);
           if (
-            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|DISCOUNT|GIAM GIA|CHIET KHAU|^TOTAL$|TONG CONG|SUB TOTAL|SUBTOTAL)/.test(
+            /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG SAU GIAM|TONG CONG QUYET TOAN|DISCOUNT|GIAM GIA|CHIET KHAU|GIAM TRU QUYET TOAN|^TOTAL$|TONG CONG|SUB TOTAL|SUBTOTAL)/.test(
               normCell
             )
           ) {
@@ -9419,7 +9477,9 @@ async function parseExcelBoqSettlementDeterministic(
           ) && !/(CHUA|TRUOC)/.test(normRowJoined);
 
         const isDiscountRow =
-          /(^DISCOUNT|GIAM GIA|CHIET KHAU|DISCOUNT\b)/.test(normRowJoined) &&
+          /(^DISCOUNT|\bDISCOUNT\b|GIAM GIA|CHIET KHAU|GIAM TRU QUYET TOAN|GIAM TRU LAM TRON|LESS\s*:?\s*DISCOUNT)/.test(
+            normRowJoined
+          ) &&
           !isGrandTotalRow &&
           !/(SAU GIAM GIA|AFTER DISCOUNT)/.test(normRowJoined);
 
@@ -9551,7 +9611,14 @@ async function parseExcelBoqSettlementDeterministic(
       const effectiveVariationsTotal =
         variations.length > 0 ? sumVariations : variationSectionSubtotal;
 
-      if (grandTotalSettlement === 0 && totalBeforeDiscount > 0) {
+      if (discountAmount > 0 && totalBeforeDiscount > 0) {
+        if (
+          grandTotalSettlement === 0 ||
+          Math.abs(grandTotalSettlement - totalBeforeDiscount) <= 1000
+        ) {
+          grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
+        }
+      } else if (grandTotalSettlement === 0 && totalBeforeDiscount > 0) {
         grandTotalSettlement = Math.max(0, totalBeforeDiscount - discountAmount);
       }
 
@@ -9733,11 +9800,63 @@ export async function parseSettlementReport(
       ? aiTotalVariations
       : excelBoq?.totalVariationsAmount ?? 0;
 
+  // Quét xác định dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU & GRAND TOTAL trên văn bản (hỗ trợ cả PDF/Word/OCR/Excel)
+  const rawSettlementTextForDiscount =
+    inputDocText ||
+    excelBoq?.extractedText ||
+    (aiData && typeof aiData.extractedText === 'string' ? aiData.extractedText : '');
+  let textDetectedDiscount = 0;
+  let textDetectedTotalBeforeDiscount = 0;
+  let textDetectedGrandTotal = 0;
+  if (rawSettlementTextForDiscount) {
+    const usesComma = detectCommaThousandsContext(rawSettlementTextForDiscount);
+    const textLines = rawSettlementTextForDiscount.split(/\r?\n/);
+    for (const rawLine of textLines) {
+      const cleaned = rawLine.replace(/^\[ROW:\d+\]\s*/i, '').trim();
+      if (!cleaned) continue;
+      const norm = normalizeHeaderCell(cleaned);
+      const moneyList = extractMoneyCandidatesFromLine(cleaned, usesComma);
+      const lastAmt = moneyList.length > 0 ? Math.abs(Math.round(moneyList[moneyList.length - 1])) : 0;
+      if (lastAmt < 1000) continue;
+
+      const isGrand =
+        /(GRAND TOTAL|TONG GIA TRI QUYET TOAN|TONG CONG QUYET TOAN|TONG CONG SAU GIAM GIA|TONG SAU GIAM GIA|FINAL SETTLEMENT)/.test(
+          norm
+        ) && !/(CHUA|TRUOC)/.test(norm);
+      const isDisc =
+        /(^DISCOUNT|\bDISCOUNT\b|GIAM GIA|CHIET KHAU|GIAM TRU QUYET TOAN|GIAM TRU LAM TRON|LESS\s*:?\s*DISCOUNT)/.test(
+          norm
+        ) &&
+        !isGrand &&
+        !/(SAU GIAM GIA|AFTER DISCOUNT)/.test(norm);
+      const isTotal =
+        !isGrand &&
+        !isDisc &&
+        /(^TOTAL\b|\|\s*TOTAL\b|^TONG CONG\b|\|\s*TONG CONG\b|TONG GIA TRI TRUOC GIAM)/.test(norm);
+
+      if (isDisc) {
+        textDetectedDiscount = lastAmt;
+      } else if (isGrand && lastAmt >= 100_000) {
+        textDetectedGrandTotal = lastAmt;
+      } else if (isTotal && lastAmt >= 100_000) {
+        textDetectedTotalBeforeDiscount = Math.max(textDetectedTotalBeforeDiscount, lastAmt);
+      }
+    }
+  }
+
   const aiDiscount = aiData
     ? Math.max(0, Math.round(Math.abs(parseFlexibleVndNumber(aiData.discountAmount))))
     : 0;
-  const discountAmount =
-    aiDiscount > 0 ? aiDiscount : excelBoq?.discountAmount ?? 0;
+  const discountAmount = Math.max(
+    0,
+    excelBoq && excelBoq.discountAmount > 0
+      ? aiDiscount > 0 && Math.abs(aiDiscount - excelBoq.discountAmount) <= 1000
+        ? aiDiscount
+        : excelBoq.discountAmount
+      : aiDiscount > 0
+      ? aiDiscount
+      : textDetectedDiscount
+  );
 
   const aiGrandTotal = aiData
     ? Math.max(
@@ -9748,12 +9867,16 @@ export async function parseSettlementReport(
         )
       )
     : 0;
-  const grandTotalSettlement =
+  let grandTotalSettlement =
     excelBoq && excelBoq.grandTotalSettlement > 0
       ? aiGrandTotal > 0 && Math.abs(aiGrandTotal - excelBoq.grandTotalSettlement) <= 1000
         ? aiGrandTotal
         : excelBoq.grandTotalSettlement
-      : aiGrandTotal;
+      : textDetectedGrandTotal > 0 &&
+        discountAmount > 0 &&
+        (aiGrandTotal === 0 || Math.abs(aiGrandTotal - textDetectedTotalBeforeDiscount) <= 1000)
+      ? textDetectedGrandTotal
+      : aiGrandTotal || textDetectedGrandTotal;
 
   const aiContractBase = aiData
     ? Math.max(
@@ -9777,6 +9900,8 @@ export async function parseSettlementReport(
   ) {
     if (excelBoq && excelBoq.contractBaseSettled > 0) {
       contractBaseSettled = excelBoq.contractBaseSettled;
+    } else if (textDetectedTotalBeforeDiscount > 0 && discountAmount > 0) {
+      contractBaseSettled = Math.max(0, textDetectedTotalBeforeDiscount - totalVariationsAmount);
     } else {
       contractBaseSettled = Math.max(
         0,
@@ -9785,10 +9910,36 @@ export async function parseSettlementReport(
     }
   }
 
+  // Khóa 100% cơ chế tự động trừ Discount: finalSettlementValue = actualOriginalContractValue + totalAddendaAmount - discountAmount
+  const computedAfterDiscount = Math.max(
+    0,
+    contractBaseSettled + totalVariationsAmount - discountAmount
+  );
+  if (discountAmount > 0) {
+    const preDiscountSum = contractBaseSettled + totalVariationsAmount;
+    if (
+      grandTotalSettlement > 0 &&
+      preDiscountSum > 0 &&
+      Math.abs(grandTotalSettlement - preDiscountSum) <= 1000
+    ) {
+      grandTotalSettlement = computedAfterDiscount;
+    } else if (
+      grandTotalSettlement > 0 &&
+      textDetectedTotalBeforeDiscount > 0 &&
+      Math.abs(grandTotalSettlement - textDetectedTotalBeforeDiscount) <= 1000
+    ) {
+      grandTotalSettlement = Math.max(0, textDetectedTotalBeforeDiscount - discountAmount);
+    }
+  }
+
   const finalSettlementValue =
-    grandTotalSettlement > 0
+    discountAmount > 0 && contractBaseSettled > 0
+      ? grandTotalSettlement > 0 && Math.abs(grandTotalSettlement - computedAfterDiscount) <= 1000
+        ? grandTotalSettlement
+        : computedAfterDiscount
+      : grandTotalSettlement > 0
       ? grandTotalSettlement
-      : Math.max(0, contractBaseSettled + totalVariationsAmount - discountAmount);
+      : computedAfterDiscount;
 
   const retainedWarrantyAmount = aiData
     ? Math.max(0, Math.round(parseFlexibleVndNumber(aiData.retainedWarrantyAmount)))
