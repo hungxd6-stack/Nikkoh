@@ -2259,8 +2259,8 @@ function computeBoqNameSimilarity(
 }
 
 const BOQ_COLOR_GROUPS: Array<{ key: string; re: RegExp }> = [
-  { key: 'white', re: /\b(?:white|trang|mau\s*trang)\b/ },
-  { key: 'black', re: /\b(?:black|den|mau\s*den)\b/ },
+  { key: 'white', re: /\b(?:white|trang|mau\s*trang|white\s*colou?r)\b/ },
+  { key: 'black', re: /\b(?:black|den|mau\s*den|black\s*colou?r)\b/ },
   { key: 'grey', re: /\b(?:grey|gray|xam|ghi|mau\s*xam|mau\s*ghi)\b/ },
   { key: 'silver', re: /\b(?:silver|mau\s*bac)\b/ },
   { key: 'gold', re: /\b(?:gold|golden|champagne|brass|bronze|mau\s*vang\s*dong|vang\s*dong)\b/ },
@@ -2269,11 +2269,20 @@ const BOQ_COLOR_GROUPS: Array<{ key: string; re: RegExp }> = [
   { key: 'green', re: /\b(?:green|xanh\s*la)\b/ },
   { key: 'yellow', re: /\b(?:yellow|mau\s*vang)\b/ },
   { key: 'brown', re: /\b(?:brown|nau|mau\s*nau)\b/ },
-  { key: 'beige', re: /\b(?:beige|cream|mau\s*kem)\b/ },
+  { key: 'beige', re: /\b(?:beige|cream|ivory|mau\s*kem)\b/ },
   { key: 'clear', re: /\b(?:clear|trong\s*suot)\b/ },
   { key: 'tinted', re: /\b(?:tinted|smoked|mau\s*khoi)\b/ },
-  { key: 'matte', re: /\b(?:matt|matte|son\s*mo|kinh\s*mo)\b/ },
-  { key: 'glossy', re: /\b(?:gloss|glossy|son\s*bong)\b/ },
+];
+
+const BOQ_FINISH_GROUPS: Array<{ key: string; re: RegExp }> = [
+  { key: 'matte', re: /\b(?:matt|matte|matt\s*finish|matte\s*finish|son\s*mo|kinh\s*mo|nham|den\s*nham|mo\s*nham)\b/ },
+  { key: 'glossy', re: /\b(?:gloss|glossy|high\s*gloss|son\s*bong|bong\s*guong)\b/ },
+  { key: 'satin', re: /\b(?:satin|semi\s*gloss|ban\s*bong)\b/ },
+  { key: 'powder_coated', re: /\b(?:powder\s*coat(?:ed|ing)?|son\s*tinh\s*dien)\b/ },
+  { key: 'anodized', re: /\b(?:anodiz(?:ed|ing)|anode)\b/ },
+  { key: 'brushed', re: /\b(?:brushed|hairline|xuoc|inox\s*xuoc)\b/ },
+  { key: 'plated', re: /\b(?:plated|chrome|nickel|galvaniz(?:ed|ing)|ma\s*kem|ma\s*crom|ma\s*vang|pvd)\b/ },
+  { key: 'frosted', re: /\b(?:frosted|sandblast(?:ed)?|phun\s*cat)\b/ },
 ];
 
 const BOQ_MATERIAL_GROUPS: Array<{ key: string; re: RegExp }> = [
@@ -2307,19 +2316,29 @@ function hasConflictingColorOrMaterial(textA: string, textB: string): boolean {
     return set;
   };
 
+  const setsDiffer = (a: Set<string>, b: Set<string>): boolean => {
+    if (a.size === 0 && b.size === 0) return false;
+    if (a.size !== b.size) return true;
+    for (const k of a) {
+      if (!b.has(k)) return true;
+    }
+    return false;
+  };
+
+  // Màu sơn / màu sắc (kể cả 1 dòng ghi rõ "white color" / "black color" còn dòng kia khác màu hoặc không ghi)
   const colorsA = extractGroupKeys(normA, BOQ_COLOR_GROUPS);
   const colorsB = extractGroupKeys(normB, BOQ_COLOR_GROUPS);
-  if (colorsA.size > 0 && colorsB.size > 0) {
-    const overlap = Array.from(colorsA).some((c) => colorsB.has(c));
-    if (!overlap) return true;
-  }
+  if (setsDiffer(colorsA, colorsB)) return true;
 
+  // Hoàn thiện bề mặt (VD: "Matt finish" vs "Glossy" / thường, "sơn tĩnh điện" vs thường)
+  const finishA = extractGroupKeys(normA, BOQ_FINISH_GROUPS);
+  const finishB = extractGroupKeys(normB, BOQ_FINISH_GROUPS);
+  if (setsDiffer(finishA, finishB)) return true;
+
+  // Vật liệu cấu tạo (khác vật liệu hoặc 1 bên thêm vật liệu đặc thù như inox/đồng/đá/kính cường lực)
   const matsA = extractGroupKeys(normA, BOQ_MATERIAL_GROUPS);
   const matsB = extractGroupKeys(normB, BOQ_MATERIAL_GROUPS);
-  if (matsA.size > 0 && matsB.size > 0) {
-    const overlap = Array.from(matsA).some((m) => matsB.has(m));
-    if (!overlap) return true;
-  }
+  if (setsDiffer(matsA, matsB)) return true;
 
   return false;
 }
@@ -3153,11 +3172,17 @@ export function detectBoqUnitPriceInconsistenciesFromText(rawText: string): Offl
           // Chế độ 1: trùng khớp 100% toàn bộ các cột mô tả + vị trí + quy cách + mã bản vẽ + ghi chú -> bỏ qua sai số làm tròn nhỏ
           if (diff < 1000 || ratio < 1.02) continue;
         } else {
-          // Chế độ 2: cùng nhóm gốc tên thiết bị/vật tư chính trong cùng sheet & cùng ĐVT vật tư chuẩn,
-          // trùng khớp toàn bộ vị trí/kích thước/mã bản vẽ/ghi chú, lệch đơn giá >= 5 lần (đặc biệt ~10 lần)
-          if (ratio < 5 || diff < 10_000) continue;
+          // Chế độ 2: chỉ cảnh báo lệch đơn giá bất thường (~10x / ~100x như 410,000 vs 41,000) khi cùng gốc thiết bị,
+          // trùng khớp toàn bộ cột vị trí/kích thước/mã bản vẽ/ghi chú và KHÔNG có từ khóa phân biệt quy cách/chủng loại khác nhau
+          if (ratio < 8.5 || diff < 10_000) continue;
           matchedRootFamily = matchBoqEquipmentRootFamily(a, b);
           if (!matchedRootFamily) continue;
+          const tokSetA = new Set(a.coreTokens);
+          const tokSetB = new Set(b.coreTokens);
+          const onlyInA = a.coreTokens.filter((t) => !tokSetB.has(t));
+          const onlyInB = b.coreTokens.filter((t) => !tokSetA.has(t));
+          // Nếu cả 2 dòng đều có từ mô tả riêng khác nhau (VD: khác loại/chủng loại/khu vực phụ) -> không bắt nhầm
+          if (onlyInA.length > 0 && onlyInB.length > 0) continue;
         }
 
         const isTenX = ratio >= 9.0 && ratio <= 11.0;
@@ -4339,13 +4364,19 @@ export interface CrossAuditReferenceBundle {
  * Tránh tuyệt đối việc báo nhầm dòng Mục lục là "sót chỗ trống" hoặc "trùng lặp số hiệu Điều".
  */
 export function isTableOfContentsDotLeaderLine(rawLine: string): boolean {
-  const line = (rawLine || '').trim();
+  const line = (rawLine || '')
+    .replace(/^\s*\[ROW:\d+\]\s*/i, '')
+    .replace(/^[\s"'“”]+|[\s"'“”]+$/g, '')
+    .trim();
   if (!line || line.length < 6) return false;
 
-  // Hỗ trợ cả dòng mục lục nằm trong bảng Word ("ĐIỀU 2. ... ..... | 5")
-  const normalized = line.replace(/\s*\|\s*(\d{1,3}|[ivxlcdm]{1,5})\s*$/i, ' $1').trim();
+  // Hỗ trợ cả dòng mục lục nằm trong bảng Word ("ĐIỀU 2. ... ..... | 5") và dấu chấm cách khoảng/tab
+  const normalized = line
+    .replace(/\t+/g, ' ')
+    .replace(/\s*\|\s*(\d{1,3}|[ivxlcdm]{1,5})\s*$/i, ' $1')
+    .trim();
   const leaderMatch = normalized.match(
-    /^(.*?)((?:\.{3,}|…{1,}|(?:\.\s){3,}\.?)\s*)(\d{1,3}|[ivxlcdm]{1,5})\s*$/i
+    /^(.*?)((?:\.{3,}|…{1,}|(?:\.\s+){3,}\.?)\s*)(\d{1,3}|[ivxlcdm]{1,5})\s*$/i
   );
   if (!leaderMatch) return false;
 
@@ -4387,26 +4418,29 @@ export function isTableOfContentsDotLeaderLine(rawLine: string): boolean {
  * để KHÔNG báo nhầm là chỗ trống chưa điền.
  */
 export function isSignaturePlaceholderLine(rawLine: string, inSignatureBlock = false): boolean {
-  const line = (rawLine || '').trim();
+  const line = (rawLine || '')
+    .replace(/^\s*\[ROW:\d+\]\s*/i, '')
+    .replace(/^[\s"'“”]+|[\s"'“”]+$/g, '')
+    .trim();
   if (!line) return false;
 
   // Dòng chỉ gồm dấu gạch dưới / chấm / gạch ngang / dấu phân cột "|" (kẻ khung chữ ký)
-  if (/^[_\-–—=\s|.·•]+$/.test(line) && /(?:_{3,}|\.{3,}|-{4,})/.test(line)) {
+  if (/^[_\-–—=\s|.·•…]+$/.test(line) && /(?:_{3,}|\.{3,}|…{1,}|-{4,})/.test(line)) {
     return true;
   }
 
-  // Các nhãn điển hình trong khối chữ ký kèm gạch dưới hoặc dấu chấm
+  // Các nhãn điển hình trong khối chữ ký & đóng dấu kèm gạch dưới hoặc dấu chấm
   const sigLabelRe =
-    /(?:chữ\s*ký|ký\s*tên|ký\s*(?:và\s*)?ghi\s*rõ|ký\s*(?:và\s*)?đóng\s*dấu|đại\s*diện\s*(?:hợp\s*pháp\s*)?(?:bên\s*[ab]|chủ\s*đầu\s*tư|nhà\s*thầu)|signature|signed\s*(?:by)?|authorized\s*sign|for\s*and\s*on\s*behalf|party\s*[ab]\s*representative|(?:^|\|\s*)(?:by|name|title|position|date|họ\s*(?:và\s*)?tên|chức\s*vụ|ngày\s*ký)\s*:)/i;
+    /(?:chữ\s*ký|ký\s*tên|ký[,\s]+(?:ghi\s*rõ|đóng\s*dấu)|ký\s*(?:và\s*)?ghi\s*rõ|ký\s*(?:và\s*)?đóng\s*dấu|ghi\s*rõ\s*họ\s*(?:và\s*)?tên|đóng\s*dấu|đại\s*diện\s*(?:hợp\s*pháp\s*)?(?:bên\s*[ab]|chủ\s*đầu\s*tư|nhà\s*thầu)|signature|signed\s*(?:by)?|authorized\s*sign|for\s*and\s*on\s*behalf|company\s*stamp|stamp\s*&?\s*sign|seal|party\s*[ab]\s*representative|(?:^|\|\s*)(?:by|name|title|position|date|họ\s*(?:và\s*)?tên|chức\s*(?:vụ|danh)|ngày\s*ký)\s*:)/i;
 
-  if (sigLabelRe.test(line) && /(?:_{3,}|\.{3,})/.test(line)) {
+  if (sigLabelRe.test(line) && /(?:_{3,}|\.{3,}|…{1,})/.test(line)) {
     // Đảm bảo không bỏ sót dòng ghi tiền / số hợp đồng / MST / STK
     if (!/(?:giá\s*trị|số\s*tiền|tổng\s*cộng|mst|mã\s*số\s*thuế|stk|số\s*tài\s*khoản|số\s*hợp\s*đồng|contract\s*value|amount|tax\s*code|account)/i.test(line)) {
       return true;
     }
   }
 
-  if (inSignatureBlock && /(?:_{3,}|\.{3,})/.test(line)) {
+  if (inSignatureBlock && /(?:_{3,}|\.{3,}|…{1,})/.test(line)) {
     if (!/(?:giá\s*trị|số\s*tiền|tổng\s*cộng|mst|mã\s*số\s*thuế|stk|số\s*tài\s*khoản|điều\s*\d+|article\s*\d+)/i.test(line)) {
       return true;
     }
@@ -13318,27 +13352,24 @@ export async function runFourLayerDocumentCheckWithAi(params: {
         }
       }
 
-      // Chặn báo nhầm dòng Mục lục, tiêu đề song ngữ Article 1..20 và dòng kẻ chữ ký
-      if (category === 'FORMAT_EMPTY') {
-        const isBlankReason =
-          /chỗ\s*trống|dấu\s*chấm|gạch\s*dưới|chưa\s*điền|bỏ\s*trống|blank|placeholder|ellipsis|dot|underscore|trùng\s*lặp\s*số\s*hiệu/i.test(
-            `${suggestion} ${suggestedFix}`
-          );
-        if (isBlankReason && isTableOfContentsDotLeaderLine(wrongContent)) {
-          return;
-        }
-        if (
-          isBlankReason &&
-          isSignaturePlaceholderLine(
-            wrongContent,
-            /chữ\s*ký|ký\s*tên|signature|cuối\s*văn\s*bản/i.test(location)
-          )
-        ) {
-          return;
-        }
-        if (isBilingualArticleHeadingFalsePositive(wrongContent, `${suggestion} ${suggestedFix}`)) {
-          return;
-        }
+      // Chặn tuyệt đối báo nhầm dòng Mục lục (dấu chấm dẫn tới số trang), tiêu đề song ngữ Article 1..25 và dòng kẻ chữ ký/đóng dấu
+      const inSigLoc = /chữ\s*ký|ký\s*tên|đóng\s*dấu|signature|cuối\s*văn\s*bản/i.test(location);
+      const isTocOrSigBlankClaim =
+        category === 'FORMAT_EMPTY' ||
+        /mục\s*lục|table\s*of\s*contents|chỗ\s*trống|dấu\s*chấm|gạch\s*dưới|chưa\s*điền|bỏ\s*trống|blank|placeholder|ellipsis|dot|underscore|trùng\s*lặp\s*số\s*hiệu|chữ\s*ký|đóng\s*dấu/i.test(
+          `${location} ${suggestion} ${suggestedFix}`
+        );
+      if (isTocOrSigBlankClaim && isTableOfContentsDotLeaderLine(wrongContent)) {
+        return;
+      }
+      if (
+        isTocOrSigBlankClaim &&
+        isSignaturePlaceholderLine(wrongContent, inSigLoc)
+      ) {
+        return;
+      }
+      if (isBilingualArticleHeadingFalsePositive(wrongContent, `${suggestion} ${suggestedFix}`)) {
+        return;
       }
 
       const riskLevel: ContractCheckRowItem['riskLevel'] =
@@ -13779,10 +13810,22 @@ export function detectDocumentRoleAndLanguage(
       ) ?? []
     ).length;
 
-    if (viLegalHits >= 4 && enLegalHits >= 4) {
+    const enHeadingHits = (headText.match(/\barticle\s+\d+\b/gi) ?? []).length;
+    const viHeadingHits = (headText.match(/\bđiều\s+\d+\b/gi) ?? []).length;
+
+    const clearlyBilingualByHeadings = viHeadingHits >= 2 && enHeadingHits >= 2;
+    const balancedBilingualBody =
+      viLegalHits >= 4 &&
+      enLegalHits >= 4 &&
+      viLegalHits * 3 >= enLegalHits &&
+      enLegalHits * 3 >= viLegalHits;
+
+    if (!fnHasEn && !fnHasVi && (clearlyBilingualByHeadings || balancedBilingualBody)) {
       language = 'BILINGUAL';
-    } else if (enLegalHits >= 3 && viCount < 10) {
-      language = 'EN';
+    } else if (clearlyBilingualByHeadings && fnHasBilingual) {
+      language = 'BILINGUAL';
+    } else if (enLegalHits >= 3 && (viCount < 10 || (enLegalHits >= viLegalHits * 2 && viHeadingHits === 0))) {
+      if (!fnHasVi) language = 'EN';
     } else if (viCount >= 6 || viLegalHits >= 2) {
       if (language === 'UNKNOWN') language = 'VI';
     }
@@ -14046,7 +14089,13 @@ async function runBilingualPairCrossAudit(params: {
   const vs = viFile.snapshot;
   const es = enFile.snapshot;
 
-  if (vs.subtotal && es.subtotal && vs.subtotal !== es.subtotal) {
+  const pairVatHint = vs.vatRate || es.vatRate || 0;
+  if (
+    vs.subtotal &&
+    es.subtotal &&
+    vs.subtotal !== es.subtotal &&
+    !isPureVatDifferencePair(vs.subtotal, es.subtotal, pairVatHint)
+  ) {
     pushPairIssue({
       location: 'Đối chiếu Việt ↔ Anh · Giá trị trước VAT',
       category: 'NUMBER_FORMULA',
@@ -14066,7 +14115,12 @@ async function runBilingualPairCrossAudit(params: {
       riskLevel: 'HIGH',
     });
   }
-  if (vs.totalAfterVat && es.totalAfterVat && vs.totalAfterVat !== es.totalAfterVat) {
+  if (
+    vs.totalAfterVat &&
+    es.totalAfterVat &&
+    vs.totalAfterVat !== es.totalAfterVat &&
+    !isPureVatDifferencePair(vs.totalAfterVat, es.totalAfterVat, pairVatHint)
+  ) {
     pushPairIssue({
       location: 'Đối chiếu Việt ↔ Anh · Tổng giá trị sau VAT',
       category: 'NUMBER_FORMULA',
@@ -14393,6 +14447,35 @@ async function runBilingualPairCrossAudit(params: {
             'Chỉnh sửa đồng bộ nội dung giữa bản Tiếng Việt và bản Tiếng Anh.';
           if (!wrong && !sug) continue;
           if (isDuplicateClauseNumberFalsePositive(wrong, `${sug} ${fix}`)) continue;
+          if (isBilingualArticleHeadingFalsePositive(wrong, `${sug} ${fix}`)) continue;
+          if (isTableOfContentsDotLeaderLine(wrong)) continue;
+          if (
+            isSignaturePlaceholderLine(
+              wrong,
+              /chữ\s*ký|ký\s*tên|đóng\s*dấu|signature|cuối\s*văn\s*bản/i.test(loc)
+            )
+          ) {
+            continue;
+          }
+          // Chặn so sánh nhầm số Trước VAT vs Sau VAT trong đối chiếu Việt ↔ Anh
+          if (cat === 'NUMBER_FORMULA') {
+            const nums = Array.from(
+              new Set(
+                (`${wrong} ${sug}`.match(/\d{1,3}(?:[.,]\d{3}){2,}/g) ?? [])
+                  .map((m) => parseVnMoneyToken(m))
+                  .filter((n) => n >= 100_000)
+              )
+            );
+            if (
+              nums.length === 2 &&
+              isPureVatDifferencePair(nums[0], nums[1], pairVatHint) &&
+              !/thuế\s*suất|vat\s*rate|bao\s*gồm\s*vat|excluding\s*vat|including\s*vat/i.test(
+                `${loc} ${sug}`
+              )
+            ) {
+              continue;
+            }
+          }
           // Tránh trùng với lỗi xác định đã bắt phía trên
           const isDup = results.some(
             (r) =>
@@ -14629,9 +14712,12 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
     'SETTLEMENT',
   ];
   for (const pRole of pairRoles) {
-    const viCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'VI');
-    const enCandidate = preparedDocs.find((d) => d.role === pRole && d.language === 'EN');
-    if (viCandidate && enCandidate) {
+    const viList = preparedDocs.filter((d) => d.role === pRole && d.language === 'VI');
+    const enList = preparedDocs.filter((d) => d.role === pRole && d.language === 'EN');
+    const pairTotal = Math.min(viList.length, enList.length);
+    for (let pIdx = 0; pIdx < pairTotal; pIdx++) {
+      const viCandidate = viList[pIdx];
+      const enCandidate = enList[pIdx];
       bilingualPairCount += 1;
       reportProgress(
         80,
@@ -14686,10 +14772,23 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
     }
   }
 
-  // Khử trùng lặp theo (location + wrongContent)
+  // Khử trùng lặp theo (location + wrongContent) & chốt chặn cuối cùng loại bỏ 100% báo lỗi giả (trùng số hiệu Điều/Article, Mục lục, dòng kẻ chữ ký)
   const seenKey = new Set<string>();
   const unifiedItems: ContractCheckRowItem[] = [];
   for (const it of [...allCrossTop, ...allOtherNum, ...allRisk, ...allFmt]) {
+    const descForFilter = `${it.explanation || ''} ${it.suggestedFix || ''}`;
+    if (isDuplicateClauseNumberFalsePositive(it.wrongContent, descForFilter)) continue;
+    if (isBilingualArticleHeadingFalsePositive(it.wrongContent, descForFilter)) continue;
+    if (
+      it.category === 'FORMAT_EMPTY' &&
+      (isTableOfContentsDotLeaderLine(it.wrongContent) ||
+        isSignaturePlaceholderLine(
+          it.wrongContent,
+          /chữ\s*ký|ký\s*tên|đóng\s*dấu|signature|cuối\s*văn\s*bản/i.test(it.location)
+        ))
+    ) {
+      continue;
+    }
     const key = `${it.location.toLowerCase().trim()}||${it.wrongContent.toLowerCase().slice(0, 120)}`;
     if (seenKey.has(key)) continue;
     seenKey.add(key);
