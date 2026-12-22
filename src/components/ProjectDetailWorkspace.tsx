@@ -1522,7 +1522,39 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canManageTeam = !isPartner && canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = !isPartner && canEditProjectInfoAndBudget(currentUser, project);
   const canEditBonusShares = !isPartner && canEditProjectBonusShares(currentUser, project);
-  const canEditTeamBonusShares = currentUser.role === 'SUPER_ADMIN' && canEditBonusShares;
+  // Mở khóa quyền chỉnh sửa tỷ lệ vai trò & cấu hình thưởng cho Giám đốc (SUPER_ADMIN) ngay cả khi dự án đã đóng (COMPLETED)
+  const canEditTeamBonusShares = currentUser.role === 'SUPER_ADMIN';
+
+  const unlockedProjectForDirector: Project =
+    currentUser.role === 'SUPER_ADMIN' && project.bonusSettlement?.status === 'PAID'
+      ? {
+          ...project,
+          bonusSettlement: {
+            ...project.bonusSettlement,
+            status: 'PENDING_PAYOUT',
+          },
+        }
+      : project;
+
+  const handleWorkspaceBonusConfigUpdate = onUpdateProjectBonusConfig
+    ? async (projectId: string, patch: ProjectBonusConfigPatch) => {
+        const res = await onUpdateProjectBonusConfig(projectId, patch);
+        if (res.ok && isBonusSettled && onRecalculateBonusSettlement) {
+          await onRecalculateBonusSettlement(projectId);
+        }
+        return res;
+      }
+    : undefined;
+
+  const handleWorkspaceDirectAdjustPenalty = onDirectAdjustPenalty
+    ? async (projectId: string, amount: number, reason: string) => {
+        const res = await onDirectAdjustPenalty(projectId, amount, reason);
+        if (res.ok && isBonusSettled && onRecalculateBonusSettlement) {
+          await onRecalculateBonusSettlement(projectId);
+        }
+        return res;
+      }
+    : undefined;
   const canHandoverMembers = !isPartner && canRemoveAndHandoverMember(currentUser, project);
   const allowDelete = Boolean(
     !isPartner && onDeleteProject && canDeleteProject(currentUser, project)
@@ -2536,11 +2568,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER */}
-      {!isPartner && activeStage !== 'client_contract' && (
+      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER (Luôn hiển thị ở mọi màn hình trong dự án) */}
+      {!isPartner && (
         <header
           data-testid="workspace-sticky-project-header"
-          className="no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 mr-12 sm:mr-14"
+          className={`no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 ${
+            activeStage !== 'client_contract' ? 'mr-12 sm:mr-14' : ''
+          }`}
         >
           <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
@@ -3529,17 +3563,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         </div>
                       )}
 
-                    {/* Cấu hình Quỹ thưởng & Ngưỡng Lợi nhuận — CHỈ duy nhất Giám đốc (SUPER_ADMIN) */}
+                    {/* Cấu hình Quỹ thưởng & Ngưỡng Lợi nhuận — CHỈ duy nhất Giám đốc (SUPER_ADMIN), mở khóa kể cả dự án đã đóng */}
                     {currentUser.role === 'SUPER_ADMIN' && (
                       <div className="sm:col-span-2 space-y-3">
                         <DirectorBonusConfigPanel
-                          project={project}
+                          project={unlockedProjectForDirector}
                           currentUser={currentUser}
                           summary={bonusSummary}
                           compact
                           canEditBonusShares={canEditTeamBonusShares}
                           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
-                          onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+                          onUpdateProjectBonusConfig={handleWorkspaceBonusConfigUpdate}
                         />
                         {onUpdateRevenueBonusConfig && (
                           <RevenueBonusOverridePanel
@@ -4776,7 +4810,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onAddWarrantyIncident={onAddWarrantyIncident}
             onToggleWarrantyStatus={onToggleWarrantyStatus}
             onOpenBonusPopup={() => setShowBonusPopup(true)}
-            onDirectAdjustPenalty={onDirectAdjustPenalty}
+            onDirectAdjustPenalty={handleWorkspaceDirectAdjustPenalty}
             onProposePenaltyAdjustment={onProposePenaltyAdjustment}
             onReviewPenaltyProposal={onReviewPenaltyProposal}
             canEditBonusShares={canEditTeamBonusShares}
@@ -4787,7 +4821,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
             onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
             onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
-            onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+            onUpdateProjectBonusConfig={handleWorkspaceBonusConfigUpdate}
             onOpenWarrantyTab={() => navigateToDetailTab('warranty')}
             focusSection={
               stage3SubTab === 'handover_settlement'
@@ -5151,14 +5185,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
       {!isSupervisor && !isPartner && !isAccountantHiddenRunningBonus && showBonusPopup && (
         <BonusCashflowModal
-          project={project}
+          project={unlockedProjectForDirector}
           currentUser={currentUser}
           users={users}
           onClose={() => setShowBonusPopup(false)}
           canEditBonusShares={canEditTeamBonusShares}
           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
-          onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
-          onDirectAdjustPenalty={onDirectAdjustPenalty}
+          onUpdateProjectBonusConfig={handleWorkspaceBonusConfigUpdate}
+          onDirectAdjustPenalty={handleWorkspaceDirectAdjustPenalty}
           onProposePenaltyAdjustment={onProposePenaltyAdjustment}
           onReviewPenaltyProposal={onReviewPenaltyProposal}
         />

@@ -66,6 +66,12 @@ interface Stage1ScheduleProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
+type PrepCardKey = 'contract' | 'shopDrawing' | 'registration';
+type PrepCompletedMap = Partial<Record<PrepCardKey, boolean>>;
+type PreliminaryScheduleWithPrepFlags = PreliminaryScheduleData & {
+  prepCompleted?: PrepCompletedMap;
+};
+
 export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1ScheduleProps> = ({
   project,
   currentUser,
@@ -74,8 +80,18 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
 }) => {
   const canEdit = canEditPreliminarySchedule(currentUser);
   const canLaunch = canIssueLaunchOrder(currentUser);
+  const canQuickCompletePrep =
+    canEdit ||
+    (['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PROJECT_MANAGER'] as readonly string[]).includes(
+      currentUser.role
+    );
+  const isProjectFinished =
+    project.stage === 'COMPLETED' ||
+    Boolean(project.completedDate) ||
+    Boolean(project.handoverAccepted) ||
+    Boolean(project.settlementCompletedDate);
 
-  const initial = project.preliminarySchedule ?? {};
+  const initial = (project.preliminarySchedule ?? {}) as PreliminaryScheduleWithPrepFlags;
   const [draft, setDraft] = useState<PreliminaryScheduleData>({
     prepContractStart: initial.prepContractStart ?? project.startDate ?? '',
     prepContractEnd: initial.prepContractEnd ?? project.initiationData?.clientContract?.expectedSignDate ?? '',
@@ -89,15 +105,38 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
     sourceFileName: initial.sourceFileName,
     milestones: initial.milestones ?? [],
   });
+  const [prepCompleted, setPrepCompleted] = useState<PrepCompletedMap>(
+    () => initial.prepCompleted ?? {}
+  );
 
   const [launchNote, setLaunchNote] = useState('');
   const [busyAi, setBusyAi] = useState(false);
   const [scheduleAiProgressText, setScheduleAiProgressText] = useState('');
   const [busySave, setBusySave] = useState(false);
+  const [busyQuickKey, setBusyQuickKey] = useState<PrepCardKey | null>(null);
   const [busyLaunch, setBusyLaunch] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [editingPrepCardKey, setEditingPrepCardKey] = useState<string | null>(null);
   const [activeTooltipCardKey, setActiveTooltipCardKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const nextInit = (project.preliminarySchedule ?? {}) as PreliminaryScheduleWithPrepFlags;
+    setDraft({
+      prepContractStart: nextInit.prepContractStart ?? project.startDate ?? '',
+      prepContractEnd:
+        nextInit.prepContractEnd ?? project.initiationData?.clientContract?.expectedSignDate ?? '',
+      shopDrawingStart: nextInit.shopDrawingStart ?? '',
+      shopDrawingEnd: nextInit.shopDrawingEnd ?? '',
+      registrationStart: nextInit.registrationStart ?? '',
+      registrationEnd: nextInit.registrationEnd ?? '',
+      constructionStart: nextInit.constructionStart ?? project.startDate ?? '',
+      constructionEnd: nextInit.constructionEnd ?? project.endDate ?? '',
+      sourceFileUrl: nextInit.sourceFileUrl,
+      sourceFileName: nextInit.sourceFileName,
+      milestones: nextInit.milestones ?? [],
+    });
+    setPrepCompleted(nextInit.prepCompleted ?? {});
+  }, [project.id, project.preliminarySchedule]);
 
   const launchActive = isLaunchOrderActive(project.launchOrder);
 
@@ -214,7 +253,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
         return;
       }
       const ext = aiRes.data;
-      const merged: PreliminaryScheduleData = {
+      const merged: PreliminaryScheduleWithPrepFlags = {
         prepContractStart: ext.prepContractStart || draft.prepContractStart,
         prepContractEnd: ext.prepContractEnd || draft.prepContractEnd,
         shopDrawingStart: ext.shopDrawingStart || draft.shopDrawingStart,
@@ -226,12 +265,13 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
         sourceFileUrl: up.publicUrl,
         sourceFileName: up.fileName || file.name,
         milestones: ext.milestones ?? draft.milestones ?? [],
+        prepCompleted,
         updatedAt: new Date().toISOString(),
         updatedByName: currentUser.name,
       };
       setDraft(merged);
       if (onSavePreliminarySchedule) {
-        await onSavePreliminarySchedule(project.id, merged);
+        await onSavePreliminarySchedule(project.id, merged as PreliminaryScheduleData);
       }
       setFeedback({
         type: 'ok',
@@ -247,11 +287,16 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
     if (!onSavePreliminarySchedule) return;
     setBusySave(true);
     try {
-      const res = await onSavePreliminarySchedule(project.id, {
+      const payload: PreliminaryScheduleWithPrepFlags = {
         ...draft,
+        prepCompleted,
         updatedAt: new Date().toISOString(),
         updatedByName: currentUser.name,
-      });
+      };
+      const res = await onSavePreliminarySchedule(
+        project.id,
+        payload as PreliminaryScheduleData
+      );
       if (!res.ok) {
         setFeedback({ type: 'err', text: res.error || 'Không thể lưu Tiến độ sơ bộ.' });
       } else {
@@ -262,6 +307,61 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
       }
     } finally {
       setBusySave(false);
+    }
+  };
+
+  const handleToggleQuickPrepComplete = async (
+    key: PrepCardKey,
+    title: string,
+    currentlyManualDone: boolean
+  ) => {
+    const nextDone = !currentlyManualDone;
+    const prevFlags = prepCompleted;
+    const nextFlags: PrepCompletedMap = {
+      ...prepCompleted,
+      [key]: nextDone,
+    };
+    setPrepCompleted(nextFlags);
+    if (nextDone && editingPrepCardKey === key) {
+      setEditingPrepCardKey(null);
+    }
+    if (!onSavePreliminarySchedule) {
+      setFeedback({
+        type: 'ok',
+        text: nextDone
+          ? `✓ Đã đánh dấu hoàn thành "${title}".`
+          : `Đã bỏ đánh dấu hoàn thành "${title}".`,
+      });
+      return;
+    }
+    setBusyQuickKey(key);
+    try {
+      const payload: PreliminaryScheduleWithPrepFlags = {
+        ...draft,
+        prepCompleted: nextFlags,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      };
+      const res = await onSavePreliminarySchedule(
+        project.id,
+        payload as PreliminaryScheduleData
+      );
+      if (!res.ok) {
+        setPrepCompleted(prevFlags);
+        setFeedback({
+          type: 'err',
+          text: res.error || `Không thể cập nhật trạng thái hoàn thành cho "${title}".`,
+        });
+      } else {
+        setFeedback({
+          type: 'ok',
+          text: nextDone
+            ? `✓ Đã đánh dấu hoàn thành "${title}" và đồng bộ lên hệ thống.`
+            : `Đã mở lại theo dõi tiến độ cho "${title}".`,
+        });
+      }
+    } finally {
+      setBusyQuickKey(null);
     }
   };
 
@@ -440,29 +540,47 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
               {(
                 [
                   {
-                    key: 'contract',
+                    key: 'contract' as const,
                     title: 'Hợp đồng',
                     startKey: 'prepContractStart' as const,
                     endKey: 'prepContractEnd' as const,
+                    autoCompleted:
+                      isProjectFinished ||
+                      Boolean(project.contractManagement?.signedFileUrl) ||
+                      project.contractManagement?.status === 'SIGNED' ||
+                      Boolean(project.initiationData?.clientContract?.signedDate),
                     completed:
+                      isProjectFinished ||
+                      Boolean(prepCompleted.contract) ||
                       Boolean(project.contractManagement?.signedFileUrl) ||
                       project.contractManagement?.status === 'SIGNED' ||
                       Boolean(project.initiationData?.clientContract?.signedDate),
                   },
                   {
-                    key: 'shopDrawing',
+                    key: 'shopDrawing' as const,
                     title: 'Bản vẽ',
                     startKey: 'shopDrawingStart' as const,
                     endKey: 'shopDrawingEnd' as const,
+                    autoCompleted:
+                      isProjectFinished ||
+                      project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
                     completed:
+                      isProjectFinished ||
+                      Boolean(prepCompleted.shopDrawing) ||
                       project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
                   },
                   {
-                    key: 'registration',
+                    key: 'registration' as const,
                     title: 'Đăng ký thi công',
                     startKey: 'registrationStart' as const,
                     endKey: 'registrationEnd' as const,
+                    autoCompleted:
+                      isProjectFinished ||
+                      project.initiationData?.buildingPermit?.registrationStatus === 'APPROVED' ||
+                      project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
                     completed:
+                      isProjectFinished ||
+                      Boolean(prepCompleted.registration) ||
                       project.initiationData?.buildingPermit?.registrationStatus === 'APPROVED' ||
                       project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
                   },
@@ -473,6 +591,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
                 const metrics = evaluatePrepTimelineCard(startVal, endVal, item.completed);
                 const isEditingCard = editingPrepCardKey === item.key;
                 const isTooltipPinned = activeTooltipCardKey === item.key;
+                const isManuallyMarkedDone = Boolean(prepCompleted[item.key]);
 
                 return (
                   <div
@@ -489,7 +608,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
                         : 'border-slate-200 hover:border-blue-300'
                     }`}
                   >
-                    {/* TẦNG 1 (TRÊN): Tên hạng mục + Badge trạng thái + Nút sửa ngày */}
+                    {/* TẦNG 1 (TRÊN): Tên hạng mục + Badge trạng thái + Nút ✓ Xong & Nút sửa ngày */}
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-extrabold text-slate-900">
                         {item.title}
@@ -508,6 +627,34 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
                         >
                           {metrics.tooltipText}
                         </span>
+                        {canQuickCompletePrep && !item.autoCompleted && (
+                          <button
+                            type="button"
+                            disabled={busyQuickKey === item.key}
+                            data-testid={`prep-quick-complete-btn-${item.key}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleQuickPrepComplete(
+                                item.key,
+                                item.title,
+                                isManuallyMarkedDone
+                              );
+                            }}
+                            title={
+                              isManuallyMarkedDone
+                                ? `Bỏ đánh dấu hoàn thành ${item.title}`
+                                : `Tick hoàn thành ngay ${item.title}`
+                            }
+                            className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg border text-[10px] font-extrabold cursor-pointer transition-colors disabled:opacity-50 ${
+                              isManuallyMarkedDone
+                                ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                                : 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-600 hover:text-white hover:border-emerald-600'
+                            }`}
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Xong</span>
+                          </button>
+                        )}
                         {canEdit && (
                           <button
                             type="button"
