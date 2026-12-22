@@ -1,0 +1,3816 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Ban,
+  Check,
+  Circle,
+  Pencil,
+  Plus,
+  Receipt,
+  Rocket,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { CurrencyInput } from '../CurrencyInput';
+import {
+  ExcelStyleFilterBar,
+  type PaymentStatusFilterValue,
+} from '../ExcelStyleFilterBar';
+import {
+  ExpenseItem,
+  FieldPoProposal,
+  HdgktgContractData,
+  HdtcContractData,
+  OtherExpenseAttachment,
+  OtherExpenseDnttData,
+  DirectoryPartner,
+  PaymentRequest,
+  Project,
+  ProjectContractor,
+  PurchaseOrder,
+  UserAccount,
+} from '../../types/nikkoh';
+import { formatVND } from '../../utils/formatters';
+import {
+  canApproveSiteAdvance,
+  canCreateFieldPoProposal,
+  canCreateOtherExpense,
+  canCreateSupervisorLimitedPo,
+  canDirectlyCreateAddendumPo,
+  canEditOrDeletePoContract,
+  canInitiatePoOrAddendumProposal,
+  canManagePaymentRequests,
+  canManagePurchaseOrders,
+  canMarkPoInstallmentPaid,
+  canUserOpenPoInWorkspace,
+  getAccountantPoDelegationInfo,
+  isSiteSupervisor,
+} from '../../utils/permissions';
+import {
+  ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
+  UpsertPaymentRequestPayload,
+} from '../../utils/paymentRequests';
+import {
+  computePoFinancials,
+  doesPoRequirePendingContractAction,
+  getEffectiveContractReviewStatus,
+  resolveSmartInitialWorkspaceTab,
+  UpsertPurchaseOrderPayload,
+} from '../../utils/purchaseOrders';
+import type { InlineAddendumUpsertPayload } from '../../utils/poInlineAddendums';
+import type {
+  CreateFieldPoProposalPayload,
+  PmFieldProposalReviewDecision,
+} from '../../utils/siteSupervisorWorkflow';
+import {
+  canLeaderApproveOtherExpense,
+  CreateThreeFlowExpensePayload,
+} from '../../utils/otherExpenses';
+import {
+  buildUnifiedPoTableRows,
+  computeUnifiedPoTabKpis,
+  filterUnifiedPoRows,
+  PoUnifiedFilterId,
+  resolvePoTabRoleGroup,
+  UnifiedPoRow,
+} from '../../utils/poUnifiedTable';
+import { UnifiedPoTabId } from '../../utils/unifiedPoWorkspace';
+import type { NotificationDeepLinkRequest } from '../../utils/notificationNavigation';
+import {
+  getPoMissingFields,
+  isPoNeedsSupplement,
+  isPoSupplementedReadyForPo,
+  isPurchaseOrderInPrStage,
+  MissingInfoFieldKey,
+} from '../../utils/poProposalWorkflow';
+import {
+  canAccountantConfirmDnttPaidNow,
+  canAccountantSignDnttNow,
+  canDirectorApproveDnttNow,
+  canDirectorApprovePoNow,
+  canSubmitDocumentForApproval,
+  isPoSubmittedForApproval,
+  isPoUnlockedForDntt,
+} from '../../utils/documentApprovals';
+import { isPoSettledOrCancelled } from '../../utils/poAddendumWorkflow';
+import {
+  canAdjustExistingPo,
+  canCancelProposalOrPo,
+  canHardDeleteCancelledRecord,
+  canHardDeleteUnlinkedOrProposedItem,
+  isLaborPoEligibleForUnder5mTncnRelief,
+  type PoAdjustmentPayload,
+} from '../../utils/poCancellationAndAdjustment';
+import {
+  canRequestPurchasingAudit,
+  canResolveDuplicatePo,
+  canSuperAdminDeleteDuplicatePaidPo,
+  getDuplicateVendorPoStats,
+} from '../../utils/poDuplicateAudit';
+import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
+import { FieldPoProposalModal } from '../FieldPoProposalModal';
+import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
+import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
+import { PoAdjustModal } from '../PoAdjustModal';
+import { PoAuditRequestModal } from '../PoAuditRequestModal';
+import { PoCancelModal } from '../PoCancelModal';
+import { PoDuplicateResolveModal } from '../PoDuplicateResolveModal';
+import {
+  PoSupplementPatch,
+  RequestMissingInfoModal,
+  SupplementMissingInfoModal,
+} from '../PoMissingInfoModal';
+import { QuickOtherExpenseModal } from '../QuickOtherExpenseModal';
+import { RowActionMenu, type RowActionItem } from '../RowActionMenu';
+import { SmartPoProposalModal } from '../SmartPoProposalModal';
+import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import { FieldAuditTriangleBadge, collectPoRowAuditLogs } from '../FieldAuditTriangleBadge';
+import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
+
+interface ProjectPurchaseOrdersTabProps {
+  project: Project;
+  allProjects?: Project[];
+  currentUser: UserAccount;
+  users?: UserAccount[];
+  partnerDirectory?: DirectoryPartner[];
+  companyLogoUrl?: string;
+  initialPrefillContractor?: ProjectContractor | null;
+  initialFocusPoId?: string | null;
+  initialFocusPaymentRequestId?: string | null;
+  quickCreatePoNonce?: number;
+  quickCreatePrNonce?: number;
+  deepLinkRequest?: NotificationDeepLinkRequest | null;
+  onConsumeDeepLink?: () => void;
+  onClearExternalTriggers?: () => void;
+  onUpsertPurchaseOrder?: (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onConvertPrToPo?: (
+    projectId: string,
+    poId: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onQuickCreatePoFromFieldProposal?: (
+    projectId: string,
+    proposalId: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onCompletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePurchaseOrderTier?: (
+    projectId: string,
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkPoInstallmentPaid?: (
+    projectId: string,
+    poId: string,
+    installmentId: string,
+    paidDate: string,
+    voucherNumber?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateLinkedContract?: (
+    projectId: string,
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: HdtcContractData;
+      hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteLinkedContract?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSkipLinkedContract?: (
+    projectId: string,
+    poId: string,
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApproveContractPrint?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnContract?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
+    | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
+  onUpsertPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    updates: UpsertPaymentRequestPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompletePaymentRequest?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApprovePaymentRequestPrint?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePaymentRequestTier?: (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPaymentRequestPaid?: (
+    projectId: string,
+    requestId: string,
+    payload: ConfirmPaymentRequestPaidPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      };
+  onJumpToExpensesTab?: () => void;
+  onCreateFieldPoProposal?: (
+    projectId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRejectFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalAdvance?: (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalByPm?: (
+    projectId: string,
+    proposalId: string,
+    decision: PmFieldProposalReviewDecision,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestFieldPoProposalSupplement?: (
+    projectId: string,
+    proposalId: string,
+    missingFields: string[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResubmitFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateThreeFlowExpense?: (
+    projectId: string,
+    payload: CreateThreeFlowExpensePayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; expense?: ExpenseItem }>
+    | { ok: boolean; error?: string; expense?: ExpenseItem };
+  onLeaderReviewOtherExpense?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantCheckTh3Docs?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'NEED_MORE_DOCS' | 'SUBMIT_DNTT_TO_DIRECTOR',
+    payload: {
+      reason?: string;
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResubmitTh3Docs?: (
+    projectId: string,
+    expenseId: string,
+    payload: { attachments: OtherExpenseAttachment[]; note?: string }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectorReviewTh3Dntt?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveOtherExpenseDntt?: (
+    projectId: string,
+    expenseId: string,
+    dntt: OtherExpenseDnttData,
+    uncAttachments: OtherExpenseAttachment[]
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onFinalizeOtherExpense?: (
+    projectId: string,
+    expenseId: string,
+    payload: {
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+      voucherNo?: string;
+      completedDate?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPoMissingInfo?: (
+    projectId: string,
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitPoSupplement?: (
+    projectId: string,
+    poId: string,
+    patch: PoSupplementPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelFieldProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelContractor?: (
+    projectId: string,
+    contractorId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveSingleContractorToPurchasing?: (
+    projectId: string,
+    contractorId: string,
+    patch?: Partial<ProjectContractor>
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onHardDeleteCancelledItem?: (
+    projectId: string,
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
+    id: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAdjustPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    payload: PoAdjustmentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPurchasingAudit?: (
+    projectId: string,
+    poId: string,
+    auditNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPoAuditValid?: (
+    projectId: string,
+    poId: string,
+    resolutionNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelDuplicatePoAudit?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectCancelDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMergeDuplicatePoAsInlineAddendum?: (
+    projectId: string,
+    duplicatePoId: string,
+    targetRootPoId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkDuplicatePosIndependent?: (
+    projectId: string,
+    poId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitInlineAddendumForDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveInlineAddendumByDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSuperAdminDeleteDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+}
+
+interface PrimaryActionSpec {
+  label: string;
+  tone: 'emerald' | 'amber' | 'slate' | 'blue';
+  onClick: () => void;
+}
+
+export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> = ({
+  project,
+  allProjects,
+  currentUser,
+  users,
+  partnerDirectory = [],
+  companyLogoUrl,
+  initialPrefillContractor,
+  initialFocusPoId,
+  initialFocusPaymentRequestId,
+  quickCreatePoNonce,
+  quickCreatePrNonce,
+  deepLinkRequest,
+  onConsumeDeepLink,
+  onClearExternalTriggers,
+  onUpsertPurchaseOrder,
+  onConvertPrToPo,
+  onQuickCreatePoFromFieldProposal,
+  onCompletePurchaseOrder,
+  onApprovePurchaseOrderTier,
+  onDeletePurchaseOrder,
+  onMarkPoInstallmentPaid,
+  onUpdateLinkedContract,
+  onCompleteLinkedContract,
+  onSkipLinkedContract,
+  onAccountantApproveContractPrint,
+  onAccountantReturnContract,
+  onCreateAdHocPaymentRequest,
+  onUpsertPaymentRequest,
+  onCompletePaymentRequest,
+  onAccountantApprovePaymentRequestPrint,
+  onApprovePaymentRequestTier,
+  onAccountantReturnPaymentRequest,
+  onConfirmPaymentRequestPaid,
+  onJumpToExpensesTab,
+  onCreateFieldPoProposal,
+  onRejectFieldPoProposal,
+  onReviewFieldPoProposalAdvance,
+  onReviewFieldPoProposalByPm,
+  onRequestFieldPoProposalSupplement,
+  onResubmitFieldPoProposal,
+  onCreateThreeFlowExpense,
+  onLeaderReviewOtherExpense,
+  onAccountantCheckTh3Docs,
+  onDirectorReviewTh3Dntt,
+  onSaveOtherExpenseDntt,
+  onFinalizeOtherExpense,
+  onRequestPoMissingInfo,
+  onSubmitPoSupplement,
+  onCancelFieldProposal,
+  onCancelPurchaseOrder,
+  onCancelContractor,
+  onApproveSingleContractorToPurchasing,
+  onHardDeleteCancelledItem,
+  onAdjustPurchaseOrder,
+  onRequestPurchasingAudit,
+  onConfirmPoAuditValid,
+  onCancelDuplicatePoAudit,
+  onDirectCancelDuplicatePo,
+  onMergeDuplicatePoAsInlineAddendum,
+  onMarkDuplicatePosIndependent,
+  onUpsertInlineAddendum,
+  onSubmitInlineAddendumForDirector,
+  onApproveInlineAddendumByDirector,
+  onCancelInlineAddendum,
+  onSuperAdminDeleteDuplicatePo,
+}) => {
+  const roleGroup = resolvePoTabRoleGroup(currentUser);
+  const isSupervisor = isSiteSupervisor(currentUser);
+  const isAccountant = roleGroup === 'ACCOUNTANT';
+  const canCreateLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
+  const canCreateOther = canCreateOtherExpense(currentUser, project);
+  const canProposeFieldPo = canCreateFieldPoProposal(currentUser, project);
+  const accountantDelegationInfo = getAccountantPoDelegationInfo(project, users);
+  const canManage = canManagePurchaseOrders(currentUser, project);
+  const canStrictEditOrDeletePo =
+    canEditOrDeletePoContract(currentUser, false, project, users) && canManage;
+  const canInitiateProposal = canInitiatePoOrAddendumProposal(currentUser);
+  const canDirectAddendum = canDirectlyCreateAddendumPo(currentUser);
+  const canEditDntt = canManagePaymentRequests(currentUser, project);
+  const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
+
+  const canApprovePlannedContractors =
+    currentUser.role === 'SUPER_ADMIN' ||
+    currentUser.role === 'PROJECT_DIRECTOR' ||
+    currentUser.role === 'PM';
+
+  const plannedDraftContractors = useMemo(() => {
+    if (!canApprovePlannedContractors) return [];
+    const linkedIds = new Set(
+      (project.purchaseOrders ?? [])
+        .filter((p) => p.status !== 'CANCELLED')
+        .map((p) => p.linkedContractorId)
+        .filter(Boolean)
+    );
+    return (project.contractors ?? []).filter(
+      (c) => c.status === 'Dự kiến' && c.name.trim() && !linkedIds.has(c.id)
+    );
+  }, [canApprovePlannedContractors, project.contractors, project.purchaseOrders]);
+
+  const [approvingContractorId, setApprovingContractorId] = useState<string | null>(null);
+  const [approvalDraftAmount, setApprovalDraftAmount] = useState<number>(0);
+  const [approvalDraftContact, setApprovalDraftContact] = useState<string>('');
+  const [approvalDraftPhone, setApprovalDraftPhone] = useState<string>('');
+  const [approvalDraftMethod, setApprovalDraftMethod] = useState<
+    'FULL_100' | 'INSTALLMENT_ADVANCE'
+  >('FULL_100');
+  const [approvalDraftAdvancePct, setApprovalDraftAdvancePct] = useState<number>(30);
+  const [approvalSubmittingId, setApprovalSubmittingId] = useState<string | null>(null);
+
+  const openInlineContractorApproval = (ctr: ProjectContractor) => {
+    setApprovingContractorId(ctr.id);
+    setApprovalDraftAmount(ctr.quotedAmount || 0);
+    setApprovalDraftContact(ctr.contactPerson ?? '');
+    setApprovalDraftPhone(ctr.contactPhone ?? '');
+    setApprovalDraftMethod(ctr.paymentMethod ?? 'FULL_100');
+    setApprovalDraftAdvancePct(
+      ctr.advancePercent && ctr.advancePercent > 0 ? ctr.advancePercent : 30
+    );
+  };
+
+  const handleConfirmApproveContractorToPurchasing = async (ctr: ProjectContractor) => {
+    if (!onApproveSingleContractorToPurchasing) return;
+    if (approvalDraftAmount <= 0) {
+      setFeedback({
+        type: 'err',
+        text: `Vui lòng nhập Giá chốt giao thầu (> 0 VNĐ) cho nhà thầu "${ctr.name}".`,
+      });
+      return;
+    }
+    setApprovalSubmittingId(ctr.id);
+    try {
+      const res = await onApproveSingleContractorToPurchasing(project.id, ctr.id, {
+        quotedAmount: approvalDraftAmount,
+        contactPerson: approvalDraftContact.trim() || undefined,
+        contactPhone: approvalDraftPhone.trim() || undefined,
+        paymentMethod: approvalDraftMethod,
+        advancePercent:
+          approvalDraftMethod === 'INSTALLMENT_ADVANCE' ? approvalDraftAdvancePct : undefined,
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể duyệt & chuyển nhà thầu sang Purchasing.',
+        });
+        return;
+      }
+      setApprovingContractorId(null);
+      setFeedback({
+        type: 'ok',
+        text: `🚀 Đã duyệt "${ctr.name}" (${formatVND(
+          approvalDraftAmount
+        )}) và chuyển sang danh sách chờ Purchasing lập PO!`,
+      });
+    } finally {
+      setApprovalSubmittingId(null);
+    }
+  };
+
+  const [activeFilter, setActiveFilter] = useState<PoUnifiedFilterId>('ALL');
+  const [paymentStatusFilter, setPaymentStatusFilter] =
+    useState<PaymentStatusFilterValue>('ALL');
+  const [onlyMyActions, setOnlyMyActions] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceSessionId, setWorkspaceSessionId] = useState(0);
+  const [workspacePoId, setWorkspacePoId] = useState<string | null>(null);
+  const [workspaceInitialTab, setWorkspaceInitialTab] =
+    useState<UnifiedPoTabId>('PO');
+  const [workspaceInstallmentId, setWorkspaceInstallmentId] =
+    useState<string | null>(null);
+  const [otherExpenseModalOpen, setOtherExpenseModalOpen] = useState(false);
+  const [prefillContractor, setPrefillContractor] =
+    useState<ProjectContractor | null>(null);
+  const [prefillFieldProposal, setPrefillFieldProposal] =
+    useState<FieldPoProposal | null>(null);
+  const [fieldProposalModalOpen, setFieldProposalModalOpen] = useState(false);
+  const [viewingProposalId, setViewingProposalId] = useState<string | null>(null);
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
+  const [rejectingProposal, setRejectingProposal] = useState<FieldPoProposal | null>(null);
+  const [rejectProposalReason, setRejectProposalReason] = useState('');
+  const [activeOtherExpenseId, setActiveOtherExpenseId] = useState<string | null>(null);
+  const [smartProposalOpen, setSmartProposalOpen] = useState(false);
+  const [proposalBasePo, setProposalBasePo] = useState<PurchaseOrder | null>(null);
+  const [requestingMissingInfoPoId, setRequestingMissingInfoPoId] = useState<string | null>(null);
+  const [supplementingPoId, setSupplementingPoId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR';
+    id: string;
+    title: string;
+    subtitle?: string;
+    amount?: number;
+  } | null>(null);
+  const [adjustingPoId, setAdjustingPoId] = useState<string | null>(null);
+  const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
+  const [resolvingDuplicatePoId, setResolvingDuplicatePoId] = useState<string | null>(null);
+  const [confirmDeleteDupPoId, setConfirmDeleteDupPoId] = useState<string | null>(null);
+  const [confirmHardDeleteKey, setConfirmHardDeleteKey] = useState<string | null>(null);
+  const [convertingPrKey, setConvertingPrKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const formatCancelDateShort = (iso?: string): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const pos = project.purchaseOrders ?? [];
+  const paymentRequests = project.paymentRequests ?? [];
+  const duplicatePoStats = useMemo(() => getDuplicateVendorPoStats(pos), [pos]);
+  const pendingAuditPos = useMemo(
+    () => pos.filter((p) => p.status !== 'CANCELLED' && p.needsPurchasingAudit),
+    [pos]
+  );
+
+  const openUnifiedWorkspace = (opts: {
+    poId?: string | null;
+    tab?: UnifiedPoTabId;
+    installmentId?: string | null;
+    contractor?: ProjectContractor | null;
+    proposal?: FieldPoProposal | null;
+  }) => {
+    setFeedback(null);
+    setWorkspacePoId(opts.poId ?? null);
+    setWorkspaceInitialTab(opts.tab ?? 'PO');
+    setWorkspaceInstallmentId(opts.installmentId ?? null);
+    setPrefillContractor(opts.contractor ?? null);
+    setPrefillFieldProposal(opts.proposal ?? null);
+    setWorkspaceSessionId((n) => n + 1);
+    setWorkspaceOpen(true);
+  };
+
+  const closeUnifiedWorkspace = () => {
+    setWorkspaceOpen(false);
+    setWorkspacePoId(null);
+    setWorkspaceInstallmentId(null);
+    setPrefillContractor(null);
+    setPrefillFieldProposal(null);
+  };
+
+  // Reset filter safely when switching role view
+  useEffect(() => {
+    setActiveFilter('ALL');
+    setOnlyMyActions(false);
+  }, [roleGroup, project.id, currentUser.id]);
+
+  // Respond to external deep-links (Overview contractor "Lập PO" or KT-02 "[PO: ...]")
+  useEffect(() => {
+    if (initialPrefillContractor) {
+      const existingLinked = pos.find(
+        (p) => p.linkedContractorId === initialPrefillContractor.id
+      );
+      if (existingLinked) {
+        openUnifiedWorkspace({ poId: existingLinked.id, tab: 'PO' });
+      } else {
+        openUnifiedWorkspace({ contractor: initialPrefillContractor, tab: 'PO' });
+      }
+      onClearExternalTriggers?.();
+    }
+  }, [initialPrefillContractor, onClearExternalTriggers, pos]);
+
+  useEffect(() => {
+    if (initialFocusPoId) {
+      const target = pos.find((p) => p.id === initialFocusPoId);
+      if (target) {
+        setActiveFilter('ALL');
+        setSearchQuery('');
+        setTimeout(() => {
+          scrollToAndHighlightDomId(`alert-target-po-${target.id}`);
+        }, 120);
+      }
+      onClearExternalTriggers?.();
+    }
+  }, [initialFocusPoId, onClearExternalTriggers, pos]);
+
+  useEffect(() => {
+    if (initialFocusPaymentRequestId) {
+      const found = paymentRequests.find((r) => r.id === initialFocusPaymentRequestId);
+      if (found) {
+        openUnifiedWorkspace({
+          poId: found.poId,
+          tab: 'DNTT',
+          installmentId: found.installmentId,
+        });
+      }
+      onClearExternalTriggers?.();
+    }
+  }, [initialFocusPaymentRequestId, onClearExternalTriggers, paymentRequests]);
+
+  // Notification Bell deep-link: immediately open 4-tier UnifiedPoWorkspaceModal (or Field Proposal / Other Expense modal)
+  const lastHandledDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkRequest || deepLinkRequest.targetTab !== 'purchaseOrders') return;
+    if (lastHandledDeepLinkNonceRef.current === deepLinkRequest.nonce) return;
+    lastHandledDeepLinkNonceRef.current = deepLinkRequest.nonce;
+
+    setOnlyMyActions(false);
+    setActiveFilter('ALL');
+    setSearchQuery('');
+
+    const entityId = deepLinkRequest.targetEntityId;
+    if (deepLinkRequest.actionKind === 'OPEN_PO_WORKSPACE' && entityId) {
+      const matchedPr = paymentRequests.find((r) => r.id === entityId);
+      const targetPo = pos.find(
+        (p) => p.id === (matchedPr ? matchedPr.poId : entityId)
+      );
+      if (targetPo) {
+        scrollToAndHighlightDomId(`alert-target-po-${targetPo.id}`);
+        if (canUserOpenPoInWorkspace(currentUser, targetPo)) {
+          openUnifiedWorkspace({
+            poId: targetPo.id,
+            tab: deepLinkRequest.targetSubTab ?? (matchedPr ? 'DNTT' : 'PO'),
+            installmentId: matchedPr?.installmentId ?? null,
+          });
+        }
+      }
+    } else if (deepLinkRequest.actionKind === 'OPEN_FIELD_PROPOSAL' && entityId) {
+      const proposal = (project.fieldPoProposals ?? []).find(
+        (p) => p.id === entityId
+      );
+      if (proposal) {
+        const linkedPo =
+          (proposal.linkedPoId
+            ? pos.find((p) => p.id === proposal.linkedPoId)
+            : undefined) ?? pos.find((p) => p.linkedFieldProposalId === proposal.id);
+        if (linkedPo) {
+          scrollToAndHighlightDomId(`alert-target-po-${linkedPo.id}`);
+          if (canUserOpenPoInWorkspace(currentUser, linkedPo)) {
+            openUnifiedWorkspace({
+              poId: linkedPo.id,
+              tab: deepLinkRequest.targetSubTab ?? 'PO',
+            });
+          }
+        } else {
+          scrollToAndHighlightDomId(`alert-target-field-proposal-${proposal.id}`);
+          setViewingProposalId(proposal.id);
+        }
+      }
+    } else if (deepLinkRequest.actionKind === 'OPEN_OTHER_EXPENSE' && entityId) {
+      if ((project.expenses ?? []).some((e) => e.id === entityId)) {
+        scrollToAndHighlightDomId(`alert-target-legacy-expense-${entityId}`);
+        setActiveOtherExpenseId(entityId);
+      }
+    } else if (entityId) {
+      const matchedContractor = (project.contractors ?? []).find(
+        (c) => c.id === entityId
+      );
+      if (matchedContractor) {
+        scrollToAndHighlightDomId(`alert-target-unlinked-ctr-${matchedContractor.id}`);
+        if (canStrictEditOrDeletePo) {
+          openUnifiedWorkspace({ contractor: matchedContractor, tab: 'PO' });
+        }
+      }
+    }
+
+    onConsumeDeepLink?.();
+  }, [
+    deepLinkRequest,
+    pos,
+    paymentRequests,
+    project.fieldPoProposals,
+    project.expenses,
+    project.contractors,
+    currentUser,
+    canStrictEditOrDeletePo,
+    onConsumeDeepLink,
+  ]);
+
+  const lastQuickPoNonceRef = useRef<number>(quickCreatePoNonce ?? 0);
+  useEffect(() => {
+    if (!quickCreatePoNonce || quickCreatePoNonce === lastQuickPoNonceRef.current) return;
+    lastQuickPoNonceRef.current = quickCreatePoNonce;
+    if (canStrictEditOrDeletePo) {
+      openCreateNew();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCreatePoNonce]);
+
+  const lastQuickPrNonceRef = useRef<number>(quickCreatePrNonce ?? 0);
+  useEffect(() => {
+    if (!quickCreatePrNonce || quickCreatePrNonce === lastQuickPrNonceRef.current) return;
+    lastQuickPrNonceRef.current = quickCreatePrNonce;
+    if (roleGroup === 'SUPERVISOR' && canProposeFieldPo && onCreateFieldPoProposal) {
+      setFieldProposalModalOpen(true);
+    } else if (
+      onUpsertPurchaseOrder &&
+      (canInitiateProposal || currentUser.role === 'PROJECT_DIRECTOR' || canStrictEditOrDeletePo)
+    ) {
+      setProposalBasePo(null);
+      setSmartProposalOpen(true);
+    } else if (canProposeFieldPo && onCreateFieldPoProposal) {
+      setFieldProposalModalOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCreatePrNonce]);
+
+  // Unified dataset for single 5-column table
+  const allRows = useMemo(
+    () => buildUnifiedPoTableRows(project, currentUser),
+    [project, currentUser]
+  );
+
+  const kpiCards = useMemo(
+    () => computeUnifiedPoTabKpis(allRows, roleGroup),
+    [allRows, roleGroup]
+  );
+
+  const myPoActionItems = useMemo(
+    () =>
+      evaluateRoleScopedTabActionItems(project, currentUser, [], undefined, users)
+        .purchaseOrders,
+    [project, currentUser, users]
+  );
+
+  useEffect(() => {
+    if (onlyMyActions && myPoActionItems.length === 0) {
+      setOnlyMyActions(false);
+    }
+  }, [onlyMyActions, myPoActionItems.length]);
+
+  const getRowMyActionReasons = (row: UnifiedPoRow): string[] => {
+    const reasons: string[] = [];
+    for (const item of myPoActionItems) {
+      if (
+        row.kind === 'PO' &&
+        row.po &&
+        ((item.entityKind === 'PO' && item.entityId === row.po.id) ||
+          (item.entityKind === 'DNTT' && item.poId === row.po.id))
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'FIELD_PROPOSAL' &&
+        row.proposal &&
+        item.entityKind === 'FIELD_PROPOSAL' &&
+        item.entityId === row.proposal.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'UNLINKED_CONTRACTOR' &&
+        row.contractor &&
+        item.entityKind === 'CONTRACTOR' &&
+        item.entityId === row.contractor.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'OTHER_EXPENSE' &&
+        row.expense &&
+        item.entityKind === 'OTHER_EXPENSE' &&
+        item.entityId === row.expense.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      }
+    }
+    return reasons;
+  };
+
+  const filteredRows = useMemo(() => {
+    const base = filterUnifiedPoRows(
+      allRows,
+      roleGroup,
+      onlyMyActions ? 'ALL' : activeFilter,
+      searchQuery
+    );
+    const statusFiltered =
+      paymentStatusFilter === 'ALL'
+        ? base
+        : base.filter((r) =>
+            paymentStatusFilter === 'PAID' ? Boolean(r.isPaid) : !r.isPaid
+          );
+    if (!onlyMyActions) return statusFiltered;
+    return statusFiltered.filter((r) => getRowMyActionReasons(r).length > 0);
+  }, [
+    allRows,
+    roleGroup,
+    activeFilter,
+    paymentStatusFilter,
+    searchQuery,
+    onlyMyActions,
+    myPoActionItems,
+  ]);
+
+  const filterTabs = useMemo(() => {
+    if (roleGroup === 'ACCOUNTANT') {
+      const waitingPayCount = allRows.filter((r) => r.isWaitingAccountantPay).length;
+      const docCheckCount = allRows.filter((r) => r.isAccountantDocCheck).length;
+      const paidCount = allRows.filter((r) => r.isPaid).length;
+      return [
+        { id: 'ALL' as const, label: `Tất cả (${allRows.length})`, hasRedDot: false },
+        {
+          id: 'ACCT_WAITING_PAY' as const,
+          label: `Chờ Kế toán đi tiền (${waitingPayCount})`,
+          hasRedDot: waitingPayCount > 0,
+        },
+        {
+          id: 'ACCT_DOC_CHECK' as const,
+          label: `Kiểm tra chứng từ hoàn ứng (${docCheckCount})`,
+          hasRedDot: false,
+        },
+        {
+          id: 'ACCT_PAID' as const,
+          label: `Đã thanh toán (${paidCount})`,
+          hasRedDot: false,
+        },
+      ];
+    }
+
+    if (roleGroup === 'SUPERVISOR') {
+      return [
+        { id: 'ALL' as const, label: `Tất cả của tôi (${allRows.length})`, hasRedDot: false },
+        {
+          id: 'LABOR' as const,
+          label: `Nhân công / Tổ thợ (${allRows.filter((r) => r.filterCategory === 'LABOR').length})`,
+          hasRedDot: false,
+        },
+        {
+          id: 'SUPPLIER' as const,
+          label: `Vật tư ngoài (${allRows.filter((r) => r.filterCategory === 'SUPPLIER').length})`,
+          hasRedDot: false,
+        },
+        {
+          id: 'OTHER_EXPENSE' as const,
+          label: `Chi phí ngoài (${allRows.filter((r) => r.filterCategory === 'OTHER_EXPENSE').length})`,
+          hasRedDot: false,
+        },
+      ];
+    }
+
+    return [
+      { id: 'ALL' as const, label: `Tất cả (${allRows.length})`, hasRedDot: false },
+      {
+        id: 'SUBCONTRACTOR' as const,
+        label: `Nhà thầu phụ (${allRows.filter((r) => r.filterCategory === 'SUBCONTRACTOR').length})`,
+        hasRedDot: false,
+      },
+      {
+        id: 'SUPPLIER' as const,
+        label: `Nhà cung cấp (${allRows.filter((r) => r.filterCategory === 'SUPPLIER').length})`,
+        hasRedDot: false,
+      },
+      {
+        id: 'LABOR' as const,
+        label: `Nhân công (${allRows.filter((r) => r.filterCategory === 'LABOR').length})`,
+        hasRedDot: false,
+      },
+      {
+        id: 'OTHER_EXPENSE' as const,
+        label: `Chi phí ngoài (${allRows.filter((r) => r.filterCategory === 'OTHER_EXPENSE').length})`,
+        hasRedDot: false,
+      },
+    ];
+  }, [allRows, roleGroup]);
+
+  const workspacePo = useMemo(
+    () => (workspacePoId ? pos.find((p) => p.id === workspacePoId) ?? null : null),
+    [workspacePoId, pos]
+  );
+  const activeOtherExpense = useMemo(
+    () =>
+      activeOtherExpenseId
+        ? (project.expenses ?? []).find((e) => e.id === activeOtherExpenseId) ?? null
+        : null,
+    [activeOtherExpenseId, project.expenses]
+  );
+  const viewingProposal = useMemo(
+    () =>
+      viewingProposalId
+        ? (project.fieldPoProposals ?? []).find((p) => p.id === viewingProposalId) ??
+          null
+        : null,
+    [viewingProposalId, project.fieldPoProposals]
+  );
+  const editingProposal = useMemo(
+    () =>
+      editingProposalId
+        ? (project.fieldPoProposals ?? []).find((p) => p.id === editingProposalId) ??
+          null
+        : null,
+    [editingProposalId, project.fieldPoProposals]
+  );
+
+  const openCreateNew = (contractor?: ProjectContractor) => {
+    if (!canStrictEditOrDeletePo) return;
+    openUnifiedWorkspace({ contractor: contractor ?? null, tab: 'PO' });
+  };
+
+  const openCreateFromProposal = (proposal: FieldPoProposal) => {
+    if (!canStrictEditOrDeletePo) return;
+    openUnifiedWorkspace({ proposal, tab: 'PO' });
+  };
+
+  const openEditPo = (
+    po: PurchaseOrder,
+    tab?: UnifiedPoTabId,
+    installmentId?: string | null
+  ) => {
+    if (!canUserOpenPoInWorkspace(currentUser, po)) return;
+    const resolvedTab = tab ?? resolveSmartInitialWorkspaceTab(po, paymentRequests);
+    openUnifiedWorkspace({
+      poId: po.id,
+      tab: resolvedTab,
+      installmentId: installmentId ?? null,
+    });
+  };
+
+  const handleDeletePo = async (poId: string) => {
+    if (!onDeletePurchaseOrder) return;
+    const targetPo = pos.find((p) => p.id === poId);
+    if (
+      targetPo?.directorApproval ||
+      paymentRequests.some((r) => r.poId === poId && Boolean(r.directorApproval))
+    ) {
+      return;
+    }
+    const isTargetPaid = Boolean(
+      targetPo &&
+        (targetPo.installments.some((i) => i.isPaid) ||
+          paymentRequests.some((r) => r.poId === poId && r.status === 'PAID'))
+    );
+    if (!canEditOrDeletePoContract(currentUser, isTargetPaid, project, users)) return;
+    const res = await onDeletePurchaseOrder(project.id, poId);
+    closeUnifiedWorkspace();
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể xóa Đơn đặt hàng (PO).',
+      });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: 'Đã xóa Đơn đặt hàng (PO) và đồng bộ lại bảng KT-02.',
+    });
+  };
+
+  const handleLeaderApproveExpense = async (exp: ExpenseItem) => {
+    if (!onLeaderReviewOtherExpense) return;
+    const res = await onLeaderReviewOtherExpense(project.id, exp.id, 'APPROVE');
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể duyệt khoản chi phí này.',
+      });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: `Đã duyệt chi phí "${exp.description}" và chuyển sang Kế toán xử lý.`,
+    });
+  };
+
+  const handleQuickConvertPrToPo = async (po: PurchaseOrder) => {
+    if (!onConvertPrToPo) {
+      openEditPo(po, 'PO');
+      return;
+    }
+    const key = `PO:${po.id}`;
+    if (convertingPrKey === key) return;
+    setConvertingPrKey(key);
+    setFeedback(null);
+    try {
+      const res = await onConvertPrToPo(project.id, po.id);
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO).',
+        });
+        return;
+      }
+      const nextPo = res.purchaseOrder ?? po;
+      setFeedback({
+        type: 'ok',
+        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Vui lòng kiểm tra Checklist 3 bước trước khi gửi duyệt.`,
+      });
+      openEditPo(nextPo, 'PO');
+    } finally {
+      setConvertingPrKey(null);
+    }
+  };
+
+  const handleQuickCreatePoFromProposal = async (proposal: FieldPoProposal) => {
+    if (!onQuickCreatePoFromFieldProposal) {
+      openCreateFromProposal(proposal);
+      return;
+    }
+    const key = `PROP:${proposal.id}`;
+    if (convertingPrKey === key) return;
+    setConvertingPrKey(key);
+    setFeedback(null);
+    try {
+      const res = await onQuickCreatePoFromFieldProposal(project.id, proposal.id);
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể tạo PO từ đề xuất công trường.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Vui lòng kiểm tra Checklist 3 bước.`,
+      });
+      if (res.purchaseOrder) {
+        openEditPo(res.purchaseOrder, 'PO');
+      }
+    } finally {
+      setConvertingPrKey(null);
+    }
+  };
+
+  const resolveRowPrimaryAction = (row: UnifiedPoRow): PrimaryActionSpec | null => {
+    if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
+      if (!canStrictEditOrDeletePo) return null;
+      return {
+        label: 'Lập PO ngay',
+        tone: 'slate',
+        onClick: () => openCreateNew(row.contractor),
+      };
+    }
+
+    if (row.kind === 'FIELD_PROPOSAL' && row.proposal) {
+      if (
+        row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+        canApproveSiteAdvance(currentUser, project) &&
+        onReviewFieldPoProposalAdvance
+      ) {
+        return {
+          label: 'Duyệt chi từ tạm ứng',
+          tone: 'emerald',
+          onClick: async () => {
+            const res = await onReviewFieldPoProposalAdvance(
+              project.id,
+              row.proposal!.id,
+              'APPROVE_ADVANCE'
+            );
+            if (!res.ok) {
+              setFeedback({
+                type: 'err',
+                text: res.error || 'Không thể duyệt chi từ tạm ứng.',
+              });
+            } else {
+              setFeedback({
+                type: 'ok',
+                text: `Đã duyệt chi ${formatVND(row.proposal!.amount)} từ tạm ứng và báo Purchasing lập PO lưu hồ sơ (không lập ĐNTT).`,
+              });
+            }
+          },
+        };
+      }
+      if (row.proposal.status === 'PENDING_PURCHASING' && canStrictEditOrDeletePo) {
+        const busy = convertingPrKey === `PROP:${row.proposal.id}`;
+        return {
+          label: busy ? 'Đang tạo PO...' : '⚡ Tạo PO',
+          tone: 'blue',
+          onClick: () => void handleQuickCreatePoFromProposal(row.proposal!),
+        };
+      }
+      return null;
+    }
+
+    if (row.kind === 'OTHER_EXPENSE' && row.expense) {
+      const exp = row.expense;
+      const wf = exp.workflowStatus;
+
+      if (isAccountant) {
+        if (wf === 'PENDING_ACCOUNTANT_DOC_CHECK') {
+          return {
+            label: 'Kiểm tra chứng từ & Lập ĐNTT',
+            tone: 'amber',
+            onClick: () => setActiveOtherExpenseId(exp.id),
+          };
+        }
+        if (
+          wf === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+          wf === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+          wf === 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+        ) {
+          return {
+            label:
+              wf === 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+                ? 'Xác nhận hạch toán'
+                : 'Xác nhận đi tiền',
+            tone: 'emerald',
+            onClick: () => setActiveOtherExpenseId(exp.id),
+          };
+        }
+        return null;
+      }
+
+      if (canLeaderApproveOtherExpense(currentUser, project, exp)) {
+        if (wf === 'PENDING_LEADER_APPROVAL' && onLeaderReviewOtherExpense) {
+          return {
+            label: 'Duyệt chi phí',
+            tone: 'emerald',
+            onClick: () => void handleLeaderApproveExpense(exp),
+          };
+        }
+        if (wf === 'PENDING_DIRECTOR_DNTT_APPROVAL') {
+          return {
+            label: 'Duyệt ĐNTT hoàn ứng',
+            tone: 'emerald',
+            onClick: () => setActiveOtherExpenseId(exp.id),
+          };
+        }
+      }
+
+      if (wf === 'NEED_MORE_DOCS' && onJumpToExpensesTab) {
+        return {
+          label: 'Bổ sung chứng từ',
+          tone: 'amber',
+          onClick: onJumpToExpensesTab,
+        };
+      }
+      return null;
+    }
+
+    // PO row
+    if (row.kind === 'PO' && row.po) {
+      const po = row.po;
+      // Bỏ qua hoàn toàn mọi nút duyệt / hoàn tất quy trình nếu PO đã thanh toán 100% (remainingAmount <= 0) hoặc đã hủy
+      if (row.isCancelled || row.isPaid || isPoSettledOrCancelled(po, paymentRequests)) {
+        return null;
+      }
+      const fin = computePoFinancials(po);
+      const contractRevStatus = getEffectiveContractReviewStatus(po);
+
+      // Accountant priorities: 1) Confirm ĐNTT payout (only after Director APPROVED), 2) Sign ĐNTT (Step 2B), 3) Approve Contract print
+      if (isAccountant) {
+        if (
+          row.pendingDntt &&
+          canConfirmPaid &&
+          canAccountantConfirmDnttPaidNow(row.pendingDntt, currentUser, project) &&
+          !(canStrictEditOrDeletePo && po.status === 'DRAFT')
+        ) {
+          return {
+            label: 'Xác nhận Đã Thanh Toán',
+            tone: 'emerald',
+            onClick: () =>
+              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
+          };
+        }
+        if (
+          row.pendingDntt &&
+          canAccountantSignDnttNow(row.pendingDntt, currentUser)
+        ) {
+          return {
+            label: '✓ Kế toán Ký duyệt ĐNTT',
+            tone: 'blue',
+            onClick: () =>
+              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
+          };
+        }
+        if (fin.needsContract && contractRevStatus === 'PENDING_ACCOUNTANT') {
+          return {
+            label: 'Duyệt in Hợp đồng',
+            tone: 'amber',
+            onClick: () => openEditPo(po, 'CONTRACT'),
+          };
+        }
+        if (!canStrictEditOrDeletePo) {
+          return null;
+        }
+      }
+
+      if (currentUser.role === 'SUPER_ADMIN') {
+        const dnttNeedingDirector = paymentRequests.find(
+          (pr) => pr.poId === po.id && canDirectorApproveDnttNow(pr, currentUser)
+        );
+        if (dnttNeedingDirector) {
+          return {
+            label: '✓ Giám đốc Duyệt ĐNTT (APPROVED)',
+            tone: 'emerald',
+            onClick: () =>
+              openEditPo(po, 'DNTT', dnttNeedingDirector.installmentId),
+          };
+        }
+        if (canDirectorApprovePoNow(po, currentUser)) {
+          return {
+            label: 'Duyệt PO',
+            tone: 'emerald',
+            onClick: () => openEditPo(po, 'PO'),
+          };
+        }
+      }
+
+      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chuyển PR -> ⚡ Tạo PO, 2) Kiểm tra Checklist 3 bước & Gửi duyệt PO, 3) Hợp đồng, 4) ĐNTT
+      if (canSubmitDocumentForApproval(currentUser, project, users)) {
+        if (
+          po.status === 'DRAFT' &&
+          !po.directorApproval &&
+          !isPoSubmittedForApproval(po) &&
+          !isPoNeedsSupplement(po)
+        ) {
+          if (isPurchaseOrderInPrStage(po, paymentRequests)) {
+            const busy = convertingPrKey === `PO:${po.id}`;
+            return {
+              label: busy ? 'Đang tạo PO...' : '⚡ Tạo PO',
+              tone: 'blue',
+              onClick: () => void handleQuickConvertPrToPo(po),
+            };
+          }
+          return {
+            label: 'Kiểm tra & Gửi duyệt PO',
+            tone: 'amber',
+            onClick: () => openEditPo(po, 'PO'),
+          };
+        }
+        if (doesPoRequirePendingContractAction(po, paymentRequests)) {
+          return {
+            label:
+              contractRevStatus === 'RETURNED_TO_PURCHASING'
+                ? 'Sửa Hợp đồng'
+                : 'Gửi Hợp đồng',
+            tone: 'amber',
+            onClick: () => openEditPo(po, 'CONTRACT'),
+          };
+        }
+        if (
+          !po.isPaidFromAdvance &&
+          isPoUnlockedForDntt(po) &&
+          row.draftDntt &&
+          !row.draftDntt.directorApproval &&
+          canEditDntt
+        ) {
+          return {
+            label: 'Gửi ĐNTT',
+            tone: 'blue',
+            onClick: () => openEditPo(po, 'DNTT', row.draftDntt!.installmentId),
+          };
+        }
+      }
+
+      return null;
+    }
+
+    return null;
+  };
+
+  const renderPrimaryButtonClass = (tone: PrimaryActionSpec['tone']) => {
+    switch (tone) {
+      case 'emerald':
+        return 'hud-btn-emerald text-white';
+      case 'amber':
+        return 'hud-btn-amber text-white';
+      case 'blue':
+        return 'hud-btn-blue3d text-white';
+      default:
+        return 'hud-btn-blue3d text-white';
+    }
+  };
+
+  const renderChecklistSteps = (row: UnifiedPoRow) => {
+    const steps = row.purchasingStep.steps;
+    if (!steps || steps.length === 0) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1 mt-1 text-[11px] font-medium">
+        {steps.map((step, idx) => (
+          <React.Fragment key={step.label}>
+            {idx > 0 && <span className="text-slate-300">→</span>}
+            <span
+              className={`inline-flex items-center gap-0.5 ${
+                step.state === 'done'
+                  ? 'text-emerald-700 font-semibold'
+                  : step.state === 'returned'
+                  ? 'text-rose-700 font-semibold'
+                  : step.state === 'na'
+                  ? 'text-slate-400'
+                  : 'text-slate-600'
+              }`}
+            >
+              {step.state === 'done' ? (
+                <Check className="w-3 h-3 shrink-0" />
+              ) : step.state === 'na' ? null : (
+                <Circle className="w-2.5 h-2.5 shrink-0 opacity-60" />
+              )}
+              <span>{step.label}</span>
+            </span>
+          </React.Fragment>
+        ))}
+      </div>
+    );
+  };
+
+  const headerTitle = isSupervisor
+    ? 'Đặt hàng (PO) Tổ thợ, Vật tư ngoài & Chi phí'
+    : 'Đặt hàng (PO), Hợp đồng & Đề nghị thanh toán';
+
+  return (
+    <div className="space-y-4" data-testid="project-purchase-orders-tab">
+      {/* Top Header Row: Game Strategy HUD Bar + 3D Glossy Action Buttons */}
+      <div className="hud-header-bar rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-base sm:text-lg font-extrabold text-white tracking-tight">
+          {headerTitle}
+        </h3>
+
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {/* Đã gom toàn bộ nút + Lập PO / + Đề xuất PO / + Chi phí ngoài vào nút + Tạo mới góc dưới bên trái */}
+          {(roleGroup === 'MANAGEMENT' || roleGroup === 'ACCOUNTANT') && onJumpToExpensesTab && (
+            <button
+              type="button"
+              data-testid="jump-to-kt02-btn"
+              onClick={onJumpToExpensesTab}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <span>Bảng KT-02</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isAccountant && accountantDelegationInfo.isDelegated && (
+        <div
+          data-testid="accountant-po-delegation-banner"
+          className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="font-semibold">
+            Đang mở quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT &amp; yêu cầu BỔ SUNG ({accountantDelegationInfo.reasonLabel}).
+          </span>
+          <span className="text-[11px] text-emerald-800">
+            Quy trình 2 chặng: ① PO (Chốt &amp; Gửi duyệt → Giám đốc APPROVED) → ② ĐNTT (Purchasing ký → Kế toán ký → Giám đốc APPROVED → Kế toán Xác nhận Đã Thanh Toán).
+          </span>
+        </div>
+      )}
+
+      {pendingAuditPos.length > 0 &&
+        (currentUser.role === 'PURCHASING' ||
+          (currentUser.role === 'ACCOUNTANT' &&
+            accountantDelegationInfo.isDelegated)) && (
+        <div
+          data-testid="po-pending-audit-banner"
+          className="rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-xs text-orange-950 flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="space-y-0.5">
+            <div className="font-extrabold text-orange-950 flex items-center gap-1.5">
+              <span>🔍 Có {pendingAuditPos.length} PO đang chờ Purchasing kiểm tra bất thường / nghi ngờ trùng lặp</span>
+            </div>
+            <p className="text-[11px] text-orange-900">
+              Bấm trực tiếp vào từng PO bên dưới để mở khung đối chiếu và xác nhận hợp lệ hoặc hủy bỏ PO trùng lặp.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {pendingAuditPos.map((auditPo) => (
+              <button
+                key={auditPo.id}
+                type="button"
+                data-testid={`po-pending-audit-chip-${auditPo.id}`}
+                onClick={() => openEditPo(auditPo, 'PO')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <span>{auditPo.poNumber}</span>
+                <span className="opacity-85">· {auditPo.partnerName}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 4 Clean Horizontal Stat KPI Cards */}
+      <div
+        data-testid="po-4kpi-strip"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+      >
+        {kpiCards.map((card) => {
+          const valColor =
+            card.valueTone === 'amber'
+              ? 'text-amber-600'
+              : card.valueTone === 'emerald'
+              ? 'text-emerald-600'
+              : card.valueTone === 'sky'
+              ? 'text-blue-600'
+              : 'text-slate-900';
+          return (
+            <div
+              key={card.id}
+              data-testid={`po-kpi-${card.id}`}
+              className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col justify-between"
+            >
+              <span className="text-xs font-medium text-slate-500">{card.label}</span>
+              <span
+                className={`font-mono-tabular text-lg font-bold mt-1.5 tracking-tight ${valColor}`}
+              >
+                {card.valueText}
+              </span>
+              {card.subText && (
+                <span className="text-[11px] text-slate-400 mt-0.5">{card.subText}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Feedback Banner (only on user action result) */}
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+            feedback.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-700'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Đóng thông báo"
+            className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Danh sách Nhà thầu dự kiến (Chưa chuyển Purchasing) — CHỈ hiện cho PM / GĐDA / Giám đốc */}
+      {canApprovePlannedContractors &&
+        plannedDraftContractors.length > 0 &&
+        onApproveSingleContractorToPurchasing && (
+          <div
+            data-testid="planned-contractors-approval-panel"
+            className="rounded-xl border border-indigo-200 bg-indigo-50/60 overflow-hidden shadow-xs"
+          >
+            <div className="px-4 py-2.5 bg-indigo-100/70 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-700 text-white text-[11px] font-bold">
+                  📋 Dự kiến ({plannedDraftContractors.length})
+                </span>
+                <span className="text-xs font-bold text-indigo-950">
+                  Nhà thầu phụ dự kiến (Chưa chuyển Purchasing)
+                </span>
+              </div>
+              <span className="text-[11px] text-indigo-800">
+                Purchasing chưa thấy danh sách này cho đến khi PM / GĐDA / Giám đốc bấm Duyệt từng dòng
+              </span>
+            </div>
+
+            <div className="divide-y divide-indigo-100 bg-white">
+              {plannedDraftContractors.map((ctr, idx) => {
+                const isExpanded = approvingContractorId === ctr.id;
+                const isSubmitting = approvalSubmittingId === ctr.id;
+                return (
+                  <div key={ctr.id} className="px-4 py-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-mono-tabular font-bold text-slate-400">
+                            #{idx + 1}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900">
+                            {ctr.name}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-[10px] font-bold text-indigo-800">
+                            📋 Dự kiến (Chưa chuyển Purchasing)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Hạng mục: <strong className="text-slate-800">{ctr.trade || 'Thầu phụ dự kiến'}</strong>
+                          {ctr.note ? ` · ${ctr.note}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="text-right">
+                          <p className="text-[10px] font-medium text-slate-500">
+                            Giá dự kiến (Đã VAT)
+                          </p>
+                          <p className="text-xs font-mono-tabular font-bold text-slate-900">
+                            {formatVND(ctr.quotedAmount || 0)}
+                          </p>
+                        </div>
+
+                        {!isExpanded ? (
+                          <button
+                            type="button"
+                            data-testid={`po-approve-planned-ctr-${ctr.id}`}
+                            onClick={() => openInlineContractorApproval(ctr)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer shadow-xs whitespace-nowrap"
+                          >
+                            <Rocket className="w-3.5 h-3.5" />
+                            <span>🚀 Duyệt &amp; Chuyển Purchasing</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setApprovingContractorId(null)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Đóng</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                        <p className="text-[11px] font-bold text-blue-900">
+                          Xác nhận giá chốt sau đàm phán &amp; chuyển Purchasing lập PO:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Giá chốt giao thầu (VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              value={approvalDraftAmount}
+                              onChangeValue={setApprovalDraftAmount}
+                              className="w-full rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-right font-mono-tabular text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Người liên hệ
+                            </label>
+                            <input
+                              type="text"
+                              value={approvalDraftContact}
+                              onChange={(e) => setApprovalDraftContact(e.target.value)}
+                              placeholder="VD: Anh Hùng - Đại diện"
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              SĐT liên hệ
+                            </label>
+                            <input
+                              type="tel"
+                              value={approvalDraftPhone}
+                              onChange={(e) => setApprovalDraftPhone(e.target.value)}
+                              placeholder="VD: 0909 123 456"
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Điều kiện thanh toán
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={approvalDraftMethod}
+                                onChange={(e) =>
+                                  setApprovalDraftMethod(
+                                    e.target.value as 'FULL_100' | 'INSTALLMENT_ADVANCE'
+                                  )
+                                }
+                                className="flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="FULL_100">Thanh toán 100%</option>
+                                <option value="INSTALLMENT_ADVANCE">Tạm ứng (%)</option>
+                              </select>
+                              {approvalDraftMethod === 'INSTALLMENT_ADVANCE' && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={100}
+                                  value={approvalDraftAdvancePct}
+                                  onChange={(e) =>
+                                    setApprovalDraftAdvancePct(
+                                      Math.min(100, Math.max(1, Number(e.target.value) || 0))
+                                    )
+                                  }
+                                  className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-right font-mono-tabular text-xs font-bold text-slate-900"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => setApprovingContractorId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => void handleConfirmApproveContractorToPurchasing(ctr)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shadow-xs"
+                          >
+                            <Rocket className="w-3.5 h-3.5" />
+                            <span>
+                              {isSubmitting
+                                ? 'Đang chuyển Purchasing...'
+                                : 'Xác nhận chuyển Purchasing lập PO'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+      {/* Main Unified Container: Cool-Slate HUD Surface + Rounded Status Tabs + Crisp List */}
+      <div className="hud-surface-cool overflow-hidden">
+        {/* Single-Row Excel-Style Filter Bar & Quick Search */}
+        <ExcelStyleFilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Tìm đối tác, nội dung hoặc số PO..."
+          searchTestId="po-unified-search-input"
+          partnerOptions={filterTabs.map((t) => ({
+            id: t.id,
+            label: t.label,
+            hasRedDot: t.hasRedDot,
+          }))}
+          selectedPartnerId={activeFilter}
+          onSelectPartnerId={(id) => setActiveFilter(id as PoUnifiedFilterId)}
+          paymentStatus={paymentStatusFilter}
+          onSelectPaymentStatus={setPaymentStatusFilter}
+          onlyMyActions={onlyMyActions}
+          myActionsCount={myPoActionItems.length}
+          onToggleOnlyMyActions={(next) => {
+            setOnlyMyActions(next);
+            if (next) setActiveFilter('ALL');
+          }}
+          testIdPrefix="po-excel-filter"
+        />
+
+        {/* Empty State */}
+        {filteredRows.length === 0 ? (
+          <div className="py-12 px-6 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-700">
+              Không có hồ sơ PO, Hợp đồng hoặc Chi phí ngoài nào phù hợp.
+            </p>
+            <p className="text-xs text-slate-500">
+              {searchQuery
+                ? 'Thử xóa từ khóa tìm kiếm hoặc chuyển sang tab Tất cả.'
+                : 'Bấm nút tạo mới ở góc trên bên phải để lập Đơn đặt hàng (PO) hoặc đề xuất chi phí.'}
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Desktop: Flat 2-Column Direct-Click Table */}
+            <div className="hidden lg:block overflow-x-auto bg-white">
+              <table
+                data-testid="po-unified-2col-table"
+                className="w-full text-left border-collapse text-xs"
+              >
+                <thead className="bg-[#f1f5f9] border-b border-slate-300/80 text-[11px] font-bold text-slate-600">
+                  <tr>
+                    <th className="py-3 px-4 w-[58%]">
+                      Đối tác &amp; Lĩnh vực thi công
+                    </th>
+                    <th className="py-3 px-4 w-[42%]">
+                      Tình trạng Đặt hàng
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map((row) => {
+                    const po = row.kind === 'PO' ? row.po : undefined;
+                    const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
+                    const ctr = row.kind === 'UNLINKED_CONTRACTOR' ? row.contractor : undefined;
+                    const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
+                    const isDraftProposal =
+                      po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
+                      po.status === 'DRAFT';
+                    const isNeedsInfo = isPoNeedsSupplement(po);
+                    const missingCount = getPoMissingFields(po).length;
+                    const isReadyForPo =
+                      isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                    const isPrStageRow = Boolean(
+                      po && po.status !== 'CANCELLED' && isPurchaseOrderInPrStage(po, paymentRequests)
+                    );
+                    const isIssuedDraftPo = Boolean(
+                      po &&
+                        !isPrStageRow &&
+                        po.status === 'DRAFT' &&
+                        !po.directorApproval &&
+                        !isPoSubmittedForApproval(po)
+                    );
+                    const isPropWaitingPm = Boolean(
+                      prop &&
+                        (prop.status === 'PENDING_PM_APPROVAL' ||
+                          prop.status === 'PENDING_PM_ADVANCE_APPROVAL')
+                    );
+                    const isPropPmRevision = prop?.status === 'PM_REVISION_REQUESTED';
+                    const isPropNeedsSupp = prop?.status === 'NEEDS_SUPPLEMENT';
+                    const isPropApprovedWaitingPo = prop?.status === 'PENDING_PURCHASING';
+
+                    const handleRowClick = () => {
+                      if (po) {
+                        openEditPo(po);
+                        return;
+                      }
+                      if (prop) {
+                        setViewingProposalId(prop.id);
+                        return;
+                      }
+                      if (ctr && ctr.status === 'Đã hủy bỏ') {
+                        return;
+                      }
+                      if (row.kind === 'OTHER_EXPENSE' && row.expense) {
+                        setActiveOtherExpenseId(row.expense.id);
+                        return;
+                      }
+                      primaryAction?.onClick();
+                    };
+
+                    const isCancelledRow = Boolean(row.isCancelled);
+                    const canCancelThisRow = Boolean(
+                      !isCancelledRow &&
+                        ((po &&
+                          onCancelPurchaseOrder &&
+                          canCancelProposalOrPo(currentUser, project, {
+                            kind: 'PO',
+                            po,
+                            paidAmount: row.paidAmount,
+                          })) ||
+                          (prop &&
+                            onCancelFieldProposal &&
+                            canCancelProposalOrPo(currentUser, project, {
+                              kind: 'PROPOSAL',
+                              proposal: prop,
+                            })) ||
+                          (ctr &&
+                            onCancelContractor &&
+                            canCancelProposalOrPo(currentUser, project, {
+                              kind: 'CONTRACTOR',
+                              contractor: ctr,
+                            })))
+                    );
+                    const canAdjustThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onAdjustPurchaseOrder &&
+                        canAdjustExistingPo(currentUser, po)
+                    );
+                    const needsUnder5mTncnFix = Boolean(
+                      canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
+                    );
+                    const canHardDeleteThisRow = Boolean(
+                      onHardDeleteCancelledItem &&
+                        ((isCancelledRow &&
+                          po &&
+                          canHardDeleteCancelledRecord(currentUser, 'CANCELLED')) ||
+                          (ctr &&
+                            canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                              kind: 'CONTRACTOR',
+                              contractor: ctr,
+                            })) ||
+                          (prop &&
+                            canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                              kind: 'PROPOSAL',
+                              proposal: prop,
+                            })))
+                    );
+                    const hardDeleteKey = po
+                      ? `PO:${po.id}`
+                      : prop
+                      ? `PROPOSAL:${prop.id}`
+                      : ctr
+                      ? `CONTRACTOR:${ctr.id}`
+                      : '';
+                    const dupVendorPoCount =
+                      !isCancelledRow && po
+                        ? duplicatePoStats.getDuplicateCountForPo(po)
+                        : 0;
+                    const canRequestAuditThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onRequestPurchasingAudit &&
+                        canRequestPurchasingAudit(currentUser, po)
+                    );
+                    const canSuperAdminDeleteDupThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onSuperAdminDeleteDuplicatePo &&
+                        canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
+                    );
+
+                    const myReasons = getRowMyActionReasons(row);
+                    const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+
+                    return (
+                      <tr
+                        key={row.id}
+                        id={row.domId}
+                        data-testid={`po-unified-row-${row.id}`}
+                        onClick={handleRowClick}
+                        className={`group align-middle transition-colors cursor-pointer ${
+                          isCancelledRow
+                            ? 'bg-slate-50/90 opacity-65 hover:opacity-90'
+                            : isMyActionRow
+                            ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                            : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        {/* Col 1: Đối tác & Lĩnh vực thi công */}
+                        <td className="py-3.5 px-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              data-testid={`po-row-partner-${row.id}`}
+                              className={`font-bold text-[13px] ${
+                                isCancelledRow
+                                  ? 'text-slate-500 line-through'
+                                  : 'text-slate-900 group-hover:text-blue-600 group-hover:underline'
+                              }`}
+                            >
+                              {row.partnerName}
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-500">
+                              · {row.categoryLabel}
+                            </span>
+                            {isMyActionRow && (
+                              <span
+                                data-testid={`po-my-action-badge-${row.id}`}
+                                title={myReasons.join(' • ')}
+                                className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                              >
+                                🔴 Việc của bạn: {myReasons[0]}
+                                {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
+                              </span>
+                            )}
+                            {isCancelledRow && (
+                              <span
+                                data-testid={`row-cancelled-badge-${row.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800"
+                              >
+                                ĐÃ HỦY BỎ
+                              </span>
+                            )}
+                            {!isCancelledRow && dupVendorPoCount >= 2 && (
+                              <>
+                                <span
+                                  data-testid={`po-duplicate-vendor-badge-${row.id}`}
+                                  title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${row.partnerName}"`}
+                                  className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
+                                >
+                                  ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                                </span>
+                                {po &&
+                                  (onDirectCancelDuplicatePo ||
+                                    onMergeDuplicatePoAsInlineAddendum ||
+                                    onMarkDuplicatePosIndependent) &&
+                                  canResolveDuplicatePo(currentUser, po, project, users) && (
+                                    <button
+                                      type="button"
+                                      data-testid={`po-resolve-duplicate-btn-${row.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setResolvingDuplicatePoId(po.id);
+                                      }}
+                                      title="Mở bảng xử lý trùng PO (Hủy bỏ, Gộp thành Phụ lục phát sinh, hoặc Xác nhận 2 PO độc lập)"
+                                      className="inline-flex items-center gap-1 rounded border border-orange-600 bg-orange-600 hover:bg-orange-700 px-1.5 py-0.5 text-[10px] font-extrabold text-white shadow-xs cursor-pointer transition-colors"
+                                    >
+                                      🛠️ Xử lý trùng
+                                    </button>
+                                  )}
+                              </>
+                            )}
+                            {!isCancelledRow &&
+                              po &&
+                              (po.inlineAddendums?.filter((a) => a.status === 'APPROVED')
+                                .length ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`po-inline-addendum-badge-${row.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditPo(po, 'ADDENDUMS');
+                                  }}
+                                  title="Mở Thẻ ④ Phát sinh & Phụ lục HĐ"
+                                  className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer transition-colors"
+                                >
+                                  +
+                                  {
+                                    po.inlineAddendums!.filter(
+                                      (a) => a.status === 'APPROVED'
+                                    ).length
+                                  }{' '}
+                                  Phụ lục / PS
+                                </button>
+                              )}
+                            {!isCancelledRow && po?.needsPurchasingAudit && (
+                              <span
+                                data-testid={`po-needs-audit-badge-${row.id}`}
+                                title={`Yêu cầu từ ${po.auditRequestedBy || 'Quản lý'}: ${po.auditNote || ''}`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                              >
+                                🔍 Cần Purchasing kiểm tra
+                              </span>
+                            )}
+                            {!isCancelledRow &&
+                              po &&
+                              !po.needsPurchasingAudit &&
+                              po.auditStatus === 'VERIFIED_VALID' && (
+                                <span
+                                  data-testid={`po-audit-valid-badge-${row.id}`}
+                                  title={`Purchasing ${po.auditResolvedBy || ''} xác nhận hợp lệ: ${po.auditResolvedNote || ''}`}
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                >
+                                  ✓ Đã kiểm tra hợp lệ
+                                </span>
+                              )}
+                            {!isCancelledRow && isPropWaitingPm && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                Chờ PM phê duyệt
+                              </span>
+                            )}
+                            {!isCancelledRow && isPropPmRevision && (
+                              <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                                ↩ PM yêu cầu sửa lại
+                              </span>
+                            )}
+                            {!isCancelledRow && isPropNeedsSupp && (
+                              <span className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
+                              </span>
+                            )}
+                            {!isCancelledRow && isPropApprovedWaitingPo && (
+                              <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                                PM đã duyệt — Chờ lập PO
+                              </span>
+                            )}
+                            {!isCancelledRow && isNeedsInfo && (
+                              <span
+                                data-testid={`po-needs-supplement-badge-${row.id}`}
+                                className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800"
+                              >
+                                ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
+                              </span>
+                            )}
+                            {!isCancelledRow && !isNeedsInfo && isPrStageRow && isReadyForPo && (
+                              <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                                PR · Đã bổ sung — Chờ ⚡ Tạo PO
+                              </span>
+                            )}
+                            {!isCancelledRow && !isNeedsInfo && isPrStageRow && !isReadyForPo && (
+                              <span className="inline-flex items-center rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                                {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
+                              </span>
+                            )}
+                            {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                PO · Chờ Checklist 3 bước
+                              </span>
+                            )}
+                            {po?.isAddendum && (
+                              <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                PO phát sinh
+                              </span>
+                            )}
+                            {!isCancelledRow && po && (po.revision ?? 0) > 0 && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                Rev.{String(po.revision).padStart(2, '0')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+                            <span className={`font-mono-tabular ${isCancelledRow ? 'line-through' : ''}`}>
+                              {row.codeLine}
+                            </span>
+                            <span>·</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-mono-tabular font-semibold ${
+                                isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-700'
+                              }`}
+                            >
+                              <span>{formatVND(row.totalAmount)}</span>
+                              {po && (
+                                <FieldAuditTriangleBadge
+                                  logs={collectPoRowAuditLogs(po, paymentRequests)}
+                                  users={users}
+                                  titleHint="Lịch sử điều chỉnh"
+                                  testId={`po-row-audit-pin-${row.id}`}
+                                />
+                              )}
+                            </span>
+                          </div>
+                          <div className={`text-xs mt-0.5 line-clamp-1 ${isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-600'}`}>
+                            {row.scopeText}
+                          </div>
+                          {isCancelledRow && row.cancelMeta && (
+                            <div
+                              data-testid={`row-cancel-trace-${row.id}`}
+                              className="mt-1.5 rounded-md border border-rose-200 bg-rose-50/80 px-2 py-1 text-[11px] text-rose-900"
+                            >
+                              <strong>Người hủy:</strong> {row.cancelMeta.byName}
+                              {' · '}
+                              <strong>Ngày hủy:</strong> {formatCancelDateShort(row.cancelMeta.at)}
+                              {' · '}
+                              <strong>Lý do:</strong> {row.cancelMeta.reason}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Col 2: Tình trạng Đặt hàng ([PO] -> [HĐ] -> [ĐNTT]) + Nút thao tác góc phải */}
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              {isCancelledRow ? (
+                                <div className="text-xs font-semibold text-rose-800">
+                                  Đã hủy bỏ · Không tính vào ngân sách / cảnh báo
+                                </div>
+                              ) : po ? (
+                                <ThreeStepPoProgress
+                                  po={po}
+                                  paymentRequests={paymentRequests}
+                                  forceFullPaid={row.isPaid}
+                                  stampTestId={`po-paid-stamp-${row.id}`}
+                                />
+                              ) : (
+                                <div className="space-y-1">
+                                  {!row.isPaid && (
+                                    <div className="text-xs font-semibold text-slate-800">
+                                      {row.purchasingStep.statusText}
+                                    </div>
+                                  )}
+                                  {renderChecklistSteps(row)}
+                                  {row.isPaid ? (
+                                    <PaymentStatusStamp
+                                      mode="PAID_FULL"
+                                      paidDate={
+                                        row.expense?.accountantCompletedAt ||
+                                        row.expense?.directorDnttApprovedAt ||
+                                        row.expense?.date
+                                      }
+                                      testId={`po-paid-stamp-${row.id}`}
+                                    />
+                                  ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
+                                    <PaymentStatusStamp
+                                      mode="PARTIAL"
+                                      paidDate={row.expense?.date}
+                                      testId={`po-partial-stamp-${row.id}`}
+                                    />
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                      {row.accountantStep.statusText}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* 1 nút hành động chính của đúng vai trò + 1 menu ⋯ gom các thao tác phụ */}
+                            {(() => {
+                              const rowPrimaryCta = resolveRowPrimaryAction(row);
+                              const overflowItems: RowActionItem[] = [];
+                              if (canAdjustThisRow && po) {
+                                overflowItems.push({
+                                  id: 'adjust',
+                                  label: needsUnder5mTncnFix
+                                    ? 'Điều chỉnh TNCN 0%'
+                                    : 'Điều chỉnh',
+                                  icon: <Pencil className="w-3.5 h-3.5" />,
+                                  tone: needsUnder5mTncnFix ? 'warning' : 'default',
+                                  onClick: () => setAdjustingPoId(po.id),
+                                });
+                              }
+                              if (
+                                !isCancelledRow &&
+                                dupVendorPoCount >= 2 &&
+                                po &&
+                                (onDirectCancelDuplicatePo ||
+                                  onMergeDuplicatePoAsInlineAddendum ||
+                                  onMarkDuplicatePosIndependent) &&
+                                canResolveDuplicatePo(currentUser, po, project, users)
+                              ) {
+                                overflowItems.push({
+                                  id: 'resolve-dup',
+                                  label: 'Xử lý trùng PO',
+                                  tone: 'warning',
+                                  onClick: () => setResolvingDuplicatePoId(po.id),
+                                });
+                              }
+                              if (canRequestAuditThisRow && po) {
+                                overflowItems.push({
+                                  id: 'request-audit',
+                                  label: po.needsPurchasingAudit
+                                    ? 'Cập nhật kiểm tra trùng'
+                                    : 'Yêu cầu kiểm tra trùng',
+                                  tone: po.needsPurchasingAudit ? 'warning' : 'default',
+                                  onClick: () => setAuditRequestPoId(po.id),
+                                });
+                              }
+                              if (canCancelThisRow) {
+                                overflowItems.push({
+                                  id: 'cancel',
+                                  label: 'Hủy bỏ',
+                                  icon: <Ban className="w-3.5 h-3.5" />,
+                                  tone: 'danger',
+                                  onClick: () => {
+                                    if (po) {
+                                      setCancelTarget({
+                                        kind: 'PO',
+                                        id: po.id,
+                                        title: `${po.poNumber} — ${po.partnerName}`,
+                                        subtitle: po.workScope,
+                                        amount: row.totalAmount,
+                                      });
+                                    } else if (prop) {
+                                      setCancelTarget({
+                                        kind: 'PROPOSAL',
+                                        id: prop.id,
+                                        title: prop.partnerName,
+                                        subtitle: prop.workScope,
+                                        amount: row.totalAmount,
+                                      });
+                                    } else if (ctr) {
+                                      setCancelTarget({
+                                        kind: 'CONTRACTOR',
+                                        id: ctr.id,
+                                        title: ctr.name,
+                                        subtitle: ctr.trade || row.scopeText,
+                                        amount: row.totalAmount,
+                                      });
+                                    }
+                                  },
+                                });
+                              }
+                              if (canSuperAdminDeleteDupThisRow && po) {
+                                overflowItems.push({
+                                  id: 'delete-dup',
+                                  label: 'Xóa dòng trùng',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  tone: 'danger',
+                                  onClick: () => setConfirmDeleteDupPoId(po.id),
+                                });
+                              }
+                              if (canHardDeleteThisRow && hardDeleteKey) {
+                                overflowItems.push({
+                                  id: 'hard-delete',
+                                  label: isCancelledRow ? 'Xóa hẳn dòng đã hủy' : 'Xóa hẳn',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  tone: 'danger',
+                                  onClick: () => setConfirmHardDeleteKey(hardDeleteKey),
+                                });
+                              }
+
+                              if (
+                                !rowPrimaryCta &&
+                                overflowItems.length === 0 &&
+                                confirmDeleteDupPoId !== po?.id &&
+                                confirmHardDeleteKey !== hardDeleteKey
+                              ) {
+                                return null;
+                              }
+
+                              return (
+                                <div
+                                  className="shrink-0 flex items-center gap-1.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {po && confirmDeleteDupPoId === po.id ? (
+                                    <div className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteDupPoId(null)}
+                                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                                      >
+                                        Thôi
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid={`confirm-delete-dup-po-btn-${row.id}`}
+                                        onClick={async () => {
+                                          if (!onSuperAdminDeleteDuplicatePo) return;
+                                          const res = await onSuperAdminDeleteDuplicatePo(
+                                            project.id,
+                                            po.id,
+                                            'Giám đốc xóa dòng PO trùng lặp'
+                                          );
+                                          setConfirmDeleteDupPoId(null);
+                                          if (!res.ok) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text:
+                                                res.error || 'Không thể xóa dòng trùng này.',
+                                            });
+                                          } else {
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `Đã xóa dòng trùng ${po.poNumber} (${po.partnerName}) và cập nhật tổng chi phí KT-02.`,
+                                            });
+                                          }
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        Xác nhận xóa
+                                      </button>
+                                    </div>
+                                  ) : hardDeleteKey && confirmHardDeleteKey === hardDeleteKey ? (
+                                    <div className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmHardDeleteKey(null)}
+                                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                                      >
+                                        Thôi
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid={`confirm-hard-delete-cancelled-${row.id}`}
+                                        onClick={async () => {
+                                          if (!onHardDeleteCancelledItem) return;
+                                          const kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR' = po
+                                            ? 'PO'
+                                            : prop
+                                            ? 'PROPOSAL'
+                                            : 'CONTRACTOR';
+                                          const id = po ? po.id : prop ? prop.id : ctr!.id;
+                                          const res = await onHardDeleteCancelledItem(
+                                            project.id,
+                                            kind,
+                                            id
+                                          );
+                                          setConfirmHardDeleteKey(null);
+                                          if (!res.ok) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text: res.error || 'Không thể xóa hẳn mục này.',
+                                            });
+                                          } else {
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `Đã xóa hẳn "${row.partnerName}" khỏi hệ thống.`,
+                                            });
+                                          }
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                                      >
+                                        Xóa hẳn
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {rowPrimaryCta && (
+                                        <button
+                                          type="button"
+                                          data-testid={`po-row-primary-cta-${row.id}`}
+                                          onClick={rowPrimaryCta.onClick}
+                                          className={`relative inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap cursor-pointer ${renderPrimaryButtonClass(
+                                            rowPrimaryCta.tone
+                                          )}`}
+                                        >
+                                          {rowPrimaryCta.label}
+                                          {isMyActionRow && (
+                                            <span
+                                              aria-hidden="true"
+                                              className="ml-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white shrink-0"
+                                            />
+                                          )}
+                                        </button>
+                                      )}
+                                      <RowActionMenu
+                                        items={overflowItems}
+                                        testId={`po-row-menu-${row.id}`}
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Responsive Direct-Click Card View */}
+            <div className="lg:hidden divide-y divide-slate-200">
+              {filteredRows.map((row) => {
+                const po = row.kind === 'PO' ? row.po : undefined;
+                const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
+                const ctr = row.kind === 'UNLINKED_CONTRACTOR' ? row.contractor : undefined;
+                const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
+                const rowPrimaryCta = !row.isCancelled ? resolveRowPrimaryAction(row) : null;
+                const isDraftProposal =
+                  po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
+                  po.status === 'DRAFT';
+                const isNeedsInfo = isPoNeedsSupplement(po);
+                const missingCount = getPoMissingFields(po).length;
+                const isReadyForPo =
+                  isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                const isPrStageRow = Boolean(
+                  po && po.status !== 'CANCELLED' && isPurchaseOrderInPrStage(po, paymentRequests)
+                );
+                const isIssuedDraftPo = Boolean(
+                  po &&
+                    !isPrStageRow &&
+                    po.status === 'DRAFT' &&
+                    !po.directorApproval &&
+                    !isPoSubmittedForApproval(po)
+                );
+                const isPropWaitingPm = Boolean(
+                  prop &&
+                    (prop.status === 'PENDING_PM_APPROVAL' ||
+                      prop.status === 'PENDING_PM_ADVANCE_APPROVAL')
+                );
+                const isPropPmRevision = prop?.status === 'PM_REVISION_REQUESTED';
+                const isPropNeedsSupp = prop?.status === 'NEEDS_SUPPLEMENT';
+                const isPropApprovedWaitingPo = prop?.status === 'PENDING_PURCHASING';
+
+                const handleCardClick = () => {
+                  if (po) {
+                    openEditPo(po);
+                    return;
+                  }
+                  if (prop) {
+                    setViewingProposalId(prop.id);
+                    return;
+                  }
+                  if (ctr && ctr.status === 'Đã hủy bỏ') {
+                    return;
+                  }
+                  if (row.kind === 'OTHER_EXPENSE' && row.expense) {
+                    setActiveOtherExpenseId(row.expense.id);
+                    return;
+                  }
+                  primaryAction?.onClick();
+                };
+
+                const isCancelledRow = Boolean(row.isCancelled);
+                const canCancelThisRow = Boolean(
+                  !isCancelledRow &&
+                    ((po &&
+                      onCancelPurchaseOrder &&
+                      canCancelProposalOrPo(currentUser, project, {
+                        kind: 'PO',
+                        po,
+                        paidAmount: row.paidAmount,
+                      })) ||
+                      (prop &&
+                        onCancelFieldProposal &&
+                        canCancelProposalOrPo(currentUser, project, {
+                          kind: 'PROPOSAL',
+                          proposal: prop,
+                        })) ||
+                      (ctr &&
+                        onCancelContractor &&
+                        canCancelProposalOrPo(currentUser, project, {
+                          kind: 'CONTRACTOR',
+                          contractor: ctr,
+                        })))
+                );
+                const canAdjustThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onAdjustPurchaseOrder &&
+                    canAdjustExistingPo(currentUser, po)
+                );
+                const needsUnder5mTncnFix = Boolean(
+                  canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
+                );
+                const canHardDeleteThisRow = Boolean(
+                  onHardDeleteCancelledItem &&
+                    ((isCancelledRow &&
+                      po &&
+                      canHardDeleteCancelledRecord(currentUser, 'CANCELLED')) ||
+                      (ctr &&
+                        canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                          kind: 'CONTRACTOR',
+                          contractor: ctr,
+                        })) ||
+                      (prop &&
+                        canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                          kind: 'PROPOSAL',
+                          proposal: prop,
+                        })))
+                );
+                const hardDeleteKey = po
+                  ? `PO:${po.id}`
+                  : prop
+                  ? `PROPOSAL:${prop.id}`
+                  : ctr
+                  ? `CONTRACTOR:${ctr.id}`
+                  : '';
+                const dupVendorPoCount =
+                  po && !isCancelledRow
+                    ? duplicatePoStats.getDuplicateCountForPo(po)
+                    : 0;
+                const canRequestAuditThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onRequestPurchasingAudit &&
+                    canRequestPurchasingAudit(currentUser, po)
+                );
+                const canSuperAdminDeleteDupThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onSuperAdminDeleteDuplicatePo &&
+                    canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
+                );
+
+                const myReasons = getRowMyActionReasons(row);
+                const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+
+                return (
+                  <div
+                    key={row.id}
+                    id={`${row.domId}-mobile`}
+                    onClick={handleCardClick}
+                    className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
+                      isCancelledRow
+                        ? 'bg-slate-50 opacity-70'
+                        : isMyActionRow
+                        ? 'bg-rose-50/40 active:bg-rose-50/70'
+                        : 'bg-white active:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`font-bold text-sm ${
+                              isCancelledRow
+                                ? 'text-slate-500 line-through'
+                                : 'text-slate-900 hover:text-blue-600 hover:underline'
+                            }`}
+                          >
+                            {row.partnerName}
+                          </span>
+                          {isMyActionRow && (
+                            <span
+                              title={myReasons.join(' • ')}
+                              className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                            >
+                              🔴 Việc của bạn: {myReasons[0]}
+                              {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
+                            </span>
+                          )}
+                          {isCancelledRow && (
+                            <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800">
+                              ĐÃ HỦY BỎ
+                            </span>
+                          )}
+                          {!isCancelledRow && isPropWaitingPm && (
+                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              Chờ PM phê duyệt
+                            </span>
+                          )}
+                          {!isCancelledRow && isPropPmRevision && (
+                            <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                              ↩ PM yêu cầu sửa lại
+                            </span>
+                          )}
+                          {!isCancelledRow && isPropNeedsSupp && (
+                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
+                            </span>
+                          )}
+                          {!isCancelledRow && isPropApprovedWaitingPo && (
+                            <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                              PM đã duyệt — Chờ lập PO
+                            </span>
+                          )}
+                          {!isCancelledRow && isNeedsInfo && (
+                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
+                            </span>
+                          )}
+                          {!isCancelledRow && !isNeedsInfo && isPrStageRow && isReadyForPo && (
+                            <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                              PR · Đã bổ sung — Chờ ⚡ Tạo PO
+                            </span>
+                          )}
+                          {!isCancelledRow && !isNeedsInfo && isPrStageRow && !isReadyForPo && (
+                            <span className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                              {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
+                            </span>
+                          )}
+                          {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
+                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              PO · Chờ Checklist 3 bước
+                            </span>
+                          )}
+                          {!isCancelledRow && dupVendorPoCount >= 2 && (
+                            <>
+                              <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
+                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                              </span>
+                              {po &&
+                                (onDirectCancelDuplicatePo ||
+                                  onMergeDuplicatePoAsInlineAddendum ||
+                                  onMarkDuplicatePosIndependent) &&
+                                canResolveDuplicatePo(currentUser, po, project, users) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setResolvingDuplicatePoId(po.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-orange-600 bg-orange-600 hover:bg-orange-700 px-1.5 py-0.5 text-[10px] font-extrabold text-white cursor-pointer"
+                                  >
+                                    🛠️ Xử lý trùng
+                                  </button>
+                                )}
+                            </>
+                          )}
+                          {!isCancelledRow &&
+                            po &&
+                            (po.inlineAddendums?.filter((a) => a.status === 'APPROVED')
+                              .length ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditPo(po, 'ADDENDUMS');
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer"
+                              >
+                                +
+                                {
+                                  po.inlineAddendums!.filter(
+                                    (a) => a.status === 'APPROVED'
+                                  ).length
+                                }{' '}
+                                Phụ lục / PS
+                              </button>
+                            )}
+                          {!isCancelledRow && po?.needsPurchasingAudit && (
+                            <span className="rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                              🔍 Cần Purchasing kiểm tra
+                            </span>
+                          )}
+                          {!isCancelledRow &&
+                            po &&
+                            !po.needsPurchasingAudit &&
+                            po.auditStatus === 'VERIFIED_VALID' && (
+                              <span className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                ✓ Đã kiểm tra hợp lệ
+                              </span>
+                            )}
+                        </div>
+                        <div className={`text-[11px] text-slate-500 mt-0.5 ${isCancelledRow ? 'line-through' : ''}`}>
+                          {row.categoryLabel} · {row.codeLine}
+                        </div>
+                      </div>
+                      <div
+                        className={`text-right shrink-0 font-mono-tabular font-bold text-sm inline-flex items-center gap-1 ${
+                          isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-900'
+                        }`}
+                      >
+                        <span>{formatVND(row.totalAmount)}</span>
+                        {po && (
+                          <FieldAuditTriangleBadge
+                            logs={collectPoRowAuditLogs(po, paymentRequests)}
+                            users={users}
+                            titleHint="Lịch sử điều chỉnh"
+                            testId={`po-mobile-audit-pin-${row.id}`}
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {isCancelledRow && row.cancelMeta ? (
+                      <div className="rounded-md border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] text-rose-900">
+                        <strong>Người hủy:</strong> {row.cancelMeta.byName} ·{' '}
+                        <strong>Ngày:</strong> {formatCancelDateShort(row.cancelMeta.at)} ·{' '}
+                        <strong>Lý do:</strong> {row.cancelMeta.reason}
+                      </div>
+                    ) : po ? (
+                      <ThreeStepPoProgress
+                        po={po}
+                        paymentRequests={paymentRequests}
+                        forceFullPaid={row.isPaid}
+                        stampTestId={`po-mobile-paid-stamp-${row.id}`}
+                      />
+                    ) : row.isPaid ? (
+                      <PaymentStatusStamp
+                        mode="PAID_FULL"
+                        paidDate={
+                          row.expense?.accountantCompletedAt ||
+                          row.expense?.directorDnttApprovedAt ||
+                          row.expense?.date
+                        }
+                        testId={`po-mobile-paid-stamp-${row.id}`}
+                      />
+                    ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
+                      <PaymentStatusStamp
+                        mode="PARTIAL"
+                        paidDate={row.expense?.date}
+                        testId={`po-mobile-partial-stamp-${row.id}`}
+                      />
+                    ) : (
+                      <div className="text-xs font-semibold text-slate-700">
+                        {row.purchasingStep.statusText}
+                      </div>
+                    )}
+
+                    {(rowPrimaryCta ||
+                      canAdjustThisRow ||
+                      canRequestAuditThisRow ||
+                      canSuperAdminDeleteDupThisRow ||
+                      canCancelThisRow ||
+                      canHardDeleteThisRow) && (
+                      <div
+                        className="flex flex-wrap items-center justify-end gap-1.5 pt-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {rowPrimaryCta && (
+                          <button
+                            type="button"
+                            data-testid={`po-mobile-primary-cta-${row.id}`}
+                            onClick={rowPrimaryCta.onClick}
+                            className={`relative inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl text-[11px] font-extrabold whitespace-nowrap cursor-pointer ${renderPrimaryButtonClass(
+                              rowPrimaryCta.tone
+                            )}`}
+                          >
+                            {rowPrimaryCta.label}
+                            {isMyActionRow && (
+                              <span
+                                aria-hidden="true"
+                                className="ml-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white shrink-0"
+                              />
+                            )}
+                          </button>
+                        )}
+                        {canAdjustThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={() => setAdjustingPoId(po.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              needsUnder5mTncnFix
+                                ? 'border-amber-400 bg-amber-100 text-amber-950'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh'}</span>
+                          </button>
+                        )}
+                        {canSuperAdminDeleteDupThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!onSuperAdminDeleteDuplicatePo) return;
+                              const res = await onSuperAdminDeleteDuplicatePo(
+                                project.id,
+                                po.id,
+                                'Giám đốc xóa dòng PO trùng lặp'
+                              );
+                              if (!res.ok) {
+                                setFeedback({
+                                  type: 'err',
+                                  text: res.error || 'Không thể xóa dòng trùng này.',
+                                });
+                              } else {
+                                setFeedback({
+                                  type: 'ok',
+                                  text: `Đã xóa dòng trùng ${po.poNumber} (${po.partnerName}).`,
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>🗑️ Xóa dòng trùng</span>
+                          </button>
+                        )}
+                        {canRequestAuditThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={() => setAuditRequestPoId(po.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              po.needsPurchasingAudit
+                                ? 'border-rose-400 bg-rose-100 text-rose-900'
+                                : dupVendorPoCount >= 2
+                                ? 'border-orange-400 bg-orange-100 text-orange-950'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            <span>
+                              {po.needsPurchasingAudit
+                                ? '🔍 Đang chờ Pur kiểm tra'
+                                : '🔍 Yêu cầu Purchasing kiểm tra'}
+                            </span>
+                          </button>
+                        )}
+                        {canCancelThisRow && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (po) {
+                                setCancelTarget({
+                                  kind: 'PO',
+                                  id: po.id,
+                                  title: `${po.poNumber} — ${po.partnerName}`,
+                                  subtitle: po.workScope,
+                                  amount: row.totalAmount,
+                                });
+                              } else if (prop) {
+                                setCancelTarget({
+                                  kind: 'PROPOSAL',
+                                  id: prop.id,
+                                  title: prop.partnerName,
+                                  subtitle: prop.workScope,
+                                  amount: row.totalAmount,
+                                });
+                              } else if (ctr) {
+                                setCancelTarget({
+                                  kind: 'CONTRACTOR',
+                                  id: ctr.id,
+                                  title: ctr.name,
+                                  subtitle: ctr.trade || row.scopeText,
+                                  amount: row.totalAmount,
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>✕ Hủy bỏ</span>
+                          </button>
+                        )}
+                        {canHardDeleteThisRow && hardDeleteKey && (
+                          confirmHardDeleteKey === hardDeleteKey ? (
+                            <div className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-2 py-1">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmHardDeleteKey(null)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                              >
+                                Thôi
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!onHardDeleteCancelledItem) return;
+                                  const kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR' = po
+                                    ? 'PO'
+                                    : prop
+                                    ? 'PROPOSAL'
+                                    : 'CONTRACTOR';
+                                  const id = po ? po.id : prop ? prop.id : ctr!.id;
+                                  const res = await onHardDeleteCancelledItem(project.id, kind, id);
+                                  setConfirmHardDeleteKey(null);
+                                  if (!res.ok) {
+                                    setFeedback({
+                                      type: 'err',
+                                      text: res.error || 'Không thể xóa hẳn mục này.',
+                                    });
+                                  } else {
+                                    setFeedback({
+                                      type: 'ok',
+                                      text: `Đã xóa hẳn "${row.partnerName}" khỏi hệ thống.`,
+                                    });
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Xác nhận xóa hẳn
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmHardDeleteKey(hardDeleteKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white text-rose-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{isCancelledRow ? 'Xóa hẳn dòng đã hủy' : 'Xóa hẳn'}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* CỬA SỔ HỒ SƠ 3-TRONG-1 DUY NHẤT: ① ĐƠN ĐẶT HÀNG (PO) | ② HỢP ĐỒNG | ③ PHIẾU ĐNTT */}
+      {workspaceOpen && (
+        <UnifiedPoWorkspaceModal
+          key={workspaceSessionId}
+          project={project}
+          currentUser={currentUser}
+          users={users}
+          partnerDirectory={partnerDirectory}
+          companyLogoUrl={companyLogoUrl}
+          editingPo={workspacePo}
+          prefillContractor={prefillContractor}
+          prefillFieldProposal={prefillFieldProposal}
+          restrictedPartnerTypes={
+            isSupervisor ? ['LABOR', 'SUPPLIER'] : undefined
+          }
+          initialTab={workspaceInitialTab}
+          initialInstallmentId={workspaceInstallmentId}
+          canManage={canStrictEditOrDeletePo}
+          canEditDntt={
+            canEditDntt &&
+            (canStrictEditOrDeletePo ||
+              currentUser.role === 'ACCOUNTANT' ||
+              currentUser.role === 'SUPER_ADMIN' ||
+              currentUser.role === 'PURCHASING')
+          }
+          canConfirmPaid={canConfirmPaid}
+          isAccountant={isAccountant}
+          canDelete={Boolean(
+            workspacePo &&
+              !workspacePo.directorApproval &&
+              !paymentRequests.some(
+                (r) => r.poId === workspacePo.id && Boolean(r.directorApproval)
+              ) &&
+              canEditOrDeletePoContract(
+                currentUser,
+                workspacePo.installments.some((i) => i.isPaid) ||
+                  paymentRequests.some(
+                    (r) => r.poId === workspacePo.id && r.status === 'PAID'
+                  ),
+                project,
+                users
+              )
+          )}
+          onClose={closeUnifiedWorkspace}
+          onCreateNewPo={canDirectAddendum ? () => openCreateNew() : undefined}
+          onCreateAddendumPo={
+            canDirectAddendum
+              ? (basePo) => {
+                  const linkedC = (project.contractors ?? []).find(
+                    (c) => c.id === basePo.linkedContractorId
+                  );
+                  openCreateNew(linkedC);
+                }
+              : undefined
+          }
+          onProposeAddendumPo={
+            canInitiateProposal &&
+            currentUser.role !== 'SITE_SUPERVISOR' &&
+            onUpsertPurchaseOrder
+              ? (basePo) => {
+                  setProposalBasePo(basePo);
+                  setSmartProposalOpen(true);
+                }
+              : undefined
+          }
+          onSelectPo={(targetPo, tab) => openEditPo(targetPo, tab)}
+          onOpenSupplementModal={
+            onSubmitPoSupplement
+              ? (targetPo) => setSupplementingPoId(targetPo.id)
+              : undefined
+          }
+          onSubmitSupplement={
+            onSubmitPoSupplement
+              ? (poId, patch) => onSubmitPoSupplement(project.id, poId, patch)
+              : undefined
+          }
+          onSavePo={async (payload) => {
+            if (!onUpsertPurchaseOrder) {
+              return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
+            }
+            const res = await onUpsertPurchaseOrder(project.id, payload);
+            if (res.ok && res.purchaseOrder) {
+              setWorkspacePoId(res.purchaseOrder.id);
+              setPrefillContractor(null);
+              setPrefillFieldProposal(null);
+            }
+            return res;
+          }}
+          onConvertPrToPo={
+            onConvertPrToPo
+              ? (poId) => onConvertPrToPo(project.id, poId)
+              : undefined
+          }
+          onCompletePo={
+            onCompletePurchaseOrder
+              ? (poId) => onCompletePurchaseOrder(project.id, poId)
+              : undefined
+          }
+          onApprovePoTier={
+            onApprovePurchaseOrderTier
+              ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
+              : undefined
+          }
+          onDeletePo={onDeletePurchaseOrder ? (poId) => handleDeletePo(poId) : undefined}
+          onRequestPurchasingAudit={
+            onRequestPurchasingAudit
+              ? (po) => setAuditRequestPoId(po.id)
+              : undefined
+          }
+          onConfirmPoAuditValid={
+            onConfirmPoAuditValid
+              ? async (poId, note) => {
+                  const res = await onConfirmPoAuditValid(project.id, poId, note);
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Đã xác nhận PO hợp lệ (không trùng) và gửi thông báo phản hồi cho Quản lý.',
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCancelDuplicatePoAudit={
+            onCancelDuplicatePoAudit
+              ? async (poId, reason) => {
+                  const res = await onCancelDuplicatePoAudit(project.id, poId, reason);
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Đã hủy bỏ PO trùng lặp, tự động trừ khỏi tổng chi phí KT-02 và thông báo cho Quản lý.',
+                    });
+                    closeUnifiedWorkspace();
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCancelPo={
+            onCancelPurchaseOrder
+              ? (po) =>
+                  setCancelTarget({
+                    kind: 'PO',
+                    id: po.id,
+                    title: `${po.poNumber} — ${po.partnerName}`,
+                    subtitle: po.workScope,
+                    amount: computePoFinancials(po).totalAmount,
+                  })
+              : undefined
+          }
+          onCancelContractor={
+            onCancelContractor
+              ? (ctr) =>
+                  setCancelTarget({
+                    kind: 'CONTRACTOR',
+                    id: ctr.id,
+                    title: ctr.name,
+                    subtitle: ctr.trade,
+                    amount: ctr.quotedAmount,
+                  })
+              : undefined
+          }
+          onHardDeleteContractor={
+            onHardDeleteCancelledItem
+              ? async (ctr) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'CONTRACTOR',
+                    ctr.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn mục dự kiến "${ctr.name}" khỏi hệ thống.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCancelProposal={
+            onCancelFieldProposal
+              ? (prop) =>
+                  setCancelTarget({
+                    kind: 'PROPOSAL',
+                    id: prop.id,
+                    title: prop.partnerName,
+                    subtitle: prop.workScope,
+                    amount: prop.amount,
+                  })
+              : undefined
+          }
+          onHardDeleteProposal={
+            onHardDeleteCancelledItem
+              ? async (prop) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'PROPOSAL',
+                    prop.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn đề xuất "${prop.partnerName}" khỏi hệ thống.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onAdjustPo={
+            onAdjustPurchaseOrder
+              ? (po) => setAdjustingPoId(po.id)
+              : undefined
+          }
+          onMarkInstallmentPaid={
+            onMarkPoInstallmentPaid
+              ? (poId, instId, paidDate, voucherNo) =>
+                  onMarkPoInstallmentPaid(
+                    project.id,
+                    poId,
+                    instId,
+                    paidDate,
+                    voucherNo
+                  )
+              : undefined
+          }
+          onUpdateLinkedContract={
+            onUpdateLinkedContract
+              ? (poId, updates) => onUpdateLinkedContract(project.id, poId, updates)
+              : undefined
+          }
+          onRequestMissingInfo={
+            onRequestPoMissingInfo
+              ? (poId, fields, note) =>
+                  onRequestPoMissingInfo(project.id, poId, fields, note)
+              : undefined
+          }
+          onCompleteLinkedContract={
+            onCompleteLinkedContract
+              ? (poId) => onCompleteLinkedContract(project.id, poId)
+              : undefined
+          }
+          onSkipLinkedContract={
+            onSkipLinkedContract
+              ? (poId, reason) => onSkipLinkedContract(project.id, poId, reason)
+              : undefined
+          }
+          onUpsertInlineAddendum={
+            onUpsertInlineAddendum
+              ? (rootPoId, payload) =>
+                  onUpsertInlineAddendum(project.id, rootPoId, payload)
+              : undefined
+          }
+          onSubmitInlineAddendumForDirector={
+            onSubmitInlineAddendumForDirector
+              ? (rootPoId, addendumId) =>
+                  onSubmitInlineAddendumForDirector(project.id, rootPoId, addendumId)
+              : undefined
+          }
+          onApproveInlineAddendumByDirector={
+            onApproveInlineAddendumByDirector
+              ? (rootPoId, addendumId) =>
+                  onApproveInlineAddendumByDirector(project.id, rootPoId, addendumId)
+              : undefined
+          }
+          onCancelInlineAddendum={
+            onCancelInlineAddendum
+              ? (rootPoId, addendumId) =>
+                  onCancelInlineAddendum(project.id, rootPoId, addendumId)
+              : undefined
+          }
+          onAccountantApproveContractPrint={
+            onAccountantApproveContractPrint
+              ? (poId) => onAccountantApproveContractPrint(project.id, poId)
+              : undefined
+          }
+          onAccountantReturnContract={
+            onAccountantReturnContract
+              ? (poId, reason) =>
+                  onAccountantReturnContract(project.id, poId, reason)
+              : undefined
+          }
+          onCreateAdHocPaymentRequest={
+            onCreateAdHocPaymentRequest
+              ? (poId, payload) =>
+                  onCreateAdHocPaymentRequest(project.id, poId, payload)
+              : undefined
+          }
+          onUpsertPaymentRequest={
+            onUpsertPaymentRequest
+              ? (reqId, updates) => onUpsertPaymentRequest(project.id, reqId, updates)
+              : undefined
+          }
+          onCompletePaymentRequest={
+            onCompletePaymentRequest
+              ? (reqId) => onCompletePaymentRequest(project.id, reqId)
+              : undefined
+          }
+          onAccountantApprovePaymentRequestPrint={
+            onAccountantApprovePaymentRequestPrint
+              ? (reqId) =>
+                  onAccountantApprovePaymentRequestPrint(project.id, reqId)
+              : undefined
+          }
+          onApproveDnttTier={
+            onApprovePaymentRequestTier
+              ? (reqId, tier) => onApprovePaymentRequestTier(project.id, reqId, tier)
+              : undefined
+          }
+          onAccountantReturnPaymentRequest={
+            onAccountantReturnPaymentRequest
+              ? (reqId, reason) =>
+                  onAccountantReturnPaymentRequest(project.id, reqId, reason)
+              : undefined
+          }
+          onConfirmPaymentRequestPaid={
+            onConfirmPaymentRequestPaid
+              ? (reqId, payload) =>
+                  onConfirmPaymentRequestPaid(project.id, reqId, payload)
+              : undefined
+          }
+        />
+      )}
+
+      {/* MODAL: Other Expense / Reimbursement Doc Check & ĐNTT */}
+      {activeOtherExpense && (
+        <OtherExpenseDnttModal
+          project={project}
+          allProjects={allProjects ?? [project]}
+          expense={activeOtherExpense}
+          currentUser={currentUser}
+          users={users ?? [currentUser]}
+          companyLogoUrl={companyLogoUrl}
+          onClose={() => setActiveOtherExpenseId(null)}
+          onSaveDntt={async (pid, eid, dntt, unc) => {
+            if (!onSaveOtherExpenseDntt) {
+              return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT chi phí ngoài.' };
+            }
+            return onSaveOtherExpenseDntt(pid, eid, dntt, unc);
+          }}
+          onTh3CheckDocs={onAccountantCheckTh3Docs}
+          onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
+          onFinalizeOtherExpense={onFinalizeOtherExpense}
+        />
+      )}
+
+      {/* MODAL: Field PO Proposal Detail Viewer (Mở cho TẤT CẢ các vai trò) */}
+      {viewingProposal && (
+        <FieldPoProposalDetailModal
+          project={project}
+          proposal={viewingProposal}
+          currentUser={currentUser}
+          users={users}
+          linkedPo={
+            viewingProposal.linkedPoId
+              ? pos.find((p) => p.id === viewingProposal.linkedPoId) ?? null
+              : pos.find((p) => p.linkedFieldProposalId === viewingProposal.id) ?? null
+          }
+          onClose={() => setViewingProposalId(null)}
+          onPmReview={
+            onReviewFieldPoProposalByPm
+              ? async (proposalId, decision, note) => {
+                  const res = await onReviewFieldPoProposalByPm(
+                    project.id,
+                    proposalId,
+                    decision,
+                    note
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text:
+                        decision === 'REQUEST_REVISION'
+                          ? `Đã gửi yêu cầu chỉnh sửa đề xuất "${viewingProposal.partnerName}" về Giám sát.`
+                          : `Đã phê duyệt đề xuất "${viewingProposal.partnerName}" và chuyển sang ${
+                              accountantDelegationInfo.isDelegated
+                                ? 'Kế toán (Kiêm PO)'
+                                : 'Purchasing'
+                            }.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onRequestSupplement={
+            onRequestFieldPoProposalSupplement
+              ? async (proposalId, missingFields, note) => {
+                  const res = await onRequestFieldPoProposalSupplement(
+                    project.id,
+                    proposalId,
+                    missingFields,
+                    note
+                  );
+                  if (res.ok) {
+                    const creatorUser = (users ?? []).find(
+                      (u) => u.id === viewingProposal.createdById
+                    );
+                    const creatorIsSup =
+                      creatorUser?.role === 'SITE_SUPERVISOR' ||
+                      (!creatorUser && viewingProposal.createdById !== project.leadPmId);
+                    setFeedback({
+                      type: 'ok',
+                      text: creatorIsSup
+                        ? `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về Giám sát & PM.`
+                        : `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về PM phụ trách.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCreatePoFromProposal={
+            canStrictEditOrDeletePo
+              ? (prop) => openCreateFromProposal(prop)
+              : undefined
+          }
+          onEditAndResubmit={
+            onResubmitFieldPoProposal
+              ? (prop) => setEditingProposalId(prop.id)
+              : undefined
+          }
+          onOpenLinkedPo={(linked) => openEditPo(linked)}
+          onCancelProposal={
+            onCancelFieldProposal
+              ? (prop) =>
+                  setCancelTarget({
+                    kind: 'PROPOSAL',
+                    id: prop.id,
+                    title: prop.partnerName,
+                    subtitle: prop.workScope,
+                    amount: prop.amount,
+                  })
+              : undefined
+          }
+          onHardDeleteProposal={
+            onHardDeleteCancelledItem
+              ? async (prop) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'PROPOSAL',
+                    prop.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn đề xuất "${prop.partnerName}" khỏi hệ thống.`,
+                    });
+                    if (viewingProposalId === prop.id) {
+                      setViewingProposalId(null);
+                    }
+                  }
+                  return res;
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {/* MODAL: Field PO Proposal Create / Edit & Resubmit */}
+      {(fieldProposalModalOpen || Boolean(editingProposal)) &&
+        (editingProposal ? Boolean(onResubmitFieldPoProposal) : Boolean(onCreateFieldPoProposal)) && (
+          <FieldPoProposalModal
+            key={editingProposal ? `edit-${editingProposal.id}` : 'create-field-proposal'}
+            project={project}
+            currentUser={currentUser}
+            partnerDirectory={partnerDirectory}
+            editingProposal={editingProposal}
+            onClose={() => {
+              setFieldProposalModalOpen(false);
+              setEditingProposalId(null);
+            }}
+            onSubmit={async (payload) => {
+              if (editingProposal && onResubmitFieldPoProposal) {
+                const res = await onResubmitFieldPoProposal(
+                  project.id,
+                  editingProposal.id,
+                  payload
+                );
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text:
+                      editingProposal.status === 'NEEDS_SUPPLEMENT'
+                        ? `Đã cập nhật bổ sung "${payload.partnerName}" và gửi lại ${
+                            accountantDelegationInfo.isDelegated
+                              ? 'Kế toán (Kiêm PO)'
+                              : 'Purchasing'
+                          }.`
+                        : `Đã chỉnh sửa đề xuất "${payload.partnerName}" và gửi lại PM phê duyệt.`,
+                  });
+                }
+                return res;
+              }
+              if (!onCreateFieldPoProposal) {
+                return { ok: false, error: 'Chưa kết nối thao tác gửi đề xuất.' };
+              }
+              const res = await onCreateFieldPoProposal(project.id, payload);
+              if (res.ok) {
+                const isPmDirect =
+                  currentUser.role === 'PM' ||
+                  currentUser.role === 'PROJECT_DIRECTOR' ||
+                  currentUser.role === 'SUPER_ADMIN';
+                setFeedback({
+                  type: 'ok',
+                  text: isPmDirect
+                    ? `Đã tự động duyệt kỹ thuật đề xuất "${payload.partnerName}" & chuyển thẳng sang ${
+                        accountantDelegationInfo.isDelegated
+                          ? 'Kế toán (Kiêm PO)'
+                          : 'Purchasing'
+                      }.`
+                    : 'Đã gửi đề xuất Tổ thợ / Vật tư ngoài chờ PM phụ trách phê duyệt.',
+                });
+              }
+              return res;
+            }}
+          />
+        )}
+
+      {/* MODAL: Quick Other Expense / Reimbursement */}
+      {otherExpenseModalOpen && onCreateThreeFlowExpense && (
+        <QuickOtherExpenseModal
+          project={project}
+          currentUser={currentUser}
+          onClose={() => setOtherExpenseModalOpen(false)}
+          onSubmit={async (payload) => {
+            const res = await onCreateThreeFlowExpense(project.id, payload);
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: 'Đã gửi đề xuất Chi phí ngoài / Hoàn ứng thành công.',
+              });
+              if (roleGroup !== 'ACCOUNTANT') {
+                setActiveFilter('OTHER_EXPENSE');
+              }
+            }
+            return res;
+          }}
+        />
+      )}
+
+      {/* MODAL: Reject Field PO Proposal */}
+      {rejectingProposal && onRejectFieldPoProposal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Từ chối đề xuất công trường"
+          className="fixed inset-0 z-[85] bg-slate-900/60 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200">
+              <h4 className="text-sm font-bold text-slate-900">
+                Từ chối đề xuất: {rejectingProposal.partnerName}
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Nhập lý do để gửi thông báo lại cho {rejectingProposal.createdByName}.
+              </p>
+            </div>
+            <div className="p-5">
+              <textarea
+                rows={3}
+                value={rejectProposalReason}
+                onChange={(e) => setRejectProposalReason(e.target.value)}
+                placeholder="Nhập lý do từ chối..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-slate-500 focus:outline-none"
+              />
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectingProposal(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await onRejectFieldPoProposal(
+                    project.id,
+                    rejectingProposal.id,
+                    rejectProposalReason
+                  );
+                  if (!res.ok) {
+                    setFeedback({
+                      type: 'err',
+                      text: res.error || 'Không thể từ chối đề xuất.',
+                    });
+                  } else {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã từ chối đề xuất của ${rejectingProposal.partnerName}.`,
+                    });
+                    setRejectingProposal(null);
+                    setRejectProposalReason('');
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                Xác nhận từ chối
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL: Smart PO Proposal (AI Quotation OCR -> Auto Draft PO) */}
+      <SmartPoProposalModal
+        isOpen={smartProposalOpen}
+        onClose={() => {
+          setSmartProposalOpen(false);
+          setProposalBasePo(null);
+        }}
+        project={project}
+        currentUser={currentUser}
+        directoryPartners={partnerDirectory}
+        prefillBasePo={proposalBasePo}
+        onSubmitDraftPo={async (payload) => {
+          if (!onUpsertPurchaseOrder) {
+            setFeedback({
+              type: 'err',
+              text: 'Chưa kết nối thao tác tạo PO Đề xuất.',
+            });
+            return false;
+          }
+          const res = await onUpsertPurchaseOrder(project.id, payload);
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể tạo PO Đề xuất.',
+            });
+            return false;
+          }
+          const modeNote = payload.isAddendum
+            ? ` (PO Phát sinh · Phụ lục HĐ ${payload.contractNumber}, đã cộng dồn KT-02)`
+            : '';
+          setFeedback({
+            type: 'ok',
+            text: `Đã tạo ${res.purchaseOrder?.poNumber ?? payload.poNumber}${modeNote} cho ${payload.partnerName} và chuyển lên Purchasing!`,
+          });
+          setActiveFilter('ALL');
+          return true;
+        }}
+      />
+
+      {/* MODAL: Purchasing Request Missing Info */}
+      <RequestMissingInfoModal
+        isOpen={Boolean(requestingMissingInfoPoId)}
+        po={
+          requestingMissingInfoPoId
+            ? pos.find((p) => p.id === requestingMissingInfoPoId) ?? null
+            : null
+        }
+        onClose={() => setRequestingMissingInfoPoId(null)}
+        onConfirm={async (fields, note) => {
+          if (!requestingMissingInfoPoId || !onRequestPoMissingInfo) return;
+          const res = await onRequestPoMissingInfo(
+            project.id,
+            requestingMissingInfoPoId,
+            fields,
+            note
+          );
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể gửi yêu cầu bổ sung thông tin.',
+            });
+          } else {
+            setFeedback({
+              type: 'ok',
+              text: 'Đã gửi yêu cầu bổ sung thông tin về cho PM / Giám sát.',
+            });
+          }
+        }}
+      />
+
+      {/* MODAL: PM / Supervisor 1-Tap Supplement Missing Info */}
+      <SupplementMissingInfoModal
+        isOpen={Boolean(supplementingPoId)}
+        projectId={project.id}
+        po={
+          supplementingPoId
+            ? pos.find((p) => p.id === supplementingPoId) ?? null
+            : null
+        }
+        onClose={() => setSupplementingPoId(null)}
+        onSubmit={async (patch) => {
+          if (!supplementingPoId || !onSubmitPoSupplement) return;
+          const res = await onSubmitPoSupplement(
+            project.id,
+            supplementingPoId,
+            patch
+          );
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể cập nhật thông tin bổ sung.',
+            });
+          } else {
+            setFeedback({
+              type: 'ok',
+              text: 'Đã cập nhật trực tiếp vào PO Đề xuất và thông báo lại cho Purchasing!',
+            });
+          }
+        }}
+      />
+
+      {/* MODAL: Hủy bỏ Đề xuất / PO (Lưu vết minh bạch) */}
+      {cancelTarget && (
+        <PoCancelModal
+          title={cancelTarget.title}
+          subtitle={cancelTarget.subtitle}
+          amount={cancelTarget.amount}
+          kindLabel={
+            cancelTarget.kind === 'PO'
+              ? 'Đơn đặt hàng (PO)'
+              : cancelTarget.kind === 'CONTRACTOR'
+              ? 'Mục dự kiến chưa lập PO'
+              : 'Đề xuất đặt hàng'
+          }
+          onClose={() => setCancelTarget(null)}
+          onConfirm={async (reason) => {
+            if (cancelTarget.kind === 'PO') {
+              if (!onCancelPurchaseOrder) {
+                return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ PO.' };
+              }
+              const res = await onCancelPurchaseOrder(project.id, cancelTarget.id, reason);
+              if (res.ok) {
+                setFeedback({
+                  type: 'ok',
+                  text: `Đã hủy bỏ ${cancelTarget.title} — Lý do: ${reason}`,
+                });
+                if (workspacePoId === cancelTarget.id) {
+                  closeUnifiedWorkspace();
+                }
+              }
+              return res;
+            }
+            if (cancelTarget.kind === 'CONTRACTOR') {
+              if (!onCancelContractor) {
+                return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ mục dự kiến.' };
+              }
+              const res = await onCancelContractor(project.id, cancelTarget.id, reason);
+              if (res.ok) {
+                setFeedback({
+                  type: 'ok',
+                  text: `Đã hủy bỏ mục dự kiến "${cancelTarget.title}" — Lý do: ${reason}`,
+                });
+                if (prefillContractor?.id === cancelTarget.id) {
+                  closeUnifiedWorkspace();
+                }
+              }
+              return res;
+            }
+            if (!onCancelFieldProposal) {
+              return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ đề xuất.' };
+            }
+            const res = await onCancelFieldProposal(project.id, cancelTarget.id, reason);
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: `Đã hủy bỏ đề xuất "${cancelTarget.title}" — Lý do: ${reason}`,
+              });
+              if (viewingProposalId === cancelTarget.id) {
+                setViewingProposalId(null);
+              }
+              if (prefillFieldProposal?.id === cancelTarget.id) {
+                closeUnifiedWorkspace();
+              }
+            }
+            return res;
+          }}
+        />
+      )}
+
+      {/* MODAL: Điều chỉnh PO (Lưu lịch sử Rev.01/02 + Đồng bộ HĐ, ĐNTT, KT-02) */}
+      {adjustingPoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === adjustingPoId);
+          if (!targetPo || !onAdjustPurchaseOrder) return null;
+          return (
+            <PoAdjustModal
+              po={targetPo}
+              onClose={() => setAdjustingPoId(null)}
+              onSaveAdjustment={async (payload) => {
+                const res = await onAdjustPurchaseOrder(project.id, targetPo.id, payload);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã điều chỉnh ${targetPo.poNumber} (${targetPo.partnerName}), lưu lịch sử Rev.${String(
+                      (targetPo.revision || 0) + 1
+                    ).padStart(2, '0')} và tự động đồng bộ Hợp đồng / ĐNTT / KT-02.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
+
+      {/* MODAL: Quản lý yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng PO */}
+      {auditRequestPoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === auditRequestPoId);
+          if (!targetPo || !onRequestPurchasingAudit) return null;
+          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
+          return (
+            <PoAuditRequestModal
+              po={targetPo}
+              siblingPos={siblingPos}
+              onClose={() => setAuditRequestPoId(null)}
+              onSubmit={async (poId, auditNote) => {
+                const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã gửi yêu cầu Purchasing kiểm tra ${targetPo.poNumber} (${targetPo.partnerName}) và đồng bộ Supabase.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
+      {/* MODAL: Xử lý trùng PO (Hủy bỏ / Gộp thành Phụ lục / Xác nhận 2 PO độc lập) */}
+      {resolvingDuplicatePoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === resolvingDuplicatePoId);
+          if (!targetPo) return null;
+          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
+          return (
+            <PoDuplicateResolveModal
+              project={project}
+              targetPo={targetPo}
+              siblingPos={siblingPos}
+              paymentRequests={paymentRequests}
+              onClose={() => setResolvingDuplicatePoId(null)}
+              onCancelDuplicate={async (poId, reason) => {
+                if (!onDirectCancelDuplicatePo) {
+                  return { ok: false, error: 'Chưa kết nối thao tác hủy PO trùng.' };
+                }
+                const res = await onDirectCancelDuplicatePo(project.id, poId, reason);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã hủy & gỡ bỏ PO trùng ${targetPo.poNumber} (${targetPo.partnerName}), tự động trừ khỏi KT-02 và gửi thông báo cho Giám đốc & Kế toán.`,
+                  });
+                }
+                return res;
+              }}
+              onMergeAsAddendum={async (dupPoId, targetRootPoId) => {
+                if (!onMergeDuplicatePoAsInlineAddendum) {
+                  return { ok: false, error: 'Chưa kết nối thao tác gộp Phụ lục phát sinh.' };
+                }
+                const res = await onMergeDuplicatePoAsInlineAddendum(
+                  project.id,
+                  dupPoId,
+                  targetRootPoId
+                );
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã chuyển ${targetPo.poNumber} thành Phụ lục phát sinh gộp vào PO gốc và gộp gọn trên 1 dòng KT-02 duy nhất.`,
+                  });
+                }
+                return res;
+              }}
+              onMarkIndependent={async (poId, note) => {
+                if (!onMarkDuplicatePosIndependent) {
+                  return { ok: false, error: 'Chưa kết nối thao tác xác nhận 2 PO độc lập.' };
+                }
+                const res = await onMarkDuplicatePosIndependent(project.id, poId, note);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã xác nhận các PO của "${targetPo.partnerName}" là các gói độc lập hợp lệ và tắt nhãn cảnh báo trùng.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
+    </div>
+  );
+};
