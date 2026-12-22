@@ -544,6 +544,8 @@ ${autoFillBlock}
 - CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sai phép nhân Giá trị HĐ × % Tạm ứng/Thanh toán (VD: 51.354.000 × 70% = 35.947.800 nhưng ghi 35.974.800), mâu thuẫn tiêu đề song ngữ Việt – Anh (VD: ĐIỀU 8: BẤT KHẢ KHÁNG vs ARTICLE 8: PENALTY FOR BREACH OF CONTRACT), sót ô trống ("...", "___", "{{...}}", Số HĐ / Ngày ký chưa điền), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
 - LƯU Ý PHÁP NHÂN & SONG NGỮ:
   * Chỉ đối chiếu MST/STK/Người đại diện của Nikkoh (0107745076 / NGUYỄN DUY HƯNG) bên trong khối BÊN B (BÊN NHẬN THẦU / PARTY B / NIKKOH). Tuyệt đối KHÔNG bắt nhầm thông tin của BÊN A hay dòng ký ĐẠI DIỆN BÊN A thành lỗi của Nikkoh, và KHÔNG bắt nhầm cụm từ "cử đại diện kiểm tra hiện trạng".
+  * Khi đối chiếu Người đại diện (Bên A & Bên B) với kho DATA: BẮT BUỘC cắt bỏ phần từ chữ "Chức danh" / "Chức vụ" / "Title" / "Position" trở về sau và loại bỏ tiền tố "Ông" / "Bà" / "Mr." / "Ms." / "Mrs." trước khi so sánh (VD: "Đại diện : Ông LÊ DUY LUÂN    Chức danh: Giám đốc" -> họ tên sạch là "LÊ DUY LUÂN"). TUYỆT ĐỐI KHÔNG báo lỗi nếu họ tên sạch đã khớp kho DATA.
+  * Khi kiểm tra độc lập ("standaloneNoProjectValueBaseline": true hoặc không có BOQ gốc trong "crossDocumentAuditBaseline"): TUYỆT ĐỐI KHÔNG đối chiếu hay báo lỗi lệch tổng giá trị hợp đồng với giá trị dự án khác của cùng CĐT. Khi có BOQ gốc kèm theo: BẮT BUỘC so sánh đúng cùng hệ quy chiếu (Trước VAT so với Trước VAT, Sau VAT so với Sau VAT) — TUYỆT ĐỐI KHÔNG lấy số trước VAT trừ số sau VAT để báo lệch tiền VAT!
   * TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ..." (vì hợp đồng luôn có Mục lục ở đầu trang liệt kê lại tiêu đề các điều khoản, và hợp đồng song ngữ có cặp ĐIỀU X / ARTICLE X).
 - Mỗi lỗi trong các mảng PHẢI có đầy đủ 4 trường sau:
   * "excerpt": CỤM TỪ / CÂU NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam" hoặc trọn câu điều khoản bị sai/bất lợi, KHÔNG dùng từ đơn lẻ chung chung như "Đại diện" và KHÔNG rút gọn bằng dấu "...").
@@ -887,7 +889,8 @@ Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG 
 1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn dịch thuật song ngữ Anh – Việt trên CÙNG MỘT DÒNG/MỤC do copy-paste nhầm (VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch kích thước/độ dày/vật liệu/ĐVT), gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....". TUYỆT ĐỐI KHÔNG báo nhầm các dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12") là sót chỗ trống.
 2. formatErrors: lỗi trình bày, sai quy cách đánh số hoặc thiếu bảng/mục bắt buộc từng có trong hồ sơ các dự án trước của CĐT này ("clientReferenceKnowledge"), nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
 3. mismatchErrors:
-   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / chức danh người ký nghiệm thu so với "authorizedSignatories", "latestClientChangeNotices" & "clientReferenceKnowledge".
+   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / chức danh người ký nghiệm thu so với "authorizedSignatories", "latestClientChangeNotices" & "clientReferenceKnowledge". Khi so sánh tên Người đại diện, BẮT BUỘC cắt bỏ phần từ chữ "Chức danh" / "Chức vụ" / "Title" / "Position" trở về sau và bỏ tiền tố "Ông"/"Bà"/"Mr."/"Ms." trước khi đối chiếu — KHÔNG báo lỗi khi tên đã khớp.
+   - Khi kiểm tra độc lập ("standaloneNoProjectValueBaseline": true hoặc không có BOQ gốc trong "crossDocumentAuditBaseline"): TUYỆT ĐỐI KHÔNG so sánh hay báo lỗi chênh lệch tổng giá trị với giá trị dự án khác của cùng CĐT. Khi có BOQ gốc kèm theo: BẮT BUỘC đối chiếu đúng cùng hệ quy chiếu (Trước VAT vs Trước VAT, Sau VAT vs Sau VAT) — TUYỆT ĐỐI KHÔNG so số trước VAT với số sau VAT!
    - Sai lệch thông số kỹ thuật, thời lượng, màu sắc, vật liệu hoặc ĐVT giữa phần tiếng Việt và tiếng Anh trên CÙNG MỘT DÒNG trong biểu mẫu song ngữ (BOQ, Phụ lục, Biên bản nghiệm thu, ĐNTT, Quyết toán — VD: "cửa chống cháy 90 phút" vs "60 mins", "sơn màu đen" vs "white color").
    - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức TỪNG DÒNG (SL × Đơn giá ≠ Thành tiền — VD: "Frosted decan: SL 1 × 350,000 = 3,850,000", Tổng trước thuế + VAT = Tổng cộng, Tổng phụ lục) so với "boqBaseline" / "settlementAddenda".
    - VỊ TRÍ FILE EXCEL: Nếu dòng có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", "N" là số hàng Excel thật. BẮT BUỘC ghi "location" theo mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]) (KHÔNG dùng số dòng tự đếm).
@@ -1698,8 +1701,122 @@ function detectStrictPartyHeader(text: string): OfflinePartySide {
   return 'NONE';
 }
 
+/**
+ * Tách sạch họ tên Người đại diện trước khi đối chiếu với kho DATA:
+ * - Cắt bỏ hoàn toàn phần từ chữ "Chức danh" / "Chức vụ" / "Title" / "Position" / "Địa chỉ" / "MST" / "Tel" / "Email"... trở về sau.
+ * - Loại bỏ tiền tố danh xưng: "Ông", "Bà", "Ông/Bà", "Mr.", "Ms.", "Mrs.", "Miss", "Dr.", "Prof."...
+ * VD: "Ông LÊ DUY LUÂN    Chức danh: Giám đốc" -> "LÊ DUY LUÂN".
+ */
+function cleanRepresentativePersonName(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let s = cleanVietnameseDiacritics(raw).normalize('NFC').replace(/\s+/g, ' ').trim();
+  // Cắt bỏ mọi phần từ nhãn Chức danh / Chức vụ / Title / Position / Địa chỉ / MST / Tel / Email / ủy quyền trở về sau
+  s = s.replace(
+    /(?:^|[\s|,;(\[–-])(?:Chức\s*danh|Chức\s*vụ|Cương\s*vị|Vai\s*trò|Title|Job\s*Title|Position|Designation|Role|Địa\s*chỉ|Address|MST|Mã\s*số\s*thuế|Tax(?:\s*code)?|Điện\s*thoại|Tel|Phone|Mobile|Fax|Email|STK|Tài\s*khoản|Số\s*CMND|CCCD|Passport|Theo\s*giấy\s*ủy\s*quyền|Giấy\s*ủy\s*quyền|POA|Power\s*of\s*Attorney)\b[\s\S]*$/i,
+    ''
+  );
+  // Cắt tại các dấu phân tách cột/mục bảng biểu hoặc ngoặc mô tả phía sau
+  s = s.split(/[\r\n|;(\[:：]/)[0] || '';
+  // Loại bỏ tiền tố danh xưng lặp lại (Ông / Bà / Ông/Bà / Mr. / Ms. / Mrs. / Mr./Ms. / Dr.)
+  let prev = '';
+  while (s !== prev) {
+    prev = s;
+    s = s
+      .replace(
+        /^(?:(?:Ông\s*\/\s*Bà|Bà\s*\/\s*Ông|Mr\.?\s*\/\s*Ms\.?|Ms\.?\s*\/\s*Mr\.?|Ông|Bà|Anh|Chị|Ngài|Mr\.?|Mrs\.?|Ms\.?|Miss|Dr\.?|Prof\.?|M\/s\.?)(?:\s+|[:.–-]+\s*))/i,
+        ''
+      )
+      .trim();
+  }
+  s = s.replace(/^[\s:–\-.,/]+|[\s:–\-.,/]+$/g, '').replace(/\s+/g, ' ').trim();
+  return s;
+}
+
+/**
+ * Kiểm tra xem 2 số tiền có thực chất chỉ khác nhau đúng bằng tiền thuế VAT (5%, 8%, 10% hoặc thuế suất chỉ định) hay không
+ * (VD: 51.354.000 trước VAT vs 55.462.320 sau VAT 8% -> lệch 4.108.320 chính là VAT 8%).
+ * Dùng để chặn tuyệt đối lỗi so sánh chéo Trước VAT với Sau VAT.
+ */
+function isPureVatDifferencePair(a: number, b: number, vatRateHint?: number): boolean {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) return false;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  if (hi - lo <= 1) return false;
+  const rates: number[] = [];
+  if (vatRateHint && vatRateHint > 0 && vatRateHint <= 20) rates.push(vatRateHint);
+  for (const r of [8, 10, 5]) {
+    if (!rates.includes(r)) rates.push(r);
+  }
+  const tol = Math.max(1000, Math.round(lo * 0.0005));
+  return rates.some((r) => Math.abs(Math.round(lo * (1 + r / 100)) - hi) <= tol);
+}
+
+/**
+ * Nhận diện dự án ảo / chế độ kiểm tra độc lập (chưa gắn với 1 dự án thật cụ thể).
+ */
+function isStandaloneSyntheticProject(project?: Project | null, allProjects?: Project[]): boolean {
+  if (!project || !project.id) return true;
+  const id = String(project.id).trim();
+  const code = String(project.code || '').trim();
+  const name = String(project.name || '').trim();
+  if (/^(?:standalone|virtual|temp|check|quick|adhoc|draft|hub)/i.test(id)) return true;
+  if (!code || /^(?:STANDALONE|CHECK|QUICK|TEMP|VIRTUAL|N\/A|DRAFT)$/i.test(code)) return true;
+  if (/kiểm\s*tra\s*độc\s*lập|standalone|check\s*hub|kiểm\s*tra\s*nhanh/i.test(`${name} ${code}`)) {
+    return true;
+  }
+  if (Array.isArray(allProjects) && allProjects.length > 0) {
+    if (!allProjects.some((p) => p.id === project.id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Kiểm tra xem tài liệu đang kiểm tra có thực sự thuộc về `project` được truyền vào hay không
+ * (tránh lấy nhầm giá trị hợp đồng của một dự án khác cùng CĐT trong allProjects khi kiểm tra độc lập).
+ */
+function doesDocumentMatchProject(fullText: string, fileName: string, project?: Project | null): boolean {
+  if (!project) return false;
+  const hay = normalizeSimpleCompare(`${fileName} ${fullText.slice(0, 12000)}`);
+  if (!hay) return false;
+
+  const codeNorm = normalizeSimpleCompare(project.code || '');
+  if (codeNorm.length >= 3 && !/^(standalone|check|temp|draft|n a)$/.test(codeNorm) && hay.includes(codeNorm)) {
+    return true;
+  }
+  const contractNo = normalizeSimpleCompare(
+    project.contractManagement?.contractNumber ||
+      project.initiationData?.clientContract?.contractNumber ||
+      ''
+  );
+  if (contractNo.length >= 4 && hay.includes(contractNo)) {
+    return true;
+  }
+  const genericWords = new Set([
+    'du', 'an', 'cong', 'trinh', 'thi', 'cai', 'tao', 'sua', 'chua', 'noi', 'that',
+    'hoan', 'thien', 'van', 'phong', 'cua', 'hang', 'nha', 'xuong', 'khu', 'tang',
+    'project', 'fitout', 'fit', 'out', 'office', 'store', 'shop', 'renovation', 'works',
+    'work', 'construction', 'interior', 'mep', 'viet', 'nam', 'vietnam', 'hcm', 'hn',
+    'ha', 'tphcm', 'tnhh', 'cong', 'ty', 'cp', 'co', 'phan', 'ltd', 'jsc', 'private',
+    'company', 'limited', 'group', 'trading', 'kiem', 'tra', 'doc', 'lap', 'hop', 'dong',
+  ]);
+  const clientTokens = new Set(
+    normalizeSimpleCompare(project.client || '')
+      .split(' ')
+      .filter((w) => w.length >= 2)
+  );
+  const nameTokens = normalizeSimpleCompare(project.name || '')
+    .split(' ')
+    .filter((w) => w.length >= 3 && !genericWords.has(w) && !clientTokens.has(w));
+  if (nameTokens.length > 0) {
+    const matched = nameTokens.filter((tok) => hay.includes(tok));
+    const needed = nameTokens.length === 1 ? 1 : Math.min(2, nameTokens.length);
+    if (matched.length >= needed) return true;
+  }
+  return false;
+}
+
 function isLikelyPersonNameCandidate(raw: string): boolean {
-  const clean = (raw || '').trim();
+  const clean = cleanRepresentativePersonName(raw);
   if (clean.length < 4 || clean.length > 50) return false;
   if (/\d/.test(clean)) return false;
   const norm = normalizeSimpleCompare(clean);
@@ -1736,6 +1853,7 @@ function isLikelyPersonNameCandidate(raw: string): boolean {
     'giao thau',
     'hop dong',
     'chuc vu',
+    'chuc danh',
     'position',
     'title',
     'signature',
@@ -5410,11 +5528,15 @@ export function runThreeWayCrossDocumentAudit(params: {
     // -----------------------------------------------------------------------
     if (boq && (currentRole === 'CONTRACT' || currentRole === 'APPENDIX')) {
       let comparedAnyTotal = false;
+      const vatHint = currentSnapshot.vatRate || boq.vatRate || 0;
 
-      // 2A. So sánh giá trị Trước VAT / VAT % / Tiền VAT / Sau VAT (lệch dù chỉ 1 đồng báo ngay)
+      // 2A. So sánh giá trị đúng CÙNG HỆ QUY CHIẾU: Trước VAT vs Trước VAT, Sau VAT vs Sau VAT
       if (currentSnapshot.subtotal && boq.subtotal) {
         comparedAnyTotal = true;
-        if (currentSnapshot.subtotal !== boq.subtotal) {
+        if (
+          currentSnapshot.subtotal !== boq.subtotal &&
+          !isPureVatDifferencePair(currentSnapshot.subtotal, boq.subtotal, vatHint)
+        ) {
           const diff = Math.abs(currentSnapshot.subtotal - boq.subtotal);
           addIssue({
             location: `[Chiều 2 – Đối chiếu BOQ gốc] Giá trị trước thuế (VAT)`,
@@ -5455,7 +5577,11 @@ export function runThreeWayCrossDocumentAudit(params: {
       }
       if (currentSnapshot.totalAfterVat && boq.totalAfterVat) {
         comparedAnyTotal = true;
-        if (currentSnapshot.totalAfterVat !== boq.totalAfterVat) {
+        const oneSideMissingSubtotal = !currentSnapshot.subtotal || !boq.subtotal;
+        if (
+          currentSnapshot.totalAfterVat !== boq.totalAfterVat &&
+          !(oneSideMissingSubtotal && isPureVatDifferencePair(currentSnapshot.totalAfterVat, boq.totalAfterVat, vatHint))
+        ) {
           const diff = Math.abs(currentSnapshot.totalAfterVat - boq.totalAfterVat);
           addIssue({
             location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị sau thuế`,
@@ -5474,32 +5600,37 @@ export function runThreeWayCrossDocumentAudit(params: {
         }
       }
 
-      // Trường hợp 1 bên chỉ có Tổng sau VAT còn bên kia chỉ đọc được Trước VAT (hoặc chỉ có 1 tổng duy nhất)
+      // Trường hợp 1 bên chỉ có Tổng sau VAT còn bên kia chỉ đọc được Trước VAT:
+      // TUYỆT ĐỐI KHÔNG lấy số Trước VAT trừ số Sau VAT để báo lệch tiền VAT!
       if (!comparedAnyTotal && boqEffectiveTotal > 0) {
         const curEffectiveTotal = currentSnapshot.totalAfterVat || currentSnapshot.subtotal || 0;
-        if (curEffectiveTotal > 0 && curEffectiveTotal !== boqEffectiveTotal) {
-          const inferredVat = currentSnapshot.vatRate || boq.vatRate || 0;
-          const matchesWithVat =
-            inferredVat > 0 &&
-            (Math.abs(Math.round(boqEffectiveTotal * (1 + inferredVat / 100)) - curEffectiveTotal) <= 5 ||
-              Math.abs(Math.round(curEffectiveTotal * (1 + inferredVat / 100)) - boqEffectiveTotal) <= 5);
-          if (!matchesWithVat) {
-            const diff = Math.abs(curEffectiveTotal - boqEffectiveTotal);
-            addIssue({
-              location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị Hợp đồng`,
-              excerpt: `Trong file ${currentSnapshot.fileName}: ${curEffectiveTotal.toLocaleString(
-                'vi-VN'
-              )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqEffectiveTotal.toLocaleString('vi-VN')} đ`,
-              exactErrorPhrase: curEffectiveTotal.toLocaleString('vi-VN'),
-              suggestedReplacement: `Đồng bộ Tổng giá trị đúng bằng BOQ gốc: ${boqEffectiveTotal.toLocaleString(
-                'vi-VN'
-              )} đ.`,
-              suggestion: `Tổng giá trị trên ${currentSnapshot.fileName} lệch ${diff.toLocaleString(
-                'vi-VN'
-              )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
-              riskLevel: 'HIGH',
-            });
-          }
+        const curOnlyPreVat = Boolean(currentSnapshot.subtotal && !currentSnapshot.totalAfterVat);
+        const boqOnlyPreVat = Boolean(boq.subtotal && !boq.totalAfterVat);
+        const curOnlyPostVat = Boolean(currentSnapshot.totalAfterVat && !currentSnapshot.subtotal);
+        const boqOnlyPostVat = Boolean(boq.totalAfterVat && !boq.subtotal);
+        const isOppositeVatBasis =
+          (curOnlyPreVat && boqOnlyPostVat) || (curOnlyPostVat && boqOnlyPreVat);
+        if (
+          curEffectiveTotal > 0 &&
+          curEffectiveTotal !== boqEffectiveTotal &&
+          !isOppositeVatBasis &&
+          !isPureVatDifferencePair(curEffectiveTotal, boqEffectiveTotal, vatHint)
+        ) {
+          const diff = Math.abs(curEffectiveTotal - boqEffectiveTotal);
+          addIssue({
+            location: `[Chiều 2 – Đối chiếu BOQ gốc] Tổng giá trị Hợp đồng`,
+            excerpt: `Trong file ${currentSnapshot.fileName}: ${curEffectiveTotal.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqEffectiveTotal.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: curEffectiveTotal.toLocaleString('vi-VN'),
+            suggestedReplacement: `Đồng bộ Tổng giá trị đúng bằng BOQ gốc: ${boqEffectiveTotal.toLocaleString(
+              'vi-VN'
+            )} đ.`,
+            suggestion: `Tổng giá trị trên ${currentSnapshot.fileName} lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với file Báo giá BOQ gốc "${boq.fileName}".`,
+            riskLevel: 'HIGH',
+          });
         }
       }
 
@@ -5606,7 +5737,13 @@ export function runThreeWayCrossDocumentAudit(params: {
         });
       }
 
-      if (currentSnapshot.subtotal && boq.subtotal && currentSnapshot.subtotal !== boq.subtotal) {
+      const settleVatHint = currentSnapshot.vatRate || boq.vatRate || 0;
+      if (
+        currentSnapshot.subtotal &&
+        boq.subtotal &&
+        currentSnapshot.subtotal !== boq.subtotal &&
+        !isPureVatDifferencePair(currentSnapshot.subtotal, boq.subtotal, settleVatHint)
+      ) {
         const diff = currentSnapshot.subtotal - boq.subtotal;
         const absDiff = Math.abs(diff);
         addIssue({
@@ -5631,10 +5768,12 @@ export function runThreeWayCrossDocumentAudit(params: {
         });
       }
 
+      const oneSettleMissingSub = !currentSnapshot.subtotal || !boq.subtotal;
       if (
         currentSnapshot.totalAfterVat &&
         boq.totalAfterVat &&
-        currentSnapshot.totalAfterVat !== boq.totalAfterVat
+        currentSnapshot.totalAfterVat !== boq.totalAfterVat &&
+        !(oneSettleMissingSub && isPureVatDifferencePair(currentSnapshot.totalAfterVat, boq.totalAfterVat, settleVatHint))
       ) {
         const diff = currentSnapshot.totalAfterVat - boq.totalAfterVat;
         const absDiff = Math.abs(diff);
@@ -5821,46 +5960,70 @@ export function runThreeWayCrossDocumentAudit(params: {
       const baseDoc = boq && boqEffectiveTotal > 0 ? boq : contract;
       const baseValue = boqEffectiveTotal > 0 ? boqEffectiveTotal : contractValue;
 
-      // 3A-1. Giá trị HĐ ghi trên ĐNTT vs BOQ gốc (ưu tiên đối chiếu trực tiếp BOQ gốc)
-      if (
-        boq &&
-        boqEffectiveTotal > 0 &&
-        currentSnapshot.totalAfterVat &&
-        currentSnapshot.totalAfterVat !== boqEffectiveTotal
-      ) {
-        const diff = Math.abs(currentSnapshot.totalAfterVat - boqEffectiveTotal);
-        addIssue({
-          location: '[Chiều 3 – Đối chiếu ĐNTT vs BOQ gốc] Tổng giá trị Hợp đồng',
-          excerpt: `ĐNTT ghi tổng giá trị: ${currentSnapshot.totalAfterVat.toLocaleString(
-            'vi-VN'
-          )} đ  ≠  BOQ gốc (${boq.fileName}): ${boqEffectiveTotal.toLocaleString('vi-VN')} đ`,
-          exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
-          suggestedReplacement: `Đồng bộ tổng giá trị trên ĐNTT đúng bằng BOQ gốc: ${boqEffectiveTotal.toLocaleString(
-            'vi-VN'
-          )} đ.`,
-          suggestion: `Tổng giá trị ghi trên ĐNTT lệch ${diff.toLocaleString(
-            'vi-VN'
-          )} đ so với Báo giá BOQ gốc "${boq.fileName}".`,
-          riskLevel: 'HIGH',
-        });
+      const dnttVatHint = currentSnapshot.vatRate || boq?.vatRate || contract?.vatRate || 0;
+
+      // 3A-1. Giá trị HĐ ghi trên ĐNTT vs BOQ gốc (so sánh đúng CÙNG HỆ QUY CHIẾU: Sau VAT vs Sau VAT, Trước VAT vs Trước VAT)
+      if (boq && currentSnapshot.totalAfterVat && boq.totalAfterVat) {
+        if (
+          currentSnapshot.totalAfterVat !== boq.totalAfterVat &&
+          !isPureVatDifferencePair(currentSnapshot.totalAfterVat, boq.totalAfterVat, dnttVatHint)
+        ) {
+          const diff = Math.abs(currentSnapshot.totalAfterVat - boq.totalAfterVat);
+          addIssue({
+            location: '[Chiều 3 – Đối chiếu ĐNTT vs BOQ gốc] Tổng giá trị Hợp đồng (Sau VAT)',
+            excerpt: `ĐNTT ghi tổng giá trị: ${currentSnapshot.totalAfterVat.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.totalAfterVat.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
+            suggestedReplacement: `Đồng bộ tổng giá trị sau VAT trên ĐNTT đúng bằng BOQ gốc: ${boq.totalAfterVat.toLocaleString(
+              'vi-VN'
+            )} đ.`,
+            suggestion: `Tổng giá trị sau VAT ghi trên ĐNTT lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với Báo giá BOQ gốc "${boq.fileName}".`,
+            riskLevel: 'HIGH',
+          });
+        }
+      } else if (boq && currentSnapshot.subtotal && boq.subtotal) {
+        if (
+          currentSnapshot.subtotal !== boq.subtotal &&
+          !isPureVatDifferencePair(currentSnapshot.subtotal, boq.subtotal, dnttVatHint)
+        ) {
+          const diff = Math.abs(currentSnapshot.subtotal - boq.subtotal);
+          addIssue({
+            location: '[Chiều 3 – Đối chiếu ĐNTT vs BOQ gốc] Tổng giá trị trước VAT',
+            excerpt: `ĐNTT ghi giá trị trước VAT: ${currentSnapshot.subtotal.toLocaleString(
+              'vi-VN'
+            )} đ  ≠  BOQ gốc (${boq.fileName}): ${boq.subtotal.toLocaleString('vi-VN')} đ`,
+            exactErrorPhrase: currentSnapshot.subtotal.toLocaleString('vi-VN'),
+            suggestedReplacement: `Đồng bộ giá trị trước VAT trên ĐNTT đúng bằng BOQ gốc: ${boq.subtotal.toLocaleString(
+              'vi-VN'
+            )} đ.`,
+            suggestion: `Giá trị trước VAT ghi trên ĐNTT lệch ${diff.toLocaleString(
+              'vi-VN'
+            )} đ so với Báo giá BOQ gốc "${boq.fileName}".`,
+            riskLevel: 'HIGH',
+          });
+        }
       }
 
-      // 3A-2. Giá trị HĐ ghi trên ĐNTT vs Hợp đồng (nếu khác với BOQ hoặc chưa có BOQ)
+      // 3A-2. Giá trị HĐ ghi trên ĐNTT vs Hợp đồng (cùng hệ quy chiếu, tránh so trước VAT với sau VAT)
       if (
         contract &&
-        contractValue > 0 &&
-        contractValue !== boqEffectiveTotal &&
+        contract.totalAfterVat &&
+        contract.totalAfterVat !== (boq?.totalAfterVat ?? 0) &&
         currentSnapshot.totalAfterVat &&
-        currentSnapshot.totalAfterVat !== contractValue
+        currentSnapshot.totalAfterVat !== contract.totalAfterVat &&
+        !isPureVatDifferencePair(currentSnapshot.totalAfterVat, contract.totalAfterVat, dnttVatHint)
       ) {
-        const diff = Math.abs(currentSnapshot.totalAfterVat - contractValue);
+        const diff = Math.abs(currentSnapshot.totalAfterVat - contract.totalAfterVat);
         addIssue({
           location: '[Chiều 3 – Đối chiếu ĐNTT vs HĐ] Giá trị Hợp đồng',
           excerpt: `ĐNTT ghi tổng giá trị HĐ: ${currentSnapshot.totalAfterVat.toLocaleString(
             'vi-VN'
-          )} đ  ≠  Hợp đồng (${contract.fileName}): ${contractValue.toLocaleString('vi-VN')} đ`,
+          )} đ  ≠  Hợp đồng (${contract.fileName}): ${contract.totalAfterVat.toLocaleString('vi-VN')} đ`,
           exactErrorPhrase: currentSnapshot.totalAfterVat.toLocaleString('vi-VN'),
-          suggestedReplacement: `Đồng bộ tổng giá trị HĐ trên ĐNTT thành ${contractValue.toLocaleString('vi-VN')} đ.`,
+          suggestedReplacement: `Đồng bộ tổng giá trị HĐ trên ĐNTT thành ${contract.totalAfterVat.toLocaleString('vi-VN')} đ.`,
           suggestion: `Giá trị Hợp đồng trên ĐNTT lệch ${diff.toLocaleString(
             'vi-VN'
           )} đ so với Hợp đồng "${contract.fileName}".`,
@@ -6410,21 +6573,30 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     }
 
     // Bắt buộc có dấu [:–-] sau nhãn Người đại diện / Represented by để KHÔNG bắt nhầm "cử đại diện kiểm tra hiện trạng"
+    // Tách sạch họ tên: cắt bỏ phần từ "Chức danh" / "Chức vụ" / "Title" / "Position"... trở về sau và bỏ tiền tố Ông/Bà/Mr./Ms.
     const repMatch = seg.match(
-      /(?:Người\s*đại\s*diện(?:\s*theo\s*pháp\s*luật)?|Đại\s*diện(?:\s*hợp\s*pháp|\s*ký|\s*bởi)?|Legal\s*Representative|Represented\s*by|Representative)\s*[:–-]\s*(?:Ông|Bà|Mr\.?|Ms\.?|Mrs\.?)?\s*([A-ZÀ-ỴĐ][^\n,|;]{2,45})/i
+      /(?:Người\s*đại\s*diện(?:\s*theo\s*pháp\s*luật)?|Đại\s*diện(?:\s*hợp\s*pháp|\s*ký|\s*bởi)?|Legal\s*Representative|Represented\s*by|Representative)\s*[:：–-]\s*([^\n|;]{2,90})/i
     );
     if (repMatch) {
-      const docRepRaw = repMatch[1]
-        .replace(/\s+(?:Chức\s*vụ|Position|Title|Địa\s*chỉ|Address|MST|Tax).*$/i, '')
-        .trim();
+      const docRepRaw = cleanRepresentativePersonName(repMatch[1]);
       if (!isLikelyPersonNameCandidate(docRepRaw)) return;
 
       const docRepNorm = normalizeSimpleCompare(docRepRaw);
-      if (effectiveSide === 'A' && clientRep) {
-        const baseRepNorm = normalizeSimpleCompare(clientRep);
+      const clientRepClean = cleanRepresentativePersonName(clientRep);
+      const authSigNorms = Array.isArray(baseline.authorizedSignatories)
+        ? (baseline.authorizedSignatories as Array<Record<string, unknown>>)
+            .map((s) => normalizeSimpleCompare(cleanRepresentativePersonName(String(s?.fullName || ''))))
+            .filter((n) => n.length >= 4)
+        : [];
+      if (effectiveSide === 'A' && clientRepClean) {
+        const baseRepNorm = normalizeSimpleCompare(clientRepClean);
+        const matchesAuthorizedSig = authSigNorms.some(
+          (an) => docRepNorm === an || docRepNorm.includes(an) || an.includes(docRepNorm)
+        );
         if (
           docRepNorm.length >= 4 &&
           baseRepNorm.length >= 4 &&
+          !matchesAuthorizedSig &&
           !docRepNorm.includes(baseRepNorm) &&
           !baseRepNorm.includes(docRepNorm)
         ) {
@@ -6432,14 +6604,15 @@ export function runOfflineRuleBasedDocumentCheck(params: {
             location: `${currentSection} (Dòng ${lineNo})`,
             excerpt: fullLine.slice(0, 220),
             exactErrorPhrase: docRepRaw,
-            suggestedReplacement: fullLine.replace(docRepRaw, clientRep),
-            suggestion: `Người đại diện CĐT (Bên A) trong file ("${docRepRaw}") khác với kho DATA / công văn mới nhất ("${clientRep}").`,
+            suggestedReplacement: fullLine.replace(docRepRaw, clientRepClean),
+            suggestion: `Người đại diện CĐT (Bên A) trong file ("${docRepRaw}") khác với kho DATA / công văn mới nhất ("${clientRepClean}").`,
             riskLevel: 'HIGH',
           });
         }
       }
-      if (effectiveSide === 'B' && nikkohRep) {
-        const baseNikkohRepNorm = normalizeSimpleCompare(nikkohRep);
+      const nikkohRepClean = cleanRepresentativePersonName(nikkohRep);
+      if (effectiveSide === 'B' && nikkohRepClean) {
+        const baseNikkohRepNorm = normalizeSimpleCompare(nikkohRepClean);
         if (
           docRepNorm.length >= 4 &&
           baseNikkohRepNorm.length >= 4 &&
@@ -6450,8 +6623,8 @@ export function runOfflineRuleBasedDocumentCheck(params: {
             location: `${currentSection} (Dòng ${lineNo})`,
             excerpt: fullLine.slice(0, 220),
             exactErrorPhrase: docRepRaw,
-            suggestedReplacement: fullLine.replace(docRepRaw, nikkohRep),
-            suggestion: `Người đại diện Nikkoh (Bên B) trong file ("${docRepRaw}") khác với pháp nhân chuẩn ("${nikkohRep}").`,
+            suggestedReplacement: fullLine.replace(docRepRaw, nikkohRepClean),
+            suggestion: `Người đại diện Nikkoh (Bên B) trong file ("${docRepRaw}") khác với pháp nhân chuẩn ("${nikkohRepClean}").`,
             riskLevel: 'HIGH',
           });
         }
@@ -6670,15 +6843,25 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     if (moneyMatches && moneyMatches.length > 0) {
       const val = parseVnMoneyToken(moneyMatches[moneyMatches.length - 1]);
       if (val >= 100_000) {
-        if (/trước\s*thuế|chưa\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|subtotal|before\s*vat/i.test(trimmed)) {
-          if (!subtotalFound) subtotalFound = val;
-        } else if (/(?:thuế\s*(?:gtgt|vat)|vat)\s*(?:\(?\s*(\d{1,2})\s*%\s*\)?)?/i.test(trimmed)) {
+        const isBeforeVatLine =
+          /trước\s*(?:thuế|vat|gtgt)|chưa\s*(?:bao\s*gồm\s*|gồm\s*)?(?:thuế|vat|gtgt)|không\s*bao\s*gồm\s*(?:thuế|vat|gtgt)|sub\s*-?\s*total|before\s*vat|excl\.?\s*vat|excluding\s*(?:vat|tax)/i.test(
+            trimmed
+          );
+        const isVatOnlyLine =
+          !isBeforeVatLine &&
+          /(?:thuế\s*(?:gtgt|vat)|vat)\s*(?:\(?\s*(\d{1,2})\s*%\s*\)?)?/i.test(trimmed) &&
+          !/sau\s*(?:thuế|vat|gtgt)|đã\s*(?:bao\s*gồm|gồm)|grand\s*total|tổng\s*(?:cộng|giá\s*trị|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng/i.test(
+            trimmed
+          );
+        if (isBeforeVatLine) {
+          if (!subtotalFound || val > subtotalFound) subtotalFound = val;
+        } else if (isVatOnlyLine) {
           const rm = trimmed.match(/(\d{1,2})\s*%/);
           if (rm) vatRateFound = Number(rm[1]);
           if (!vatFound && val < (subtotalFound || val + 1)) vatFound = val;
         } else if (
           !/tạm\s*ứng|advance|deposit|đợt\s*\d|lần\s*\d/i.test(trimmed) &&
-          /tổng\s*(?:giá\s*trị|cộng|tiền|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|grand\s*total|total\s*(?:contract\s*)?(?:price|value|amount)|total\s*including/i.test(
+          /tổng\s*(?:giá\s*trị|cộng|tiền|thanh\s*toán)|giá\s*trị\s*hợp\s*đồng|đã\s*(?:bao\s*gồm\s*)?(?:vat|gtgt)|sau\s*(?:thuế|vat|gtgt)|grand\s*total|total\s*(?:contract\s*)?(?:price|value|amount)|total\s*including/i.test(
             trimmed
           )
         ) {
@@ -6846,17 +7029,72 @@ export function runOfflineRuleBasedDocumentCheck(params: {
     }
   }
 
-  // Đối chiếu tổng giá trị với dữ liệu dự án / BOQ (nếu > 0)
+  // Đối chiếu tổng giá trị với dữ liệu dự án / BOQ (CHỈ chạy khi gắn đúng dự án cụ thể — bỏ qua hoàn toàn khi kiểm tra độc lập)
+  // Và BẮT BUỘC so sánh đúng cùng hệ quy chiếu: Trước VAT vs Trước VAT, Sau VAT vs Sau VAT!
+  const isStandaloneNoProjectBaseline = Boolean(baseline.standaloneNoProjectValueBaseline);
+  const baselineSubtotal = Number(baseline.winningSubtotalVND || 0);
   const baselineTotal = Number(baseline.winningAfterVatVND || baseline.amount || 0);
-  if (baselineTotal > 100_000 && totalFound > 100_000 && Math.abs(baselineTotal - totalFound) > 1000) {
-    pushUnique(mismatchErrors, {
-      location: 'Đối chiếu Tổng giá trị với BOQ / Dự án',
-      excerpt: `Giá trị trong file: ${totalFound.toLocaleString('vi-VN')} VNĐ ≠ Giá trị tham chiếu: ${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
-      exactErrorPhrase: `${totalFound.toLocaleString('vi-VN')}`,
-      suggestedReplacement: `${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
-      suggestion: `Chênh lệch ${Math.abs(baselineTotal - totalFound).toLocaleString('vi-VN')} VNĐ so với BOQ trúng thầu / dữ liệu dự án.`,
-      riskLevel: 'HIGH',
-    });
+  const baselineVatHint = Number(baseline.winningVatRatePercent || vatRateFound || 0);
+  if (!isStandaloneNoProjectBaseline && (baselineTotal > 100_000 || baselineSubtotal > 100_000)) {
+    const hasExplicitBothInDoc = subtotalFound > 100_000 && totalFound > 100_000;
+    if (hasExplicitBothInDoc) {
+      // Tài liệu có đủ cả Trước VAT và Sau VAT -> đối chiếu đúng cặp hệ quy chiếu
+      if (
+        baselineSubtotal > 100_000 &&
+        Math.abs(baselineSubtotal - subtotalFound) > 1000 &&
+        !isPureVatDifferencePair(baselineSubtotal, subtotalFound, baselineVatHint)
+      ) {
+        pushUnique(mismatchErrors, {
+          location: 'Đối chiếu Tổng giá trị trước VAT với BOQ / Dự án',
+          excerpt: `Giá trị trước VAT trong file: ${subtotalFound.toLocaleString('vi-VN')} VNĐ ≠ Giá trị trước VAT tham chiếu: ${Math.round(baselineSubtotal).toLocaleString('vi-VN')} VNĐ`,
+          exactErrorPhrase: `${subtotalFound.toLocaleString('vi-VN')}`,
+          suggestedReplacement: `${Math.round(baselineSubtotal).toLocaleString('vi-VN')} VNĐ`,
+          suggestion: `Chênh lệch ${Math.abs(baselineSubtotal - subtotalFound).toLocaleString('vi-VN')} VNĐ (trước VAT) so với BOQ trúng thầu / dữ liệu dự án.`,
+          riskLevel: 'HIGH',
+        });
+      }
+      if (
+        baselineTotal > 100_000 &&
+        Math.abs(baselineTotal - totalFound) > 1000 &&
+        !isPureVatDifferencePair(baselineTotal, totalFound, baselineVatHint)
+      ) {
+        pushUnique(mismatchErrors, {
+          location: 'Đối chiếu Tổng giá trị sau VAT với BOQ / Dự án',
+          excerpt: `Giá trị sau VAT trong file: ${totalFound.toLocaleString('vi-VN')} VNĐ ≠ Giá trị sau VAT tham chiếu: ${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
+          exactErrorPhrase: `${totalFound.toLocaleString('vi-VN')}`,
+          suggestedReplacement: `${Math.round(baselineTotal).toLocaleString('vi-VN')} VNĐ`,
+          suggestion: `Chênh lệch ${Math.abs(baselineTotal - totalFound).toLocaleString('vi-VN')} VNĐ (sau VAT) so với BOQ trúng thầu / dữ liệu dự án.`,
+          riskLevel: 'HIGH',
+        });
+      }
+    } else {
+      // Tài liệu chỉ đọc được 1 mốc tổng (trước hoặc sau VAT) -> tuyệt đối không báo lỗi nếu khớp mốc Trước VAT HOẶC mốc Sau VAT HOẶC chỉ lệch đúng tiền thuế VAT
+      const docSingleVal = totalFound > 100_000 ? totalFound : subtotalFound;
+      if (docSingleVal > 100_000) {
+        const matchesSub = baselineSubtotal > 100_000 && Math.abs(baselineSubtotal - docSingleVal) <= 1000;
+        const matchesAfter = baselineTotal > 100_000 && Math.abs(baselineTotal - docSingleVal) <= 1000;
+        const pureVatVsSub =
+          baselineSubtotal > 100_000 && isPureVatDifferencePair(baselineSubtotal, docSingleVal, baselineVatHint);
+        const pureVatVsAfter =
+          baselineTotal > 100_000 && isPureVatDifferencePair(baselineTotal, docSingleVal, baselineVatHint);
+        if (!matchesSub && !matchesAfter && !pureVatVsSub && !pureVatVsAfter) {
+          const refSameBasis =
+            subtotalFound > 100_000 && totalFound === 0 && baselineSubtotal > 100_000
+              ? baselineSubtotal
+              : baselineTotal || baselineSubtotal;
+          if (refSameBasis > 100_000 && Math.abs(refSameBasis - docSingleVal) > 1000) {
+            pushUnique(mismatchErrors, {
+              location: 'Đối chiếu Tổng giá trị với BOQ / Dự án',
+              excerpt: `Giá trị trong file: ${docSingleVal.toLocaleString('vi-VN')} VNĐ ≠ Giá trị tham chiếu: ${Math.round(refSameBasis).toLocaleString('vi-VN')} VNĐ`,
+              exactErrorPhrase: `${docSingleVal.toLocaleString('vi-VN')}`,
+              suggestedReplacement: `${Math.round(refSameBasis).toLocaleString('vi-VN')} VNĐ`,
+              suggestion: `Chênh lệch ${Math.abs(refSameBasis - docSingleVal).toLocaleString('vi-VN')} VNĐ so với BOQ trúng thầu / dữ liệu dự án.`,
+              riskLevel: 'HIGH',
+            });
+          }
+        }
+      }
+    }
   }
 
   // Kiểm tra số học: Giá trị HĐ × % Tạm ứng / Thanh toán từng đợt
@@ -12707,6 +12945,7 @@ export async function runFourLayerDocumentCheckWithAi(params: {
   allProjects?: Project[];
   partnerProfile?: PartnerKnowledgeProfile | null;
   users?: UserAccount[];
+  suppressProjectValueBaseline?: boolean;
   onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: FourLayerDocCheckResult; error?: string }> {
   const input = await fileToAiInput(params.file, params.onProgress);
@@ -12726,6 +12965,18 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       summary: n.summary,
     }));
 
+  const hasUploadedBoq = Boolean(params.crossAuditReferences?.boq);
+  const isSyntheticStandalone = isStandaloneSyntheticProject(params.project, params.allProjects);
+  const docMatchesPassedProject =
+    !isSyntheticStandalone && doesDocumentMatchProject(fullText, params.file.name, params.project);
+  // Chế độ độc lập / chưa gắn đúng dự án cụ thể (hoặc đã có BOQ upload kèm theo thay cho dự án cũ):
+  // TUYỆT ĐỐI KHÔNG lấy giá trị hợp đồng của một dự án khác của cùng CĐT (allProjects) để báo lỗi chênh lệch giá trị!
+  const suppressProjectValueBaseline = Boolean(
+    params.suppressProjectValueBaseline ||
+      isSyntheticStandalone ||
+      (!params.expectedAmount && !docMatchesPassedProject)
+  );
+
   const baseBaseline = buildContractBaseline(
     params.project,
     {
@@ -12737,10 +12988,11 @@ export async function runFourLayerDocumentCheckWithAi(params: {
           : params.docGroup === 'SOURCE'
           ? '02. Hồ sơ nguồn đối chiếu'
           : '03. Biểu mẫu thanh quyết toán'),
-      amount:
-        params.expectedAmount ??
-        params.project.contractManagement?.winningQuotation?.totalAfterVat ??
-        params.project.contractValue,
+      amount: suppressProjectValueBaseline
+        ? params.expectedAmount ?? 0
+        : params.expectedAmount ??
+          params.project.contractManagement?.winningQuotation?.totalAfterVat ??
+          params.project.contractValue,
       percent: params.expectedPercent ?? 100,
     },
     params.users,
@@ -12799,8 +13051,31 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       }
     : undefined;
 
+  const sanitizedBaseBaseline: Record<string, unknown> = suppressProjectValueBaseline
+    ? {
+        ...baseBaseline,
+        originalContractValueVND: 0,
+        winningQuotationValueVND: 0,
+        winningSubtotalVND: 0,
+        winningVatAmountVND: 0,
+        winningAfterVatVND: 0,
+        winningAfterVatWordsVn: '',
+        winningAfterVatWordsEn: '',
+        actualOriginalContractValueVND: 0,
+        effectiveSettlementValueVND: 0,
+        expectedFormAmountVND: params.expectedAmount ?? 0,
+        expectedFormAmountWords:
+          params.expectedAmount && params.expectedAmount > 0
+            ? numberToVietnameseCurrencyWords(params.expectedAmount)
+            : '',
+        boqBaseline: [],
+        winningQuotationBoqCount: 0,
+        standaloneNoProjectValueBaseline: true,
+      }
+    : baseBaseline;
+
   const enrichedBaseline: Record<string, unknown> = {
-    ...baseBaseline,
+    ...sanitizedBaseBaseline,
     preparedBy: 'CLIENT',
     autoFillFromDatabase: false,
     auditMode: 'FOUR_LAYER_STRICT_CHECK',
@@ -12814,11 +13089,11 @@ export async function runFourLayerDocumentCheckWithAi(params: {
     crossDocumentAuditBaseline: crossRefSummary,
     auditChecklist: [
       '1) Đối chiếu số tiền bằng số vs bằng chữ (cả Việt & Anh nếu song ngữ), cộng/nhân từng dòng bảng biểu BOQ/Quyết toán (SL × Đơn giá ≠ Thành tiền — VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), thuế VAT, tổng % các đợt = 100%.',
-      '2) Đối chiếu tên công ty, MST, địa chỉ, STK, người đại diện/chức danh theo DATA CĐT & Công văn thay đổi mới nhất (ưu tiên ngày hiệu lực cao nhất).',
+      '2) Đối chiếu tên công ty, MST, địa chỉ, STK, người đại diện/chức danh theo DATA CĐT & Công văn thay đổi mới nhất (ưu tiên ngày hiệu lực cao nhất). Khi so sánh Người đại diện: BẮT BUỘC cắt bỏ phần từ chữ "Chức danh" / "Chức vụ" / "Title" / "Position" trở về sau và bỏ tiền tố "Ông" / "Bà" / "Mr." / "Ms." trước khi đối chiếu — TUYỆT ĐỐI KHÔNG báo lỗi nếu họ tên sạch đã khớp kho DATA.',
       '3) Soi mâu thuẫn song ngữ Anh – Việt (cả tiêu đề ĐIỀU X ↔ ARTICLE X lẫn trên CÙNG MỘT DÒNG biểu mẫu song ngữ như BOQ, Phụ lục, Nghiệm thu, ĐNTT, Quyết toán do copy-paste nhầm — VD: tiếng Việt ghi "cửa chống cháy 90 phút" nhưng tiếng Anh ghi "60 mins", tiếng Việt ghi "sơn màu đen" nhưng tiếng Anh ghi "white color", lệch độ dày/kích thước/vật liệu/ĐVT), thông tin dự án cũ còn sót, lỗi chính tả/tách dấu tiếng Việt, chỗ trống chưa điền (...., ___, [...], {{...}}). TUYỆT ĐỐI KHÔNG báo lỗi trùng lặp số hiệu "Điều ..." hay "Article ..." (vì Mục lục ở đầu hợp đồng luôn liệt kê lại tiêu đề điều khoản), KHÔNG báo nhầm dòng Mục lục có dấu chấm dẫn tới số trang ở cuối dòng (VD: "ĐIỀU 2. ... .......... 5", "ARTICLE 1 ... .......... 12"), tiêu đề song ngữ hợp lệ ("Điều 1..20 / Article 1..20") hay dòng kẻ chữ ký cuối văn bản ("____________", "Signed: ______").',
       '4) Soi điều khoản rủi ro / bất lợi cho Nhà thầu Nikkoh (phạt chậm tiến độ > 8% hoặc không trần, giữ bảo hành > 5% / > 12 tháng, thanh toán kéo dài, chấm dứt đơn phương bất lợi, thuế/phát sinh mơ hồ).',
       '5) Với file Excel có tiền tố "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi "location" theo đúng mẫu: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]). Kiểm tra chéo ĐƠN GIÁ trong CÙNG 1 SHEET BẮT BUỘC đọc ĐỦ TOÀN BỘ các cột trên cùng hàng Excel (Vị trí/Location/Side/Area/Zone, Kích thước/Dimension, Mã bản vẽ/Ref, Quy cách & Ghi chú/Remarks): TUYỆT ĐỐI KHÔNG báo lỗi lệch đơn giá khi 2 dòng khác cột vị trí/khu vực (VD: "Southern side" ở mục 6.05 vs "Northern side" ở mục 6.06), khác kích thước, khác mã bản vẽ, khác màu/vật liệu, dòng SL = 0, khác sheet, HOẶC dùng đơn vị trọn gói ("set", "bộ", "lot", "gói", "ls"). CHỈ báo lỗi khi 2 dòng trùng khớp toàn bộ cột mô tả + vị trí + quy cách + mã bản vẽ + ghi chú, cùng SL > 0, cùng đơn vị vật tư chuẩn ("pcs"/"cái", "m2", "md"/"m") mà đơn giá lệch bất thường (đặc biệt lệch đúng ~10 lần do gõ thiếu/thừa số 0 như 410,000 vs 41,000 — ghi rõ Sheet "[Tên Sheet]" — Hàng [N] của CẢ 2 dòng). Nếu có 3 sheet "New quotation", "Balance Sheet", "Phát sinh": đối chiếu tổng "New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet", và tổng cột DIFFERENCE/Chênh lệch trên "Balance Sheet" ↔ tổng sheet "Phát sinh".',
-      '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu có BOQ gốc thì so Hợp đồng/Phụ lục (trước VAT, VAT %, sau VAT, số/ngày báo giá, số tiền từng đợt = Tổng BOQ × % đợt — lệch dù chỉ 1 đồng phải báo lỗi) và so tổng giá trị + từng đơn giá/khối lượng trên Nghiệm thu/Quyết toán (báo ngay nếu đổi đơn giá hoặc vượt khối lượng BOQ chưa có mục Phát sinh). Nếu đang kiểm tra ĐNTT thì đối chiếu tỷ lệ %, giá trị BOQ/HĐ, số tiền đợt = Tổng BOQ × % đợt, lũy kế đợt trước với BOQ gốc, Hợp đồng & Nghiệm thu/Quyết toán.',
+      '6) ĐỐI CHIẾU CHÉO 3 CHIỀU (crossDocumentAuditBaseline): Nếu standaloneNoProjectValueBaseline = true hoặc KHÔNG có BOQ gốc kèm theo trong crossDocumentAuditBaseline.boq thì TUYỆT ĐỐI KHÔNG báo lỗi chênh lệch tổng giá trị hợp đồng so với dự án khác của cùng CĐT! Khi có BOQ gốc kèm theo: BẮT BUỘC đối chiếu đúng CÙNG HỆ QUY CHIẾU (Trước VAT so với Trước VAT, Sau VAT so với Sau VAT) — TUYỆT ĐỐI KHÔNG lấy số trước VAT trừ số sau VAT để báo lệch tiền VAT! Ngoài ra kiểm tra số/ngày báo giá, số tiền từng đợt = Tổng BOQ × % đợt, đơn giá/khối lượng Nghiệm thu/Quyết toán & ĐNTT.',
     ],
   };
 
@@ -12839,6 +13114,26 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       error: res.error || 'AI chưa hoàn tất kiểm định tài liệu này. Vui lòng thử lại.',
     };
   }
+
+  // Chuẩn bị tập tên Người đại diện hợp lệ (đã tách sạch Chức danh / Chức vụ / Ông / Bà / Mr. / Ms.) để lọc báo nhầm từ AI
+  const expectedClientRepNorm = normalizeSimpleCompare(
+    cleanRepresentativePersonName(String(baseBaseline.clientRepresentative || ''))
+  );
+  const expectedNikkohRepNorm = normalizeSimpleCompare(
+    cleanRepresentativePersonName(
+      String(
+        ((baseBaseline.nikkohLegal as Record<string, unknown> | undefined)?.representative as string) || ''
+      )
+    )
+  );
+  const expectedAuthSigNorms = Array.isArray(baseBaseline.authorizedSignatories)
+    ? (baseBaseline.authorizedSignatories as Array<Record<string, unknown>>)
+        .map((s) => normalizeSimpleCompare(cleanRepresentativePersonName(String(s?.fullName || ''))))
+        .filter((n) => n.length >= 4)
+    : [];
+  const validRepNorms = [expectedClientRepNorm, expectedNikkohRepNorm, ...expectedAuthSigNorms].filter(
+    (n) => n.length >= 4
+  );
 
   const pushNormalized = (
     rawList: unknown,
@@ -12880,6 +13175,75 @@ export async function runFourLayerDocumentCheckWithAi(params: {
       // Chặn tuyệt đối mọi cảnh báo "trùng lặp số hiệu Điều ... / Article ..." (bất kể thuộc nhóm lỗi nào)
       if (isDuplicateClauseNumberFalsePositive(wrongContent, `${suggestion} ${suggestedFix}`)) {
         return;
+      }
+
+      // Chặn báo nhầm Người đại diện khi cắt bỏ "Chức danh" / "Chức vụ" / "Title" và tiền tố "Ông"/"Bà"/"Mr."/"Ms." đã khớp kho DATA
+      if (
+        validRepNorms.length > 0 &&
+        /người\s*đại\s*diện|đại\s*diện\s*(?:cđt|bên\s*[ab]|chủ\s*đầu\s*tư|nikkoh|nhà\s*thầu|hợp\s*pháp)|representative|signatory/i.test(
+          `${location} ${suggestion}`
+        ) &&
+        !/thiếu\s*(?:khu\s*vực\s*)?(?:chữ\s*)?ký|chức\s*(?:danh|vụ)\s*(?:khác|sai|không\s*khớp)/i.test(
+          suggestion
+        )
+      ) {
+        const repFromExcerptMatch = wrongContent.match(
+          /(?:Người\s*đại\s*diện(?:\s*theo\s*pháp\s*luật)?|Đại\s*diện(?:\s*hợp\s*pháp|\s*ký|\s*bởi)?|Legal\s*Representative|Represented\s*by|Representative)\s*[:：–-]\s*([^\n|;]{2,90})/i
+        );
+        const candidates = [
+          exactErr ? cleanRepresentativePersonName(exactErr) : '',
+          repFromExcerptMatch ? cleanRepresentativePersonName(repFromExcerptMatch[1]) : '',
+          cleanRepresentativePersonName(wrongContent),
+        ]
+          .map((c) => normalizeSimpleCompare(c))
+          .filter((c) => c.length >= 4);
+        if (
+          candidates.some((cand) =>
+            validRepNorms.some((vn) => cand === vn || cand.includes(vn) || vn.includes(cand))
+          )
+        ) {
+          return;
+        }
+      }
+
+      // Chặn báo lỗi giả ở chế độ độc lập (so tổng giá trị với dự án khác cùng CĐT khi chưa có BOQ)
+      // và chặn lỗi giả so sánh số Trước VAT với số Sau VAT (VD: 51.354.000 vs 55.462.320 lệch 4.108.320)
+      if (category === 'NUMBER_FORMULA') {
+        const combinedMsg = `${location} ${wrongContent} ${suggestion} ${suggestedFix}`;
+        const isInternalMathMsg =
+          /bằng\s*chữ|in\s*words|sl\s*[x×*]|đơn\s*giá|unit\s*price|trước\s*thuế\s*\+\s*vat|phép\s*cộng|phép\s*nhân|tổng\s*%|đợt\s*\d|tạm\s*ứng|song\s*ngữ/i.test(
+            combinedMsg
+          );
+        const isProjectOrTotalCompareMsg =
+          /đối\s*chiếu\s*tổng\s*giá\s*trị|giá\s*trị\s*tham\s*chiếu|dữ\s*liệu\s*dự\s*án|boq\s*trúng\s*thầu|tổng\s*giá\s*trị\s*(?:hợp\s*đồng|hđ|sau\s*thuế|trước\s*thuế)/i.test(
+            combinedMsg
+          );
+        if (suppressProjectValueBaseline && !hasUploadedBoq && isProjectOrTotalCompareMsg && !isInternalMathMsg) {
+          return;
+        }
+        if (isProjectOrTotalCompareMsg && !isInternalMathMsg) {
+          const bigNums = Array.from(
+            new Set(
+              (combinedMsg.match(/\d{1,3}(?:[.,]\d{3}){2,}/g) ?? [])
+                .map((m) => parseVnMoneyToken(m))
+                .filter((n) => n >= 100_000)
+            )
+          );
+          if (bigNums.length >= 2) {
+            let pureVatPairFound = false;
+            for (let aIdx = 0; aIdx < bigNums.length && !pureVatPairFound; aIdx++) {
+              for (let bIdx = aIdx + 1; bIdx < bigNums.length; bIdx++) {
+                if (isPureVatDifferencePair(bigNums[aIdx], bigNums[bIdx])) {
+                  pureVatPairFound = true;
+                  break;
+                }
+              }
+            }
+            if (pureVatPairFound) {
+              return;
+            }
+          }
+        }
       }
 
       // Chặn báo nhầm dòng Mục lục, tiêu đề song ngữ Article 1..20 và dòng kẻ chữ ký
@@ -13460,13 +13824,11 @@ function extractContractKeyDurations(rawText: string, lang: 'VI' | 'EN'): {
   const signatorySet = new Set<string>();
   const sigRe =
     lang === 'VI'
-      ? /(?:đại\s*diện(?:\s*bởi)?|người\s*đại\s*diện)\s*[:：]\s*(?:ông|bà|mr\.?|ms\.?|mrs\.?)?\s*([A-ZÀ-Ỹ][A-Za-zÀ-ỹ\s]{3,42})/gi
-      : /(?:represented\s*by|representative|authorized\s*signatory)\s*[:：]\s*(?:mr\.?|ms\.?|mrs\.?|ông|bà)?\s*([A-ZÀ-Ỹ][A-Za-zÀ-ỹ\s]{3,42})/gi;
+      ? /(?:đại\s*diện(?:\s*bởi)?|người\s*đại\s*diện)\s*[:：–-]\s*([^\r\n|;]{2,80})/gi
+      : /(?:represented\s*by|representative|authorized\s*signatory)\s*[:：–-]\s*([^\r\n|;]{2,80})/gi;
   let sm: RegExpExecArray | null;
   while ((sm = sigRe.exec(text)) !== null) {
-    const cleanedName = (sm[1] || '')
-      .split(/[\r\n|;,(\[]|chức\s*vụ|position|title/i)[0]
-      .trim();
+    const cleanedName = cleanRepresentativePersonName(sm[1] || '');
     const normSig = normalizeSimpleCompare(cleanedName);
     if (
       normSig.split(' ').length >= 2 &&
@@ -14110,6 +14472,12 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
     snapshot: CrossAuditDocSnapshot;
   }> = [];
 
+  const isBatchStandaloneProject = isStandaloneSyntheticProject(params.project, params.allProjects);
+  const batchMatchesProject =
+    !isBatchStandaloneProject &&
+    preparedDocs.some((d) => doesDocumentMatchProject(d.fullText, d.fileName, params.project));
+  const batchSuppressProjectValueBaseline = isBatchStandaloneProject || !batchMatchesProject;
+
   for (let i = 0; i < preparedDocs.length; i++) {
     const doc = preparedDocs[i];
     reportProgress(
@@ -14128,6 +14496,7 @@ export async function runBatchCrossDocumentCheckWithAi(params: {
       allProjects: params.allProjects,
       partnerProfile: params.partnerProfile,
       users: params.users,
+      suppressProjectValueBaseline: batchSuppressProjectValueBaseline,
     });
 
     if (checkRes.ok && checkRes.data) {
