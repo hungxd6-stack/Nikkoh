@@ -6107,6 +6107,80 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     return res ?? { ok: true };
   };
 
+  // Khóa 100% tự động lưu settlementDiscountAmount & actualSettlementValue (sau Giảm giá) vào project.clientPaymentTerms
+  const safeUpdateClientPaymentTerms: ClientContractHubTabProps['onUpdateClientPaymentTerms'] =
+    onUpdateClientPaymentTerms
+      ? (projectId, payload) => {
+          const existingTerms = (project.clientPaymentTerms ?? {}) as unknown as Record<string, unknown>;
+          const payloadAny = payload as unknown as Record<string, unknown>;
+          const rawDiscount = Number(
+            payloadAny.settlementDiscountAmount ??
+              payloadAny.discountAmount ??
+              existingTerms.settlementDiscountAmount ??
+              0
+          );
+          const discountAmount = Number.isFinite(rawDiscount) && rawDiscount > 0 ? Math.round(rawDiscount) : 0;
+
+          const hasSettlementTouch =
+            payloadAny.settlementDiscountAmount !== undefined ||
+            payloadAny.discountAmount !== undefined ||
+            payloadAny.actualSettlementValue !== undefined ||
+            payloadAny.actualOriginalContractValue !== undefined ||
+            payloadAny.addenda !== undefined;
+
+          if (!hasSettlementTouch && discountAmount === 0) {
+            return onUpdateClientPaymentTerms(projectId, payload);
+          }
+
+          const origVal = Number(
+            payloadAny.actualOriginalContractValue ??
+              existingTerms.actualOriginalContractValue ??
+              project.contractValue ??
+              0
+          );
+          const addendaList = Array.isArray(payloadAny.addenda)
+            ? payloadAny.addenda
+            : Array.isArray(existingTerms.addenda)
+            ? (existingTerms.addenda as Array<{ adjustmentType?: string; amount?: number }>)
+            : [];
+          const totalAddendaNet = addendaList.reduce((sum, item) => {
+            const amt = Math.abs(Number((item as { amount?: number })?.amount ?? 0) || 0);
+            const isDec = (item as { adjustmentType?: string })?.adjustmentType === 'DECREASE';
+            return sum + (isDec ? -amt : amt);
+          }, 0);
+          const preDiscountTotal = Math.max(0, Math.round(origVal + totalAddendaNet));
+          const computedPostDiscount = Math.max(0, preDiscountTotal - discountAmount);
+
+          const rawIncomingFinal = Number(
+            payloadAny.actualSettlementValue ?? existingTerms.actualSettlementValue ?? 0
+          );
+          const incomingFinal =
+            Number.isFinite(rawIncomingFinal) && rawIncomingFinal > 0 ? Math.round(rawIncomingFinal) : 0;
+
+          let resolvedFinalSettlementValue = incomingFinal;
+          if (discountAmount > 0) {
+            if (
+              resolvedFinalSettlementValue <= 0 ||
+              (preDiscountTotal > 0 && Math.abs(resolvedFinalSettlementValue - preDiscountTotal) <= 1000)
+            ) {
+              resolvedFinalSettlementValue = computedPostDiscount;
+            }
+          } else if (resolvedFinalSettlementValue <= 0 && payloadAny.actualOriginalContractValue !== undefined) {
+            resolvedFinalSettlementValue = preDiscountTotal;
+          }
+
+          const enrichedPayload = {
+            ...payload,
+            settlementDiscountAmount: discountAmount,
+            ...(resolvedFinalSettlementValue > 0
+              ? { actualSettlementValue: resolvedFinalSettlementValue }
+              : {}),
+          } as UpdateClientPaymentTermsPayload;
+
+          return onUpdateClientPaymentTerms(projectId, enrichedPayload);
+        }
+      : undefined;
+
   const matchedPartner = useMemo(
     () => findPartnerKnowledgeProfileByName(project.client, cm.clientTaxCode),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6178,25 +6252,44 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
 
   const handleProjectBatchCompleted = async (res: BatchCrossAuditResult) => {
     const snap = res.boqSnapshot;
-    if (!snap || (!snap.totalAfterVat && !snap.subtotal)) return;
-    await safeSaveCm(project.id, {
-      ...cm,
-      winningQuotation: {
-        ...(cm.winningQuotation ?? { boqItems: [] }),
-        fileName: snap.fileName || cm.winningQuotation?.fileName,
-        uploadedAt: res.checkedAt,
-        uploadedByName: currentUser.name,
-        subtotal: snap.subtotal ?? cm.winningQuotation?.subtotal,
-        vatRate: snap.vatRate ?? cm.winningQuotation?.vatRate,
-        vatAmount: snap.vatAmount ?? cm.winningQuotation?.vatAmount,
-        totalAfterVat: snap.totalAfterVat ?? cm.winningQuotation?.totalAfterVat,
-        winningBidValue:
-          snap.totalAfterVat ?? snap.subtotal ?? cm.winningQuotation?.winningBidValue,
-        summary: res.summary,
-      },
-      updatedAt: res.checkedAt,
-      updatedByName: currentUser.name,
-    });
+    if (snap && (snap.totalAfterVat || snap.subtotal)) {
+      await safeSaveCm(project.id, {
+        ...cm,
+        winningQuotation: {
+          ...(cm.winningQuotation ?? { boqItems: [] }),
+          fileName: snap.fileName || cm.winningQuotation?.fileName,
+          uploadedAt: res.checkedAt,
+          uploadedByName: currentUser.name,
+          subtotal: snap.subtotal ?? cm.winningQuotation?.subtotal,
+          vatRate: snap.vatRate ?? cm.winningQuotation?.vatRate,
+          vatAmount: snap.vatAmount ?? cm.winningQuotation?.vatAmount,
+          totalAfterVat: snap.totalAfterVat ?? cm.winningQuotation?.totalAfterVat,
+          winningBidValue:
+            snap.totalAfterVat ?? snap.subtotal ?? cm.winningQuotation?.winningBidValue,
+          summary: res.summary,
+        },
+        updatedAt: res.checkedAt,
+        updatedByName: currentUser.name,
+      });
+    }
+
+    // Nếu trong bộ hồ sơ CHECK có File Quyết toán, đồng bộ luôn settlementDiscountAmount & actualSettlementValue sau giảm giá
+    const settSnap = res.settlementSnapshot;
+    if (settSnap && safeUpdateClientPaymentTerms) {
+      const settDiscount = Math.max(0, Math.round(settSnap.discountAmount ?? 0));
+      const settFinal = Math.max(0, Math.round(settSnap.totalAfterVat ?? settSnap.subtotal ?? 0));
+      if (settFinal > 0 && settDiscount > 0) {
+        const curTerms = (project.clientPaymentTerms ?? {}) as unknown as Record<string, unknown>;
+        await safeUpdateClientPaymentTerms(project.id, {
+          ...(curTerms as unknown as UpdateClientPaymentTermsPayload),
+          settlementDiscountAmount: settDiscount,
+          actualSettlementValue: settFinal,
+        } as UpdateClientPaymentTermsPayload);
+        setSyncingBannerMsg(
+          `Đã tự động đồng bộ Quyết toán sau Giảm giá (${settFinal.toLocaleString('vi-VN')} đ · Giảm giá -${settDiscount.toLocaleString('vi-VN')} đ) vào dự án.`
+        );
+      }
+    }
   };
 
   const stageTiles: {
@@ -6431,7 +6524,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
               currentUser={currentUser}
               users={users}
               onSaveContractManagement={safeSaveCm}
-              onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+              onUpdateClientPaymentTerms={safeUpdateClientPaymentTerms}
               onUpdateProjectInfo={onUpdateProjectInfo}
               onNotifyFormAssigned={onNotifyFormAssigned}
               onJumpToStageTile={(t) => setActiveTile(t)}
@@ -6448,13 +6541,13 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
                 currentUser={currentUser}
                 users={users}
                 onSaveContractManagement={safeSaveCm}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                onUpdateClientPaymentTerms={safeUpdateClientPaymentTerms}
                 onNotifyFormAssigned={onNotifyFormAssigned}
               />
               <ClientPaymentTrackingPanel
                 project={project}
                 currentUser={currentUser}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                onUpdateClientPaymentTerms={safeUpdateClientPaymentTerms}
                 onConfirmClientPaymentStage={onConfirmClientPaymentStage}
                 onRevokeClientPaymentStage={onRevokeClientPaymentStage}
                 onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
@@ -6473,13 +6566,13 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
                 currentUser={currentUser}
                 users={users}
                 onSaveContractManagement={safeSaveCm}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                onUpdateClientPaymentTerms={safeUpdateClientPaymentTerms}
                 onNotifyFormAssigned={onNotifyFormAssigned}
               />
               <ClientPaymentTrackingPanel
                 project={project}
                 currentUser={currentUser}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                onUpdateClientPaymentTerms={safeUpdateClientPaymentTerms}
                 onConfirmClientPaymentStage={onConfirmClientPaymentStage}
                 onRevokeClientPaymentStage={onRevokeClientPaymentStage}
                 onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}

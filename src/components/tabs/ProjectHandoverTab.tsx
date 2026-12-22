@@ -324,6 +324,172 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const bonusSummary = calculateBonusDistribution(project, users);
   const personalBonus = getPersonalBonusForUser(bonusSummary, project, currentUser);
 
+  // Mở khóa chỉnh sửa trực tiếp cho Giám đốc (SUPER_ADMIN) ngay cả khi dự án đã đóng (COMPLETED / PAID)
+  const unlockedProjectForDirector: Project =
+    isSuperAdmin && project.bonusSettlement?.status === 'PAID'
+      ? {
+          ...project,
+          bonusSettlement: {
+            ...project.bonusSettlement,
+            status: 'PENDING_PAYOUT',
+          },
+        }
+      : project;
+
+  const clientTermsAny = (project.clientPaymentTerms ?? {}) as unknown as Record<string, unknown>;
+  const existingSettlementDiscount = Math.max(
+    0,
+    Math.round(Number(clientTermsAny.settlementDiscountAmount ?? 0) || 0)
+  );
+  const existingActualSettlement = Math.max(
+    0,
+    Math.round(
+      Number(clientTermsAny.actualSettlementValue ?? projectFinancials.effectiveContractValue ?? 0) || 0
+    )
+  );
+  const currentTotalPenaltyAmount = bonusSummary.rows.reduce(
+    (sum, r) => sum + (r.schedulePenalty || 0) + (r.budgetPenalty || 0) + (r.settlementPenalty || 0),
+    0
+  );
+
+  const [directorSettlementDraft, setDirectorSettlementDraft] = useState<string>(
+    String(existingActualSettlement)
+  );
+  const [directorDiscountDraft, setDirectorDiscountDraft] = useState<string>(
+    String(existingSettlementDiscount)
+  );
+  const [directorPenaltyDraft, setDirectorPenaltyDraft] = useState<string>(
+    String(Math.round(currentTotalPenaltyAmount))
+  );
+  const [directorPenaltyReason, setDirectorPenaltyReason] = useState<string>(
+    'Giám đốc điều chỉnh / miễn phạt quyết toán'
+  );
+  const [directorSavingKey, setDirectorSavingKey] = useState<
+    'SETTLEMENT' | 'PENALTY' | null
+  >(null);
+  const [directorEditFeedback, setDirectorEditFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setDirectorSettlementDraft(String(existingActualSettlement));
+    setDirectorDiscountDraft(String(existingSettlementDiscount));
+  }, [project.id, existingActualSettlement, existingSettlementDiscount]);
+
+  useEffect(() => {
+    setDirectorPenaltyDraft(String(Math.round(currentTotalPenaltyAmount)));
+  }, [project.id, currentTotalPenaltyAmount]);
+
+  const handleSaveDirectorSettlementOverride = async () => {
+    if (!isSuperAdmin || !onUpdateClientPaymentTerms) return;
+    const parsedFinal = Math.round(Number(directorSettlementDraft.replace(/[^\d.-]/g, '')));
+    const parsedDiscount = Math.max(
+      0,
+      Math.round(Number(directorDiscountDraft.replace(/[^\d.-]/g, '')) || 0)
+    );
+    if (!Number.isFinite(parsedFinal) || parsedFinal <= 0) {
+      setDirectorEditFeedback({
+        type: 'err',
+        text: 'Giá trị Quyết toán sau Giảm giá phải lớn hơn 0 đ.',
+      });
+      return;
+    }
+    setDirectorSavingKey('SETTLEMENT');
+    setDirectorEditFeedback(null);
+    try {
+      const existingTermsObj = (project.clientPaymentTerms ?? {}) as unknown as Record<
+        string,
+        unknown
+      >;
+      const res = await onUpdateClientPaymentTerms(project.id, {
+        ...(existingTermsObj as unknown as UpdateClientPaymentTermsPayload),
+        settlementDiscountAmount: parsedDiscount,
+        actualSettlementValue: parsedFinal,
+      } as UpdateClientPaymentTermsPayload);
+      if (res && !res.ok) {
+        setDirectorEditFeedback({
+          type: 'err',
+          text: res.error || 'Không thể lưu Giá trị Quyết toán.',
+        });
+        return;
+      }
+      if (isBonusSettled && onRecalculateBonusSettlement) {
+        await onRecalculateBonusSettlement(project.id);
+      }
+      setDirectorEditFeedback({
+        type: 'ok',
+        text: `Đã cập nhật Giá trị Quyết toán sau Giảm giá thành ${formatVND(parsedFinal)}${
+          parsedDiscount > 0 ? ` (Giảm giá -${formatVND(parsedDiscount)})` : ''
+        } và đồng bộ lại Lợi nhuận & Quỹ thưởng.`,
+      });
+    } finally {
+      setDirectorSavingKey(null);
+    }
+  };
+
+  const handleDirectorBonusConfigWithRecalc = async (
+    projectId: string,
+    patch: ProjectBonusConfigPatch
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!onUpdateProjectBonusConfig) {
+      return { ok: false, error: 'Chưa hỗ trợ cập nhật cấu hình quỹ thưởng.' };
+    }
+    const res = await onUpdateProjectBonusConfig(projectId, patch);
+    if (res.ok && isBonusSettled && onRecalculateBonusSettlement) {
+      await onRecalculateBonusSettlement(projectId);
+    }
+    return res;
+  };
+
+  const handleDirectorPenaltyWithRecalc = async (
+    projectId: string,
+    amount: number,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!onDirectAdjustPenalty) {
+      return { ok: false, error: 'Chưa hỗ trợ điều chỉnh phạt trực tiếp.' };
+    }
+    const res = await onDirectAdjustPenalty(projectId, amount, reason);
+    if (res.ok && isBonusSettled && onRecalculateBonusSettlement) {
+      await onRecalculateBonusSettlement(projectId);
+    }
+    return res;
+  };
+
+  const handleQuickSaveDirectorPenalty = async (overrideAmount?: number) => {
+    if (!isSuperAdmin || !onDirectAdjustPenalty) return;
+    const targetAmt =
+      overrideAmount !== undefined
+        ? Math.max(0, Math.round(overrideAmount))
+        : Math.max(0, Math.round(Number(directorPenaltyDraft.replace(/[^\d.-]/g, '')) || 0));
+    const reasonText =
+      directorPenaltyReason.trim() ||
+      (targetAmt === 0 ? 'Giám đốc miễn phạt dự án' : 'Giám đốc điều chỉnh mức phạt');
+    setDirectorSavingKey('PENALTY');
+    setDirectorEditFeedback(null);
+    try {
+      const res = await handleDirectorPenaltyWithRecalc(project.id, targetAmt, reasonText);
+      if (!res.ok) {
+        setDirectorEditFeedback({
+          type: 'err',
+          text: res.error || 'Không thể lưu điều chỉnh phạt.',
+        });
+        return;
+      }
+      setDirectorPenaltyDraft(String(targetAmt));
+      setDirectorEditFeedback({
+        type: 'ok',
+        text:
+          targetAmt === 0
+            ? 'Đã miễn toàn bộ phạt về 0 đ và tự động tính lại Quỹ thưởng dự án.'
+            : `Đã điều chỉnh mức phạt thành ${formatVND(targetAmt)} và tự động tính lại Quỹ thưởng.`,
+      });
+    } finally {
+      setDirectorSavingKey(null);
+    }
+  };
+
   const canInspectOrApprove =
     currentUser.role === 'SUPER_ADMIN' ||
     currentUser.role === 'PROJECT_DIRECTOR' ||
@@ -1257,8 +1423,50 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 {formatVND(projectFinancials.effectiveContractValue)}
               </p>
               <p className="text-[11px] text-slate-600 font-mono-tabular">
-                Hợp đồng hiệu lực sau phụ lục
+                {existingSettlementDiscount > 0
+                  ? `Đã trừ Giảm giá (Discount): -${formatVND(existingSettlementDiscount)}`
+                  : 'Hợp đồng hiệu lực sau phụ lục / quyết toán'}
               </p>
+              {isSuperAdmin && onUpdateClientPaymentTerms && (
+                <div className="pt-2 mt-1 border-t border-slate-200 space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        QT sau Giảm giá (đ)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={100000}
+                        value={directorSettlementDraft}
+                        onChange={(e) => setDirectorSettlementDraft(e.target.value)}
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular font-bold text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        Giảm giá / Discount
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={directorDiscountDraft}
+                        onChange={(e) => setDirectorDiscountDraft(e.target.value)}
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular text-slate-900"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={directorSavingKey === 'SETTLEMENT'}
+                    onClick={() => void handleSaveDirectorSettlementOverride()}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    {directorSavingKey === 'SETTLEMENT' ? 'Đang lưu...' : 'Lưu giá trị Quyết toán'}
+                  </button>
+                </div>
+              )}
               {onJumpToClientCashflow && (
                 <button
                   type="button"
@@ -1658,6 +1866,174 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
+            {isSuperAdmin && (
+              <div
+                data-testid={`super-admin-closed-project-controls-${project.id}`}
+                className="rounded-xl border border-amber-300 bg-amber-50/60 p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-extrabold text-amber-950">
+                      Quyền Giám đốc (SUPER_ADMIN) — Mở khóa điều chỉnh dự án đã đóng
+                    </p>
+                    <p className="text-[11px] text-amber-900/90 mt-0.5">
+                      Chỉnh trực tiếp Giá trị Quyết toán sau Giảm giá, Tỷ lệ Quỹ thưởng và Điều chỉnh / Miễn phạt; hệ thống tự động tính lại Lợi nhuận &amp; Quỹ thưởng ngay sau khi lưu.
+                    </p>
+                  </div>
+                </div>
+
+                {directorEditFeedback && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-[11px] font-semibold ${
+                      directorEditFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                    }`}
+                  >
+                    {directorEditFeedback.text}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {/* 1. Chỉnh trực tiếp Giá trị Quyết toán sau Giảm giá */}
+                  {onUpdateClientPaymentTerms && (
+                    <div className="rounded-lg border border-amber-200 bg-white p-3 space-y-2">
+                      <p className="font-bold text-slate-900">
+                        1. Giá trị Quyết toán sau Giảm giá (HĐ CĐT)
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label
+                            htmlFor={`sa-sett-val-${project.id}`}
+                            className="block text-[11px] font-semibold text-slate-600 mb-1"
+                          >
+                            Giá trị QT sau Giảm giá (VNĐ)
+                          </label>
+                          <input
+                            id={`sa-sett-val-${project.id}`}
+                            data-testid="super-admin-settlement-value-input"
+                            type="number"
+                            min={0}
+                            step={100000}
+                            value={directorSettlementDraft}
+                            onChange={(e) => setDirectorSettlementDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`sa-sett-disc-${project.id}`}
+                            className="block text-[11px] font-semibold text-slate-600 mb-1"
+                          >
+                            Giảm giá / Discount (VNĐ)
+                          </label>
+                          <input
+                            id={`sa-sett-disc-${project.id}`}
+                            data-testid="super-admin-settlement-discount-input"
+                            type="number"
+                            min={0}
+                            step={10000}
+                            value={directorDiscountDraft}
+                            onChange={(e) => setDirectorDiscountDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular text-slate-900"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] text-slate-500 font-mono-tabular">
+                          Hiện hành: <strong>{formatVND(projectFinancials.effectiveContractValue)}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="super-admin-save-settlement-btn"
+                          disabled={directorSavingKey === 'SETTLEMENT'}
+                          onClick={() => void handleSaveDirectorSettlementOverride()}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          {directorSavingKey === 'SETTLEMENT'
+                            ? 'Đang lưu...'
+                            : 'Lưu giá trị Quyết toán'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 2. Điều chỉnh / Miễn phạt trực tiếp */}
+                  {onDirectAdjustPenalty && (
+                    <div className="rounded-lg border border-amber-200 bg-white p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-slate-900">
+                          2. Điều chỉnh / Miễn phạt trực tiếp
+                        </p>
+                        <span className="font-mono-tabular font-bold text-rose-700 text-[11px]">
+                          Phạt hiện tại:{' '}
+                          {currentTotalPenaltyAmount > 0
+                            ? `-${formatVND(currentTotalPenaltyAmount)}`
+                            : '0 ₫'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label
+                            htmlFor={`sa-pen-amt-${project.id}`}
+                            className="block text-[11px] font-semibold text-slate-600 mb-1"
+                          >
+                            Mức phạt áp dụng (VNĐ)
+                          </label>
+                          <input
+                            id={`sa-pen-amt-${project.id}`}
+                            data-testid="super-admin-penalty-amount-input"
+                            type="number"
+                            min={0}
+                            step={10000}
+                            value={directorPenaltyDraft}
+                            onChange={(e) => setDirectorPenaltyDraft(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`sa-pen-reason-${project.id}`}
+                            className="block text-[11px] font-semibold text-slate-600 mb-1"
+                          >
+                            Lý do điều chỉnh / miễn phạt
+                          </label>
+                          <input
+                            id={`sa-pen-reason-${project.id}`}
+                            type="text"
+                            value={directorPenaltyReason}
+                            onChange={(e) => setDirectorPenaltyReason(e.target.value)}
+                            placeholder="VD: Miễn phạt tiến độ do CĐT điều chỉnh"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          data-testid="super-admin-waive-penalty-btn"
+                          disabled={directorSavingKey === 'PENALTY'}
+                          onClick={() => void handleQuickSaveDirectorPenalty(0)}
+                          className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer"
+                        >
+                          Miễn phạt về 0 đ
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="super-admin-save-penalty-btn"
+                          disabled={directorSavingKey === 'PENALTY'}
+                          onClick={() => void handleQuickSaveDirectorPenalty()}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          {directorSavingKey === 'PENALTY' ? 'Đang lưu...' : 'Lưu điều chỉnh phạt'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {canSeeTransparencyPool && (
               <BonusPoolTransparencyCard
                 project={project}
@@ -1665,15 +2041,27 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 testId={`handover-transparency-${project.id}`}
               />
             )}
-            {isSuperAdmin && resolvedBonusSettlement?.status !== 'PAID' && (
+
+            {isSuperAdmin && (
               <DirectorBonusConfigPanel
-                project={project}
+                project={unlockedProjectForDirector}
                 currentUser={currentUser}
                 summary={bonusSummary}
                 compact
-                canEditBonusShares={canEditBonusShares}
+                canEditBonusShares={true}
                 onOpenBonusShareEditor={onOpenBonusShareEditor}
-                onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+                onUpdateProjectBonusConfig={handleDirectorBonusConfigWithRecalc}
+              />
+            )}
+
+            {isSuperAdmin && (
+              <PenaltyAdjustmentPanel
+                project={unlockedProjectForDirector}
+                currentUser={currentUser}
+                summary={bonusSummary}
+                onDirectAdjustPenalty={handleDirectorPenaltyWithRecalc}
+                onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+                onReviewPenaltyProposal={onReviewPenaltyProposal}
               />
             )}
 
