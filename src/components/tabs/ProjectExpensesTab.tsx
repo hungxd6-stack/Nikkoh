@@ -5,12 +5,15 @@ import {
   ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
   FileText,
   History,
+  Layers,
   Loader2,
   Lock,
   Pencil,
@@ -35,6 +38,7 @@ import {
   PaymentRequest,
   Project,
   ProjectContractor,
+  PurchaseOrder,
   UserAccount,
 } from '../../types/nikkoh';
 import {
@@ -146,6 +150,51 @@ import {
   type DisburseSiteAdvancePayload,
   type SubmitSiteAdvanceSettlementPayload,
 } from '../../utils/siteSupervisorWorkflow';
+
+const PO_VISUAL_MERGE_STORAGE_PREFIX = 'nikkoh_po_visual_merge_groups_v1:';
+const PO_VISUAL_MERGE_SYNC_EVENT = 'nikkoh:po-visual-merge-updated';
+
+interface PoVisualMergeGroup {
+  id: string;
+  normalizedVendor: string;
+  memberPoIds: string[];
+  updatedAt: string;
+}
+
+function loadPoVisualMergeGroups(projectId: string): PoVisualMergeGroup[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (g): g is PoVisualMergeGroup =>
+        Boolean(g) &&
+        typeof g.id === 'string' &&
+        typeof g.normalizedVendor === 'string' &&
+        Array.isArray(g.memberPoIds) &&
+        g.memberPoIds.length >= 2
+    );
+  } catch {
+    return [];
+  }
+}
+
+function comparePoChronologicalForKt02Group(
+  a: PurchaseOrder | null | undefined,
+  b: PurchaseOrder | null | undefined
+): number {
+  const aTime = Date.parse(a?.createdAt || a?.poDate || '');
+  const bTime = Date.parse(b?.createdAt || b?.poDate || '');
+  const aValid = !Number.isNaN(aTime);
+  const bValid = !Number.isNaN(bTime);
+  if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+  const aDate = a?.poDate || '';
+  const bDate = b?.poDate || '';
+  if (aDate !== bDate) return aDate.localeCompare(bDate);
+  return (a?.poNumber || '').localeCompare(b?.poNumber || '', undefined, { numeric: true });
+}
 
 interface ProjectExpensesTabProps {
   project: Project;
@@ -824,6 +873,132 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     onlyMyActions,
     kt02ActionReasonById,
   ]);
+
+  // Live sync with Drag & Drop PO Merge Groups from ProjectPurchaseOrdersTab
+  const [poVisualMergeGroups, setPoVisualMergeGroups] = useState<PoVisualMergeGroup[]>(() =>
+    loadPoVisualMergeGroups(project.id)
+  );
+  const [expandedMergedGroupIds, setExpandedMergedGroupIds] = useState<Record<string, boolean>>(
+    {}
+  );
+
+  useEffect(() => {
+    setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+    setExpandedMergedGroupIds({});
+    const handleSync = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ projectId?: string }>).detail;
+      if (!detail?.projectId || detail.projectId === project.id) {
+        setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      }
+    };
+    const handleStorage = (evt: StorageEvent) => {
+      if (evt.key === `${PO_VISUAL_MERGE_STORAGE_PREFIX}${project.id}`) {
+        setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      }
+    };
+    window.addEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [project.id]);
+
+  // Group KT-02 rows belonging to the same merged PO group into 1 consolidated vendor row
+  // (pure display aggregation — exact sum of member rows, 0 VND drift vs table totals)
+  const displayKt02Rows = useMemo(() => {
+    type SingleKt02DisplayRow = {
+      kind: 'SINGLE';
+      key: string;
+      entry: Kt02Entry;
+    };
+    type MergedKt02DisplayRow = {
+      kind: 'MERGED_GROUP';
+      key: string;
+      groupId: string;
+      members: Array<{
+        entry: Kt02Entry;
+        pipeline: Kt02PipelineState;
+        linkedPo: PurchaseOrder | null;
+      }>;
+    };
+
+    if (poVisualMergeGroups.length === 0) {
+      return filteredEntries.map<SingleKt02DisplayRow>((entry) => ({
+        kind: 'SINGLE',
+        key: entry.id,
+        entry,
+      }));
+    }
+
+    const poIdToGroupId = new Map<string, string>();
+    for (const grp of poVisualMergeGroups) {
+      for (const poId of grp.memberPoIds) {
+        if (!poIdToGroupId.has(poId)) {
+          poIdToGroupId.set(poId, grp.id);
+        }
+      }
+    }
+
+    const groupedMembersMap = new Map<
+      string,
+      Array<{
+        entry: Kt02Entry;
+        pipeline: Kt02PipelineState;
+        linkedPo: PurchaseOrder | null;
+      }>
+    >();
+
+    for (const entry of filteredEntries) {
+      if (!isKt02EntryActive(entry)) continue;
+      const pipeline = resolveKt02PipelineState(entry, project);
+      const linkedPo =
+        pipeline.linkedPo ?? resolveLinkedPoForKt02Entry(entry, project) ?? null;
+      if (!linkedPo) continue;
+      const groupId = poIdToGroupId.get(linkedPo.id);
+      if (!groupId) continue;
+      const list = groupedMembersMap.get(groupId) ?? [];
+      list.push({ entry, pipeline, linkedPo });
+      groupedMembersMap.set(groupId, list);
+    }
+
+    const result: Array<SingleKt02DisplayRow | MergedKt02DisplayRow> = [];
+    const emittedGroupIds = new Set<string>();
+
+    for (const entry of filteredEntries) {
+      if (isKt02EntryActive(entry)) {
+        const pipeline = resolveKt02PipelineState(entry, project);
+        const linkedPo =
+          pipeline.linkedPo ?? resolveLinkedPoForKt02Entry(entry, project) ?? null;
+        const groupId = linkedPo ? poIdToGroupId.get(linkedPo.id) : undefined;
+        const groupMembers = groupId ? groupedMembersMap.get(groupId) : undefined;
+
+        if (groupId && groupMembers && groupMembers.length >= 2) {
+          if (!emittedGroupIds.has(groupId)) {
+            emittedGroupIds.add(groupId);
+            const sortedMembers = [...groupMembers].sort((a, b) =>
+              comparePoChronologicalForKt02Group(a.linkedPo, b.linkedPo)
+            );
+            result.push({
+              kind: 'MERGED_GROUP',
+              key: `merged-kt02-${groupId}`,
+              groupId,
+              members: sortedMembers,
+            });
+          }
+          continue;
+        }
+      }
+
+      result.push({
+        kind: 'SINGLE',
+        key: entry.id,
+        entry,
+      });
+    }
+
+    return result;
+  }, [filteredEntries, poVisualMergeGroups, project]);
 
   const filterTabs: { id: Kt02UnifiedFilter; label: string; count: number }[] = useMemo(
     () => [
@@ -2274,7 +2449,276 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredEntries.map((entry, idx) => {
+                  {displayKt02Rows.map((displayRow, idx) => {
+                    if (displayRow.kind === 'MERGED_GROUP') {
+                      const members = displayRow.members;
+                      const rootMember = members[0];
+                      const rootEntry = rootMember.entry;
+                      const memberMetrics = members.map((mem) => {
+                        const metrics = computeKt02RowMetrics(mem.entry, mem.linkedPo);
+                        return { ...mem, metrics };
+                      });
+                      const groupTotalValue = memberMetrics.reduce(
+                        (sum, item) => sum + item.metrics.effectiveBaseline,
+                        0
+                      );
+                      const groupPaidTotal = memberMetrics.reduce(
+                        (sum, item) => sum + item.metrics.paidTotal,
+                        0
+                      );
+                      const groupRemainingTotal = memberMetrics.reduce(
+                        (sum, item) => sum + item.metrics.remainingTotal,
+                        0
+                      );
+                      const groupWarrantyTotal = memberMetrics.reduce(
+                        (sum, item) =>
+                          sum +
+                          (item.entry.hasWarrantyRetention
+                            ? item.metrics.warrantyRetentionAmount
+                            : 0),
+                        0
+                      );
+                      const paidMemberCount = memberMetrics.filter(
+                        (item) =>
+                          item.metrics.effectiveBaseline > 0 &&
+                          item.metrics.remainingTotal <= 0
+                      ).length;
+                      const isGroupFullyPaid =
+                        groupTotalValue > 0 && groupRemainingTotal <= 0;
+                      const isGroupPartiallyPaid = !isGroupFullyPaid && groupPaidTotal > 0;
+                      const latestGroupPaidDate = memberMetrics
+                        .flatMap((item) => [
+                          ...item.pipeline.paidDntts.map((r) => r.paidDate || r.paidAt),
+                          ...(item.linkedPo?.installments ?? [])
+                            .filter((i) => i.isPaid)
+                            .map((i) => i.paidDate),
+                        ])
+                        .filter(Boolean)
+                        .sort()
+                        .slice(-1)[0];
+                      const groupMyActionItem = memberMetrics.find((item) =>
+                        Boolean(kt02ActionReasonById[item.entry.id])
+                      );
+                      const groupMyReason = groupMyActionItem
+                        ? kt02ActionReasonById[groupMyActionItem.entry.id]
+                        : undefined;
+                      const isExpanded = Boolean(expandedMergedGroupIds[displayRow.groupId]);
+
+                      return (
+                        <tr
+                          key={displayRow.key}
+                          id={`alert-target-kt02-${rootEntry.id}`}
+                          data-testid={`kt02-merged-group-row-${displayRow.groupId}`}
+                          className={`align-top transition-colors ${
+                            groupMyReason
+                              ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                              : 'bg-indigo-50/25 hover:bg-indigo-50/50'
+                          }`}
+                        >
+                          {/* Col 1: Consolidated Vendor + Merged PO Chips + Expandable Sub-PO Breakdown */}
+                          <td className="py-3 px-4 break-words">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                              <span className="font-mono-tabular font-semibold text-slate-500">
+                                #{idx + 1}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{rootEntry.category}</span>
+                              <span className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-900">
+                                <Layers className="w-3 h-3 shrink-0" />
+                                Gộp {members.length} PO
+                              </span>
+                            </div>
+
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`kt02-partner-btn-${rootEntry.id}`}
+                                onClick={() =>
+                                  handleOpenPartnerRecord(rootMember.entry, rootMember.pipeline)
+                                }
+                                className="text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-blue-600 hover:underline transition-colors cursor-pointer"
+                              >
+                                {rootEntry.vendorName}
+                              </button>
+                              {groupMyReason && (
+                                <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                                  🔴 Việc của bạn: {groupMyReason}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Individual PO Number Chips (PO GỐC, PO PHỤ 1, ...) */}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              {memberMetrics.map((mem, memIdx) => (
+                                <button
+                                  key={mem.entry.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenPartnerRecord(mem.entry, mem.pipeline)
+                                  }
+                                  title={`${memIdx === 0 ? 'PO GỐC' : `PO PHỤ ${memIdx}`}: ${mem.entry.workScope || ''} (${formatVND(mem.metrics.effectiveBaseline)})`}
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold cursor-pointer transition-colors ${
+                                    memIdx === 0
+                                      ? 'border-sky-300 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                                      : 'border-purple-300 bg-purple-50 text-purple-900 hover:bg-purple-100'
+                                  }`}
+                                >
+                                  <span className="font-sans font-extrabold">
+                                    {memIdx === 0 ? 'PO GỐC' : `PHỤ ${memIdx}`}:
+                                  </span>
+                                  <span>
+                                    {mem.linkedPo?.poNumber ||
+                                      mem.entry.poNumberDisplay ||
+                                      `#${memIdx + 1}`}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+
+                            {/* Expandable per-PO detail breakdown */}
+                            {isExpanded && (
+                              <div className="mt-2 rounded-lg border border-indigo-200/80 bg-white divide-y divide-slate-100 overflow-hidden">
+                                {memberMetrics.map((mem, memIdx) => (
+                                  <div
+                                    key={mem.entry.id}
+                                    className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenPartnerRecord(mem.entry, mem.pipeline)
+                                      }
+                                      className="text-left min-w-0 flex-1 hover:text-blue-600 cursor-pointer"
+                                    >
+                                      <span className="font-bold text-slate-800">
+                                        {memIdx === 0 ? 'PO GỐC' : `PO PHỤ ${memIdx}`} ·{' '}
+                                        {mem.linkedPo?.poNumber || mem.entry.poNumberDisplay}
+                                      </span>
+                                      {mem.entry.workScope && (
+                                        <span className="block text-[10px] text-slate-500 truncate">
+                                          {mem.entry.workScope}
+                                        </span>
+                                      )}
+                                    </button>
+                                    <span className="font-mono-tabular font-bold text-slate-800 whitespace-nowrap shrink-0">
+                                      <span className="text-emerald-700">
+                                        {formatVND(mem.metrics.paidTotal)}
+                                      </span>{' '}
+                                      / {formatVND(mem.metrics.effectiveBaseline)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Col 2: Consolidated Document Status */}
+                          <td className="py-3 px-4">
+                            <div className="space-y-1.5">
+                              {isGroupFullyPaid ? (
+                                <PaymentStatusStamp
+                                  mode="PAID_FULL"
+                                  paidDate={latestGroupPaidDate}
+                                  testId={`kt02-merged-paid-stamp-${displayRow.groupId}`}
+                                />
+                              ) : isGroupPartiallyPaid ? (
+                                <PaymentStatusStamp
+                                  mode="PARTIAL"
+                                  paidCount={paidMemberCount}
+                                  paidDate={latestGroupPaidDate}
+                                  testId={`kt02-merged-partial-stamp-${displayRow.groupId}`}
+                                />
+                              ) : (
+                                <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                                  Đang thực hiện ({paidMemberCount}/{members.length} PO đủ TT)
+                                </span>
+                              )}
+                              <div className="text-[10px] text-slate-500">
+                                Đã thanh toán đủ {paidMemberCount}/{members.length} PO trong nhóm
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Col 3: Summed Paid / Total Order Value & Remaining */}
+                          <td className="py-3 px-4 text-right font-mono-tabular">
+                            <div className="text-xs font-bold">
+                              <span className="text-emerald-700">
+                                {formatVND(groupPaidTotal)}
+                              </span>
+                              <span className="mx-1 text-slate-300 font-normal">/</span>
+                              <span className="text-slate-900">
+                                {formatVND(groupTotalValue)}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[10px] font-semibold text-indigo-700">
+                              Tổng giá trị {members.length} PO đã gộp
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-600">
+                              Còn lại:{' '}
+                              <strong
+                                className={
+                                  groupRemainingTotal > 0
+                                    ? 'text-slate-900'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {formatVND(groupRemainingTotal)}
+                              </strong>
+                              {groupWarrantyTotal > 0 && (
+                                <span className="block text-[10px] text-amber-700">
+                                  (BH giữ lại: {formatVND(groupWarrantyTotal)})
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Col 4: Expand/Collapse & Action */}
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {groupMyActionItem && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenPartnerRecord(
+                                      groupMyActionItem.entry,
+                                      groupMyActionItem.pipeline
+                                    )
+                                  }
+                                  className="inline-flex items-center px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shadow-xs"
+                                >
+                                  Xử lý
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                data-testid={`kt02-merged-toggle-${displayRow.groupId}`}
+                                onClick={() =>
+                                  setExpandedMergedGroupIds((prev) => ({
+                                    ...prev,
+                                    [displayRow.groupId]: !prev[displayRow.groupId],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                    <span>Thu gọn</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                    <span>Chi tiết</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    const entry = displayRow.entry;
                     const pipeline = resolveKt02PipelineState(entry, project);
                     const linkedPo =
                       pipeline.linkedPo ??
@@ -2867,7 +3311,183 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
             {/* MOBILE CARD VIEW (< md) — Flat & Clean, Direct Partner Click */}
             <div className="md:hidden divide-y divide-slate-200">
-              {filteredEntries.map((entry, idx) => {
+              {displayKt02Rows.map((displayRow, idx) => {
+                if (displayRow.kind === 'MERGED_GROUP') {
+                  const members = displayRow.members;
+                  const rootMember = members[0];
+                  const rootEntry = rootMember.entry;
+                  const memberMetrics = members.map((mem) => ({
+                    ...mem,
+                    metrics: computeKt02RowMetrics(mem.entry, mem.linkedPo),
+                  }));
+                  const groupTotalValue = memberMetrics.reduce(
+                    (sum, item) => sum + item.metrics.effectiveBaseline,
+                    0
+                  );
+                  const groupPaidTotal = memberMetrics.reduce(
+                    (sum, item) => sum + item.metrics.paidTotal,
+                    0
+                  );
+                  const groupRemainingTotal = memberMetrics.reduce(
+                    (sum, item) => sum + item.metrics.remainingTotal,
+                    0
+                  );
+                  const groupWarrantyTotal = memberMetrics.reduce(
+                    (sum, item) =>
+                      sum +
+                      (item.entry.hasWarrantyRetention
+                        ? item.metrics.warrantyRetentionAmount
+                        : 0),
+                    0
+                  );
+                  const paidMemberCount = memberMetrics.filter(
+                    (item) =>
+                      item.metrics.effectiveBaseline > 0 &&
+                      item.metrics.remainingTotal <= 0
+                  ).length;
+                  const isGroupFullyPaid = groupTotalValue > 0 && groupRemainingTotal <= 0;
+                  const isGroupPartiallyPaid = !isGroupFullyPaid && groupPaidTotal > 0;
+                  const isExpanded = Boolean(expandedMergedGroupIds[displayRow.groupId]);
+
+                  return (
+                    <div
+                      key={displayRow.key}
+                      id={`alert-target-kt02-mobile-${rootEntry.id}`}
+                      data-testid={`kt02-mobile-merged-group-${displayRow.groupId}`}
+                      className="p-4 space-y-2.5 text-xs bg-indigo-50/30"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            <span>
+                              #{idx + 1} · {rootEntry.category}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-900">
+                              <Layers className="w-3 h-3 shrink-0" />
+                              Gộp {members.length} PO
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenPartnerRecord(rootMember.entry, rootMember.pipeline)
+                            }
+                            className="mt-0.5 text-left text-sm font-bold text-slate-900 hover:text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {rootEntry.vendorName}
+                          </button>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {memberMetrics.map((mem, memIdx) => (
+                              <button
+                                key={mem.entry.id}
+                                type="button"
+                                onClick={() =>
+                                  handleOpenPartnerRecord(mem.entry, mem.pipeline)
+                                }
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold cursor-pointer ${
+                                  memIdx === 0
+                                    ? 'border-sky-300 bg-sky-50 text-sky-900'
+                                    : 'border-purple-300 bg-purple-50 text-purple-900'
+                                }`}
+                              >
+                                <span className="font-sans font-extrabold">
+                                  {memIdx === 0 ? 'PO GỐC' : `PHỤ ${memIdx}`}:
+                                </span>
+                                <span>
+                                  {mem.linkedPo?.poNumber || mem.entry.poNumberDisplay}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedMergedGroupIds((prev) => ({
+                              ...prev,
+                              [displayRow.groupId]: !prev[displayRow.groupId],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700 shrink-0 cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isExpanded ? 'Thu gọn' : 'Chi tiết'}</span>
+                        </button>
+                      </div>
+
+                      {isGroupFullyPaid ? (
+                        <PaymentStatusStamp mode="PAID_FULL" />
+                      ) : isGroupPartiallyPaid ? (
+                        <PaymentStatusStamp mode="PARTIAL" paidCount={paidMemberCount} />
+                      ) : (
+                        <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                          Đã TT đủ {paidMemberCount}/{members.length} PO
+                        </span>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-white border border-indigo-200/80 px-3 py-2 font-mono-tabular">
+                        <div>
+                          <span className="text-[10px] text-slate-500 font-sans block">
+                            Đã chi / Tổng {members.length} PO gộp
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            <span className="text-emerald-700">
+                              {formatVND(groupPaidTotal)}
+                            </span>{' '}
+                            / {formatVND(groupTotalValue)}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-500 font-sans block">
+                            Còn lại{groupWarrantyTotal > 0 ? ' (Gồm BH)' : ''}
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {formatVND(groupRemainingTotal)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="rounded-lg border border-indigo-200 bg-white divide-y divide-slate-100 overflow-hidden">
+                          {memberMetrics.map((mem, memIdx) => (
+                            <button
+                              key={mem.entry.id}
+                              type="button"
+                              onClick={() =>
+                                handleOpenPartnerRecord(mem.entry, mem.pipeline)
+                              }
+                              className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11px] font-bold text-slate-800">
+                                  {memIdx === 0 ? 'PO GỐC' : `PO PHỤ ${memIdx}`} ·{' '}
+                                  {mem.linkedPo?.poNumber || mem.entry.poNumberDisplay}
+                                </div>
+                                {mem.entry.workScope && (
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {mem.entry.workScope}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="font-mono-tabular text-[11px] font-bold text-slate-900 whitespace-nowrap shrink-0">
+                                <span className="text-emerald-700">
+                                  {formatVND(mem.metrics.paidTotal)}
+                                </span>{' '}
+                                / {formatVND(mem.metrics.effectiveBaseline)}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const entry = displayRow.entry;
                 const pipeline = resolveKt02PipelineState(entry, project);
                 const linkedPo =
                   pipeline.linkedPo ??

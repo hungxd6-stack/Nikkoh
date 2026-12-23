@@ -12,6 +12,8 @@ import {
   FileSignature,
   FileText,
   Gauge,
+  GripVertical,
+  Layers,
   ListFilter,
   Pencil,
   Plus,
@@ -20,6 +22,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Unlink,
   Wallet,
   X,
 } from 'lucide-react';
@@ -124,6 +127,7 @@ import {
   canResolveDuplicatePo,
   canSuperAdminDeleteDuplicatePaidPo,
   getDuplicateVendorPoStats,
+  normalizeVendorNameForDuplicateCheck,
 } from '../../utils/poDuplicateAudit';
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
@@ -160,6 +164,112 @@ function formatShortDayMonth(iso?: string): string {
   const mm = String(dt.getMonth() + 1).padStart(2, '0');
   return `${dd}/${mm}`;
 }
+
+const PO_VISUAL_MERGE_STORAGE_PREFIX = 'nikkoh_po_visual_merge_groups_v1:';
+const PO_VISUAL_MERGE_SYNC_EVENT = 'nikkoh:po-visual-merge-updated';
+
+interface PoVisualMergeGroup {
+  id: string;
+  normalizedVendor: string;
+  memberPoIds: string[];
+  updatedAt: string;
+}
+
+function normalizeVendorKeyForVisualMerge(rawName: string | undefined | null): string {
+  const base = normalizeVendorNameForDuplicateCheck(rawName);
+  if (!base) return '';
+  const stripped = base
+    .replace(
+      /(?:^|\s)(công ty|cty|tnhh|cổ phần|cp|mtv|tm|dv|xd|sx|thương mại|dịch vụ|xây dựng|sản xuất|&)(?=\s|$)/gu,
+      ' '
+    )
+    .replace(/[.,\-_/()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.length >= 2 ? stripped : base;
+}
+
+function comparePoChronologicalForMerge(a: PurchaseOrder, b: PurchaseOrder): number {
+  const aTime = Date.parse(a.createdAt || a.poDate || '');
+  const bTime = Date.parse(b.createdAt || b.poDate || '');
+  const aValid = !Number.isNaN(aTime);
+  const bValid = !Number.isNaN(bTime);
+  if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+  const aDate = a.poDate || '';
+  const bDate = b.poDate || '';
+  if (aDate !== bDate) return aDate.localeCompare(bDate);
+  return (a.poNumber || '').localeCompare(b.poNumber || '', undefined, { numeric: true });
+}
+
+function loadPoVisualMergeGroups(projectId: string): PoVisualMergeGroup[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(`${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (g): g is PoVisualMergeGroup =>
+        Boolean(g) &&
+        typeof g.id === 'string' &&
+        typeof g.normalizedVendor === 'string' &&
+        Array.isArray(g.memberPoIds) &&
+        g.memberPoIds.length >= 2
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePoVisualMergeGroups(projectId: string, groups: PoVisualMergeGroup[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const sanitized = groups.filter((g) => g.memberPoIds.length >= 2);
+    window.localStorage.setItem(
+      `${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`,
+      JSON.stringify(sanitized)
+    );
+    window.dispatchEvent(
+      new CustomEvent(PO_VISUAL_MERGE_SYNC_EVENT, { detail: { projectId } })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+interface MergeGlowPalette {
+  outerBorder: string;
+  pulseBorder: string;
+  badgeClass: string;
+  dropRing: string;
+}
+
+const SAME_VENDOR_GLOW_PALETTES: MergeGlowPalette[] = [
+  {
+    outerBorder: 'border-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.55)]',
+    pulseBorder: 'border-amber-300 ring-2 ring-amber-400/75',
+    badgeClass: 'bg-amber-400 text-slate-950 border-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.8)]',
+    dropRing: 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02]',
+  },
+  {
+    outerBorder: 'border-fuchsia-300 shadow-[0_0_24px_rgba(232,121,249,0.55)]',
+    pulseBorder: 'border-fuchsia-300 ring-2 ring-fuchsia-400/75',
+    badgeClass: 'bg-fuchsia-400 text-slate-950 border-fuchsia-100 shadow-[0_0_12px_rgba(232,121,249,0.8)]',
+    dropRing: 'border-dashed border-fuchsia-300 ring-4 ring-fuchsia-400 scale-[1.02]',
+  },
+  {
+    outerBorder: 'border-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.55)]',
+    pulseBorder: 'border-cyan-300 ring-2 ring-cyan-400/75',
+    badgeClass: 'bg-cyan-300 text-slate-950 border-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.8)]',
+    dropRing: 'border-dashed border-cyan-300 ring-4 ring-cyan-400 scale-[1.02]',
+  },
+  {
+    outerBorder: 'border-orange-300 shadow-[0_0_24px_rgba(251,146,60,0.55)]',
+    pulseBorder: 'border-orange-300 ring-2 ring-orange-400/75',
+    badgeClass: 'bg-orange-400 text-slate-950 border-orange-100 shadow-[0_0_12px_rgba(251,146,60,0.8)]',
+    dropRing: 'border-dashed border-orange-300 ring-4 ring-orange-400 scale-[1.02]',
+  },
+];
 
 function CardMoneySummary({
   primaryLabel,
@@ -1719,6 +1829,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [activeNonCancelledPos, paymentRequests]
   );
 
+  const pendingContractPoIdSet = useMemo(
+    () => new Set(pendingContractPos.map((p) => p.id)),
+    [pendingContractPos]
+  );
+
   const pendingDnttList = useMemo(
     () =>
       paymentRequests.filter((pr) => {
@@ -1729,7 +1844,81 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [paymentRequests, pos]
   );
 
-  // All active payment requests across the project for Tab 3 ĐNTT card grid (unpaid/due first)
+  const pendingDnttIdSet = useMemo(
+    () => new Set(pendingDnttList.map((pr) => pr.id)),
+    [pendingDnttList]
+  );
+
+  const [onlyPendingCards, setOnlyPendingCards] = useState<boolean>(false);
+  const [directorActionBusy, setDirectorActionBusy] = useState<boolean>(false);
+  const [showDirectorReturnBox, setShowDirectorReturnBox] = useState<boolean>(false);
+  const [directorReturnReason, setDirectorReturnReason] = useState<string>('');
+
+  useEffect(() => {
+    setShowDirectorReturnBox(false);
+    setDirectorReturnReason('');
+  }, [openedFormMode, directSelectedPoId, directSelectedDnttId]);
+
+  const getPoCardAlertLabel = (targetPo: PurchaseOrder): string | null => {
+    if (
+      targetPo.status === 'CANCELLED' ||
+      isPoSettledOrCancelled(targetPo, paymentRequests)
+    ) {
+      return null;
+    }
+    if (isPurchaseOrderInPrStage(targetPo, paymentRequests)) {
+      return '⚠️ Chờ lập PO';
+    }
+    if (isPoNeedsSupplement(targetPo) && !targetPo.directorApproval) {
+      return '⚠️ Cần bổ sung PO';
+    }
+    if (targetPo.status === 'DRAFT' && !targetPo.directorApproval) {
+      return '⚠️ Chờ lập PO';
+    }
+    if (!targetPo.directorApproval && isPoSubmittedForApproval(targetPo)) {
+      return '✍️ Chờ GĐ duyệt PO';
+    }
+    return null;
+  };
+
+  const getContractCardAlertLabel = (targetPo: PurchaseOrder): string | null => {
+    if (!pendingContractPoIdSet.has(targetPo.id)) return null;
+    const rev = getEffectiveContractReviewStatus(targetPo);
+    if (rev === 'RETURNED_TO_PURCHASING') return '↩️ Trả về bổ sung HĐ';
+    if (rev === 'PENDING_ACCOUNTANT') return '📄 Chờ KT duyệt HĐ';
+    return '📄 Chờ lập HĐ';
+  };
+
+  const getDnttCardAlertLabel = (pr: PaymentRequest): string | null => {
+    if (!pendingDnttIdSet.has(pr.id)) return null;
+    if (Boolean(pr.returnedReason || pr.returnedAt)) return '↩️ Trả về bổ sung ĐNTT';
+    if (pr.directorApproval) return '💸 Chờ kế toán chi';
+    if (Boolean(pr.accountantApproval) || Boolean(pr.accountantApprovedForPrint)) {
+      return '✅ Chờ GĐ duyệt ĐNTT';
+    }
+    if (pr.status === 'DRAFT') return '💰 Chờ lập ĐNTT';
+    return '💰 Chờ KT duyệt ĐNTT';
+  };
+
+  // Tab 2 Contract cards: pending alert contracts floated to top
+  const sortedContractCards = useMemo(() => {
+    return [...activeNonCancelledPos].sort((a, b) => {
+      const aAlert = pendingContractPoIdSet.has(a.id) ? 0 : 1;
+      const bAlert = pendingContractPoIdSet.has(b.id) ? 0 : 1;
+      if (aAlert !== bAlert) return aAlert - bAlert;
+      return comparePoChronologicalForMerge(b, a);
+    });
+  }, [activeNonCancelledPos, pendingContractPoIdSet]);
+
+  const visibleContractCards = useMemo(
+    () =>
+      onlyPendingCards
+        ? sortedContractCards.filter((p) => pendingContractPoIdSet.has(p.id))
+        : sortedContractCards,
+    [sortedContractCards, onlyPendingCards, pendingContractPoIdSet]
+  );
+
+  // All active payment requests across the project for Tab 3 ĐNTT card grid (pending alert cards floated to top)
   const allActiveDnttCards = useMemo(() => {
     const poMap = new Map<string, PurchaseOrder>();
     for (const p of activeNonCancelledPos) {
@@ -1743,12 +1932,33 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       })
       .filter((entry): entry is { pr: PaymentRequest; linkedPo: PurchaseOrder } => entry !== null)
       .sort((a, b) => {
-        const aPaid = a.pr.status === 'PAID' ? 1 : 0;
-        const bPaid = b.pr.status === 'PAID' ? 1 : 0;
-        if (aPaid !== bPaid) return aPaid - bPaid;
+        const aPending = pendingDnttIdSet.has(a.pr.id) ? 0 : 1;
+        const bPending = pendingDnttIdSet.has(b.pr.id) ? 0 : 1;
+        if (aPending !== bPending) return aPending - bPending;
+        if (currentUser.role === 'SUPER_ADMIN' && aPending === 0 && bPending === 0) {
+          const aForDir =
+            !a.pr.directorApproval &&
+            (Boolean(a.pr.accountantApproval) || Boolean(a.pr.accountantApprovedForPrint))
+              ? 0
+              : 1;
+          const bForDir =
+            !b.pr.directorApproval &&
+            (Boolean(b.pr.accountantApproval) || Boolean(b.pr.accountantApprovedForPrint))
+              ? 0
+              : 1;
+          if (aForDir !== bForDir) return aForDir - bForDir;
+        }
         return (b.pr.requestDate || '').localeCompare(a.pr.requestDate || '');
       });
-  }, [paymentRequests, activeNonCancelledPos]);
+  }, [paymentRequests, activeNonCancelledPos, pendingDnttIdSet, currentUser.role]);
+
+  const visibleDnttCards = useMemo(
+    () =>
+      onlyPendingCards
+        ? allActiveDnttCards.filter(({ pr }) => pendingDnttIdSet.has(pr.id))
+        : allActiveDnttCards,
+    [allActiveDnttCards, onlyPendingCards, pendingDnttIdSet]
+  );
 
   // Payment requests belonging to the currently selected PO (when ĐNTT A4 Form is opened)
   const directPoDntts = useMemo(() => {
@@ -1764,6 +1974,121 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       directPoDntts[0]
     );
   }, [directPoDntts, directSelectedDnttId]);
+
+  const handleDirectorQuickApprove = async () => {
+    if (currentUser.role !== 'SUPER_ADMIN' || directorActionBusy) return;
+    setDirectorActionBusy(true);
+    setFeedback(null);
+    try {
+      if (openedFormMode === 'PO' && directActivePo && !directIsCreatingNew) {
+        if (!onApprovePurchaseOrderTier) {
+          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác phê duyệt PO.' });
+          return;
+        }
+        if (directActivePo.status === 'DRAFT' && onCompletePurchaseOrder) {
+          const completeRes = await onCompletePurchaseOrder(project.id, directActivePo.id);
+          if (!completeRes.ok) {
+            setFeedback({
+              type: 'err',
+              text: completeRes.error || 'Không thể chốt PO trước khi duyệt.',
+            });
+            return;
+          }
+        }
+        const approveRes = await onApprovePurchaseOrderTier(
+          project.id,
+          directActivePo.id,
+          'DIRECTOR'
+        );
+        if (approveRes.ok) {
+          setShowDirectorReturnBox(false);
+          setDirectorReturnReason('');
+          setFeedback({
+            type: 'ok',
+            text: `✅ Giám đốc đã phê duyệt PO ${directActivePo.poNumber} (${directActivePo.partnerName}).`,
+          });
+        } else {
+          setFeedback({
+            type: 'err',
+            text: approveRes.error || 'Không thể phê duyệt PO.',
+          });
+        }
+      } else if (openedFormMode === 'DNTT' && activeDirectDntt) {
+        if (!onApprovePaymentRequestTier) {
+          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác phê duyệt ĐNTT.' });
+          return;
+        }
+        const approveRes = await onApprovePaymentRequestTier(
+          project.id,
+          activeDirectDntt.id,
+          'DIRECTOR'
+        );
+        if (approveRes.ok) {
+          setShowDirectorReturnBox(false);
+          setDirectorReturnReason('');
+          setFeedback({
+            type: 'ok',
+            text: `✅ Giám đốc đã phê duyệt ĐNTT ${activeDirectDntt.requestNumber}.`,
+          });
+        } else {
+          setFeedback({
+            type: 'err',
+            text: approveRes.error || 'Không thể phê duyệt Phiếu ĐNTT.',
+          });
+        }
+      }
+    } finally {
+      setDirectorActionBusy(false);
+    }
+  };
+
+  const handleDirectorQuickReturn = async () => {
+    if (currentUser.role !== 'SUPER_ADMIN' || directorActionBusy) return;
+    const reason = directorReturnReason.trim();
+    if (!reason) {
+      setFeedback({ type: 'err', text: 'Vui lòng nhập lý do trả lại hồ sơ.' });
+      return;
+    }
+    setDirectorActionBusy(true);
+    setFeedback(null);
+    try {
+      if (openedFormMode === 'PO' && directActivePo && !directIsCreatingNew) {
+        if (!onRequestPoMissingInfo) {
+          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác trả lại PO.' });
+          return;
+        }
+        const res = await onRequestPoMissingInfo(project.id, directActivePo.id, ['OTHER'], reason);
+        if (res.ok) {
+          setShowDirectorReturnBox(false);
+          setDirectorReturnReason('');
+          setFeedback({
+            type: 'ok',
+            text: `↩️ Đã trả lại PO ${directActivePo.poNumber} kèm ghi chú chỉnh sửa.`,
+          });
+        } else {
+          setFeedback({ type: 'err', text: res.error || 'Không thể trả lại PO.' });
+        }
+      } else if (openedFormMode === 'DNTT' && activeDirectDntt) {
+        if (!onAccountantReturnPaymentRequest) {
+          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác trả lại ĐNTT.' });
+          return;
+        }
+        const res = await onAccountantReturnPaymentRequest(project.id, activeDirectDntt.id, reason);
+        if (res.ok) {
+          setShowDirectorReturnBox(false);
+          setDirectorReturnReason('');
+          setFeedback({
+            type: 'ok',
+            text: `↩️ Đã trả lại Phiếu ĐNTT ${activeDirectDntt.requestNumber} kèm lý do.`,
+          });
+        } else {
+          setFeedback({ type: 'err', text: res.error || 'Không thể trả lại Phiếu ĐNTT.' });
+        }
+      }
+    } finally {
+      setDirectorActionBusy(false);
+    }
+  };
 
   const handleAcceptIncomingRequest = (req: (typeof incomingPoRequests)[number]) => {
     setShowFullListView(false);
@@ -1802,6 +2127,340 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     if (targetPo.directorApproval) return 55;
     if (isPoSubmittedForApproval(targetPo)) return 30;
     return 15;
+  };
+
+  // ── VISUAL DRAG & DROP PO MERGE STATE (PURCHASING / ACCOUNTANT / SUPER_ADMIN) ──
+  const canDragMergePo =
+    currentUser.role === 'PURCHASING' ||
+    currentUser.role === 'ACCOUNTANT' ||
+    currentUser.role === 'SUPER_ADMIN';
+
+  const [visualMergeGroups, setVisualMergeGroups] = useState<PoVisualMergeGroup[]>(() =>
+    loadPoVisualMergeGroups(project.id)
+  );
+
+  useEffect(() => {
+    setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+    const handleSync = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ projectId?: string }>).detail;
+      if (!detail?.projectId || detail.projectId === project.id) {
+        setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      }
+    };
+    const handleStorage = (evt: StorageEvent) => {
+      if (evt.key === `${PO_VISUAL_MERGE_STORAGE_PREFIX}${project.id}`) {
+        setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      }
+    };
+    window.addEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [project.id]);
+
+  const [draggingMergeCard, setDraggingMergeCard] = useState<{
+    cardKey: string;
+    normalizedVendor: string;
+    poIds: string[];
+    partnerLabel: string;
+  } | null>(null);
+  const [dragOverMergeCardKey, setDragOverMergeCardKey] = useState<string | null>(null);
+  const [touchDragGhost, setTouchDragGhost] = useState<{
+    x: number;
+    y: number;
+    partnerLabel: string;
+  } | null>(null);
+  const suppressCardClickUntilRef = useRef<number>(0);
+
+  const persistMergeGroups = (nextGroups: PoVisualMergeGroup[]) => {
+    const cleaned = nextGroups.filter((g) => g.memberPoIds.length >= 2);
+    setVisualMergeGroups(cleaned);
+    savePoVisualMergeGroups(project.id, cleaned);
+  };
+
+  const handleMergePoSets = (
+    sourcePoIds: string[],
+    targetPoIds: string[],
+    normalizedVendor: string
+  ) => {
+    if (!canDragMergePo || !normalizedVendor) return;
+    const activeById = new Map(activeNonCancelledPos.map((p) => [p.id, p]));
+    const combinedUniqueIds = Array.from(
+      new Set([...sourcePoIds, ...targetPoIds])
+    ).filter((id) => activeById.has(id));
+    if (combinedUniqueIds.length < 2) return;
+
+    const combinedSet = new Set(combinedUniqueIds);
+    const remainingGroups = visualMergeGroups
+      .map((g) => ({
+        ...g,
+        memberPoIds: g.memberPoIds.filter((id) => !combinedSet.has(id) && activeById.has(id)),
+      }))
+      .filter((g) => g.memberPoIds.length >= 2);
+
+    const sortedCombinedIds = combinedUniqueIds.sort((idA, idB) =>
+      comparePoChronologicalForMerge(activeById.get(idA)!, activeById.get(idB)!)
+    );
+
+    const nextGroup: PoVisualMergeGroup = {
+      id: `po-merge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      normalizedVendor,
+      memberPoIds: sortedCombinedIds,
+      updatedAt: new Date().toISOString(),
+    };
+
+    persistMergeGroups([...remainingGroups, nextGroup]);
+  };
+
+  const handleSplitPoFromGroup = (groupId: string, poIdToDetach?: string) => {
+    if (!canDragMergePo) return;
+    const nextGroups = visualMergeGroups
+      .map((g) => {
+        if (g.id !== groupId) return g;
+        if (!poIdToDetach) {
+          return { ...g, memberPoIds: [] };
+        }
+        const remaining = g.memberPoIds.filter((id) => id !== poIdToDetach);
+        return {
+          ...g,
+          memberPoIds: remaining.length >= 2 ? remaining : [],
+          updatedAt: new Date().toISOString(),
+        };
+      })
+      .filter((g) => g.memberPoIds.length >= 2);
+    persistMergeGroups(nextGroups);
+  };
+
+  // Build sorted PO display cards: auto-cluster same-vendor cards adjacent + assign synced glow palettes
+  const { poGridDisplayCards, vendorGlowPaletteByKey } = useMemo(() => {
+    const activeById = new Map(activeNonCancelledPos.map((p) => [p.id, p]));
+    const consumedPoIds = new Set<string>();
+
+    type PoGridCardItem =
+      | {
+          kind: 'MERGED_GROUP';
+          cardKey: string;
+          groupId: string;
+          normalizedVendor: string;
+          pos: PurchaseOrder[];
+        }
+      | {
+          kind: 'SINGLE_PO';
+          cardKey: string;
+          normalizedVendor: string;
+          po: PurchaseOrder;
+        };
+
+    const rawItems: PoGridCardItem[] = [];
+
+    for (const grp of visualMergeGroups) {
+      const validMembers = grp.memberPoIds
+        .map((id) => activeById.get(id))
+        .filter((p): p is PurchaseOrder => p !== undefined && !consumedPoIds.has(p.id))
+        .sort(comparePoChronologicalForMerge);
+
+      if (validMembers.length >= 2) {
+        validMembers.forEach((p) => consumedPoIds.add(p.id));
+        const normalizedVendor =
+          normalizeVendorKeyForVisualMerge(validMembers[0].partnerName) ||
+          grp.normalizedVendor;
+        rawItems.push({
+          kind: 'MERGED_GROUP',
+          cardKey: `group:${grp.id}`,
+          groupId: grp.id,
+          normalizedVendor,
+          pos: validMembers,
+        });
+      }
+    }
+
+    for (const po of activeNonCancelledPos) {
+      if (consumedPoIds.has(po.id)) continue;
+      rawItems.push({
+        kind: 'SINGLE_PO',
+        cardKey: `po:${po.id}`,
+        normalizedVendor: normalizeVendorKeyForVisualMerge(po.partnerName),
+        po,
+      });
+    }
+
+    // Group items by normalizedVendor so cards of the same vendor ALWAYS stand side-by-side
+    const clusterOrder: string[] = [];
+    const clusterMap = new Map<string, PoGridCardItem[]>();
+    for (const item of rawItems) {
+      const clusterKey = item.normalizedVendor || item.cardKey;
+      if (!clusterMap.has(clusterKey)) {
+        clusterMap.set(clusterKey, []);
+        clusterOrder.push(clusterKey);
+      }
+      clusterMap.get(clusterKey)!.push(item);
+    }
+
+    const itemHasAlert = (item: PoGridCardItem): boolean =>
+      item.kind === 'MERGED_GROUP'
+        ? item.pos.some((p) => getPoCardAlertLabel(p) !== null)
+        : getPoCardAlertLabel(item.po) !== null;
+
+    // Sort within each cluster: alert items first, then chronologically
+    for (const list of clusterMap.values()) {
+      list.sort((a, b) => {
+        const aAlert = itemHasAlert(a) ? 0 : 1;
+        const bAlert = itemHasAlert(b) ? 0 : 1;
+        if (aAlert !== bAlert) return aAlert - bAlert;
+        const poA = a.kind === 'MERGED_GROUP' ? a.pos[0] : a.po;
+        const poB = b.kind === 'MERGED_GROUP' ? b.pos[0] : b.po;
+        return comparePoChronologicalForMerge(poA, poB);
+      });
+    }
+
+    // Float alert clusters to the VERY TOP while preserving same-vendor adjacency for Drag & Drop Merge
+    const mergeableClusters: string[] = [];
+    for (const k of clusterOrder) {
+      const items = clusterMap.get(k)!;
+      if (items.length >= 2 && items[0].normalizedVendor) {
+        mergeableClusters.push(k);
+      }
+    }
+
+    const glowMap = new Map<string, MergeGlowPalette>();
+    mergeableClusters.forEach((vendorKey, idx) => {
+      glowMap.set(
+        vendorKey,
+        SAME_VENDOR_GLOW_PALETTES[idx % SAME_VENDOR_GLOW_PALETTES.length]
+      );
+    });
+
+    const sortedClusterKeys = [...clusterOrder].sort((ka, kb) => {
+      const itemsA = clusterMap.get(ka)!;
+      const itemsB = clusterMap.get(kb)!;
+      const aHasAlert = itemsA.some(itemHasAlert) ? 0 : 1;
+      const bHasAlert = itemsB.some(itemHasAlert) ? 0 : 1;
+      if (aHasAlert !== bHasAlert) return aHasAlert - bHasAlert;
+      const aMergeable = itemsA.length >= 2 && itemsA[0].normalizedVendor ? 0 : 1;
+      const bMergeable = itemsB.length >= 2 && itemsB[0].normalizedVendor ? 0 : 1;
+      if (aMergeable !== bMergeable) return aMergeable - bMergeable;
+      return 0;
+    });
+
+    const orderedCards: PoGridCardItem[] = [];
+    for (const k of sortedClusterKeys) {
+      orderedCards.push(...clusterMap.get(k)!);
+    }
+
+    return {
+      poGridDisplayCards: orderedCards,
+      vendorGlowPaletteByKey: glowMap,
+    };
+  }, [activeNonCancelledPos, visualMergeGroups, paymentRequests]);
+
+  const visiblePoGridDisplayCards = useMemo(() => {
+    if (!onlyPendingCards) return poGridDisplayCards;
+    return poGridDisplayCards.filter((cardItem) =>
+      cardItem.kind === 'MERGED_GROUP'
+        ? cardItem.pos.some((p) => getPoCardAlertLabel(p) !== null)
+        : getPoCardAlertLabel(cardItem.po) !== null
+    );
+  }, [poGridDisplayCards, onlyPendingCards, paymentRequests]);
+
+  // Mobile Touch Drag-and-Drop listener (triggered from the 🧲 Kéo để gộp handle)
+  const draggingMergeCardRef = useRef(draggingMergeCard);
+  draggingMergeCardRef.current = draggingMergeCard;
+  const dragOverMergeCardKeyRef = useRef(dragOverMergeCardKey);
+  dragOverMergeCardKeyRef.current = dragOverMergeCardKey;
+  const poGridDisplayCardsRef = useRef(poGridDisplayCards);
+  poGridDisplayCardsRef.current = poGridDisplayCards;
+  const handleMergePoSetsRef = useRef(handleMergePoSets);
+  handleMergePoSetsRef.current = handleMergePoSets;
+
+  useEffect(() => {
+    if (!touchDragGhost) return;
+
+    const handleTouchMove = (evt: TouchEvent) => {
+      const activeDrag = draggingMergeCardRef.current;
+      if (!activeDrag || evt.touches.length === 0) return;
+      evt.preventDefault();
+      const touch = evt.touches[0];
+      setTouchDragGhost({
+        x: touch.clientX,
+        y: touch.clientY,
+        partnerLabel: activeDrag.partnerLabel,
+      });
+
+      const els = document.elementsFromPoint(touch.clientX, touch.clientY);
+      let matchedTargetKey: string | null = null;
+      for (const el of els) {
+        const cardEl = (el as HTMLElement).closest?.('[data-merge-card-key]') as HTMLElement | null;
+        if (!cardEl) continue;
+        const targetKey = cardEl.getAttribute('data-merge-card-key');
+        const targetVendor = cardEl.getAttribute('data-merge-vendor');
+        if (
+          targetKey &&
+          targetKey !== activeDrag.cardKey &&
+          targetVendor &&
+          targetVendor === activeDrag.normalizedVendor
+        ) {
+          matchedTargetKey = targetKey;
+          break;
+        }
+      }
+      setDragOverMergeCardKey(matchedTargetKey);
+    };
+
+    const handleTouchEnd = () => {
+      const activeDrag = draggingMergeCardRef.current;
+      const targetKey = dragOverMergeCardKeyRef.current;
+      if (activeDrag && targetKey) {
+        const targetCard = poGridDisplayCardsRef.current.find(
+          (c) => c.cardKey === targetKey
+        );
+        if (targetCard && targetCard.normalizedVendor === activeDrag.normalizedVendor) {
+          const targetPoIds =
+            targetCard.kind === 'MERGED_GROUP'
+              ? targetCard.pos.map((p) => p.id)
+              : [targetCard.po.id];
+          handleMergePoSetsRef.current(
+            activeDrag.poIds,
+            targetPoIds,
+            activeDrag.normalizedVendor
+          );
+          suppressCardClickUntilRef.current = Date.now() + 350;
+        }
+      }
+      setDraggingMergeCard(null);
+      setDragOverMergeCardKey(null);
+      setTouchDragGhost(null);
+    };
+
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', handleTouchEnd);
+    window.addEventListener('touchcancel', handleTouchEnd);
+    return () => {
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handleTouchEnd);
+    };
+  }, [touchDragGhost !== null]);
+
+  const startTouchMergeDrag = (
+    evt: React.TouchEvent,
+    payload: {
+      cardKey: string;
+      normalizedVendor: string;
+      poIds: string[];
+      partnerLabel: string;
+    }
+  ) => {
+    if (!canDragMergePo || evt.touches.length === 0) return;
+    evt.stopPropagation();
+    const touch = evt.touches[0];
+    setDraggingMergeCard(payload);
+    setTouchDragGhost({
+      x: touch.clientX,
+      y: touch.clientY,
+      partnerLabel: payload.partnerLabel,
+    });
   };
 
   return (
@@ -1849,15 +2508,38 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           })}
         </div>
 
-        {/* Compact Action Bar: Tổng số hồ sơ + Nút Tạo PO mới + Nút Danh sách tổng hợp */}
-        <div className="px-2.5 sm:px-3.5 py-1.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-2 text-white">
-          <span className="text-[11px] md:text-xs font-semibold text-slate-300 truncate">
-            {threeTabMode === 'PO'
-              ? `${activeNonCancelledPos.length} thẻ PO`
-              : threeTabMode === 'CONTRACT'
-              ? `${activeNonCancelledPos.length} thẻ Hợp đồng`
-              : `${allActiveDnttCards.length} phiếu ĐNTT`}
-          </span>
+        {/* Compact Action Bar: Tổng số hồ sơ + Nút lọc nhanh việc cần xử lý + Nút Tạo PO mới + Nút Danh sách tổng hợp */}
+        <div className="px-2.5 sm:px-3.5 py-1.5 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-white">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-[11px] md:text-xs font-semibold text-slate-300 whitespace-nowrap">
+              {threeTabMode === 'PO'
+                ? `${onlyPendingCards ? visiblePoGridDisplayCards.length : activeNonCancelledPos.length} thẻ PO`
+                : threeTabMode === 'CONTRACT'
+                ? `${visibleContractCards.length} thẻ Hợp đồng`
+                : `${visibleDnttCards.length} phiếu ĐNTT`}
+            </span>
+            <button
+              type="button"
+              data-testid="po-only-pending-toggle-btn"
+              onClick={() => {
+                setShowFullListView(false);
+                setOpenedFormMode('NONE');
+                setOnlyPendingCards((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 h-7 md:h-8 px-2.5 rounded-lg border text-[11px] md:text-xs font-extrabold cursor-pointer transition-all whitespace-nowrap ${
+                onlyPendingCards
+                  ? 'bg-rose-600 border-rose-400 text-white shadow-sm ring-2 ring-rose-400/50'
+                  : 'bg-slate-800 hover:bg-slate-700 border-rose-500/50 text-rose-200 hover:text-white'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  onlyPendingCards ? 'bg-white animate-pulse' : 'bg-rose-500'
+                }`}
+              />
+              <span>Chỉ xem việc cần xử lý</span>
+            </button>
+          </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {canStrictEditOrDeletePo && (
               <button
@@ -2035,9 +2717,418 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </button>
                     )}
                   </div>
+                ) : visiblePoGridDisplayCards.length === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-8 text-center space-y-2.5">
+                    <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-extrabold text-emerald-900">
+                      Không còn thẻ PO nào đang chờ xử lý
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyPendingCards(false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Hiển thị tất cả thẻ PO
+                    </button>
+                  </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {activeNonCancelledPos.map((item) => {
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                    {visiblePoGridDisplayCards.map((cardItem) => {
+                      const glowPalette = cardItem.normalizedVendor
+                        ? vendorGlowPaletteByKey.get(cardItem.normalizedVendor)
+                        : undefined;
+                      const isMergeCandidate = Boolean(glowPalette);
+                      const isBeingDragged = draggingMergeCard?.cardKey === cardItem.cardKey;
+                      const isValidDropTarget = Boolean(
+                        draggingMergeCard &&
+                          draggingMergeCard.cardKey !== cardItem.cardKey &&
+                          draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                      );
+                      const isHoveredDropTarget =
+                        isValidDropTarget && dragOverMergeCardKey === cardItem.cardKey;
+
+                      const cardPoIds =
+                        cardItem.kind === 'MERGED_GROUP'
+                          ? cardItem.pos.map((p) => p.id)
+                          : [cardItem.po.id];
+                      const cardPartnerLabel =
+                        cardItem.kind === 'MERGED_GROUP'
+                          ? cardItem.pos[0].partnerName
+                          : cardItem.po.partnerName;
+
+                      const dragHandlers =
+                        canDragMergePo && isMergeCandidate
+                          ? {
+                              draggable: true,
+                              onDragStart: (e: React.DragEvent<HTMLElement>) => {
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', cardItem.cardKey);
+                                setDraggingMergeCard({
+                                  cardKey: cardItem.cardKey,
+                                  normalizedVendor: cardItem.normalizedVendor,
+                                  poIds: cardPoIds,
+                                  partnerLabel: cardPartnerLabel,
+                                });
+                              },
+                              onDragOver: (e: React.DragEvent<HTMLElement>) => {
+                                if (
+                                  draggingMergeCard &&
+                                  draggingMergeCard.cardKey !== cardItem.cardKey &&
+                                  draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                                ) {
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = 'move';
+                                  if (dragOverMergeCardKey !== cardItem.cardKey) {
+                                    setDragOverMergeCardKey(cardItem.cardKey);
+                                  }
+                                }
+                              },
+                              onDragLeave: (e: React.DragEvent<HTMLElement>) => {
+                                if (
+                                  dragOverMergeCardKey === cardItem.cardKey &&
+                                  !e.currentTarget.contains(e.relatedTarget as Node | null)
+                                ) {
+                                  setDragOverMergeCardKey(null);
+                                }
+                              },
+                              onDrop: (e: React.DragEvent<HTMLElement>) => {
+                                if (
+                                  draggingMergeCard &&
+                                  draggingMergeCard.cardKey !== cardItem.cardKey &&
+                                  draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                                ) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleMergePoSets(
+                                    draggingMergeCard.poIds,
+                                    cardPoIds,
+                                    cardItem.normalizedVendor
+                                  );
+                                  suppressCardClickUntilRef.current = Date.now() + 300;
+                                  setDraggingMergeCard(null);
+                                  setDragOverMergeCardKey(null);
+                                }
+                              },
+                              onDragEnd: () => {
+                                setDraggingMergeCard(null);
+                                setDragOverMergeCardKey(null);
+                              },
+                            }
+                          : {};
+
+                      const openSinglePoForm = (targetPo: PurchaseOrder) => {
+                        if (Date.now() < suppressCardClickUntilRef.current) return;
+                        setDirectIsCreatingNew(false);
+                        setDirectPrefillContractor(null);
+                        setDirectPrefillProposal(null);
+                        setDirectSelectedPoId(targetPo.id);
+                        setDirectSelectedDnttId(null);
+                        setOpenedFormMode('PO');
+                      };
+
+                      // ── CASE 1: MERGED HORIZONTAL SPLIT CARD (PO GỐC + PO PHỤ 1, PO PHỤ 2...) ──
+                      if (cardItem.kind === 'MERGED_GROUP') {
+                        const groupPos = cardItem.pos;
+                        const rootPo = groupPos[0];
+                        const groupCombinedTotal = groupPos.reduce(
+                          (acc, p) => acc + getPoCardFinancials(p).totalAmount,
+                          0
+                        );
+                        const groupCombinedInstallments = groupPos.reduce(
+                          (acc, p) =>
+                            acc +
+                            Math.max(
+                              1,
+                              (p.installments ?? []).length ||
+                                paymentRequests.filter((pr) => pr.poId === p.id).length
+                            ),
+                          0
+                        );
+
+                        const groupAlertLabel =
+                          groupPos.map((p) => getPoCardAlertLabel(p)).find((lbl) => lbl !== null) ??
+                          null;
+
+                        return (
+                          <div
+                            key={cardItem.cardKey}
+                            data-testid={`po-merged-split-card-${cardItem.groupId}`}
+                            data-merge-card-key={cardItem.cardKey}
+                            data-merge-vendor={cardItem.normalizedVendor}
+                            {...dragHandlers}
+                            className={`relative w-full rounded-2xl shadow-xl border-2 text-white overflow-hidden transition-all bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 ${
+                              isHoveredDropTarget
+                                ? 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
+                                : isValidDropTarget
+                                ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
+                                : groupAlertLabel
+                                ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
+                                : glowPalette
+                                ? glowPalette.outerBorder
+                                : 'border-amber-400/80 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+                            } ${isBeingDragged ? 'opacity-60 scale-[0.98]' : ''} ${
+                              canDragMergePo && isMergeCandidate
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : ''
+                            }`}
+                          >
+                            {/* Synchronized pulsing border aura when another unmerged PO of same vendor exists */}
+                            {glowPalette && !isHoveredDropTarget && (
+                              <div
+                                className={`pointer-events-none absolute inset-0 rounded-2xl border-2 animate-pulse z-20 ${glowPalette.pulseBorder}`}
+                              />
+                            )}
+
+                            {/* Drop target active overlay */}
+                            {isHoveredDropTarget && (
+                              <div className="pointer-events-none absolute inset-0 z-30 bg-amber-400/20 backdrop-blur-[1px] flex items-center justify-center p-4">
+                                <span className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg border-2 border-white">
+                                  🧲 Thả vào đây để gộp thành PO PHỤ {groupPos.length}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Top Merged Header Bar */}
+                            <div className="relative z-10 px-4 py-3 bg-gradient-to-r from-slate-950/90 via-indigo-950/85 to-slate-950/90 border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 tracking-wide">
+                                    <Layers className="w-3 h-3 shrink-0" />
+                                    <span>ĐÃ GỘP {groupPos.length} PO</span>
+                                  </span>
+                                  {glowPalette && (
+                                    <span
+                                      onTouchStart={(e) =>
+                                        startTouchMergeDrag(e, {
+                                          cardKey: cardItem.cardKey,
+                                          normalizedVendor: cardItem.normalizedVendor,
+                                          poIds: cardPoIds,
+                                          partnerLabel: cardPartnerLabel,
+                                        })
+                                      }
+                                      className={`touch-none inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black animate-pulse ${glowPalette.badgeClass}`}
+                                    >
+                                      <span>🧲 Kéo để gộp</span>
+                                    </span>
+                                  )}
+                                </div>
+                                <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-1 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
+                                  {rootPo.partnerName}
+                                </h3>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_3px_0_#92400e] rounded-xl px-3 py-1.5 flex items-center gap-1.5">
+                                  <span
+                                    title={`Tổng ${groupCombinedInstallments} đợt thanh toán`}
+                                    className="w-5 h-5 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border border-sky-100 text-white text-[10px] font-black flex items-center justify-center tabular-nums shrink-0"
+                                  >
+                                    {groupCombinedInstallments}
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-black text-slate-950 tabular-nums whitespace-nowrap">
+                                    {formatVndCard(groupCombinedTotal)}
+                                  </span>
+                                </div>
+                                {canDragMergePo && (
+                                  <button
+                                    type="button"
+                                    data-testid={`po-split-all-btn-${cardItem.groupId}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSplitPoFromGroup(cardItem.groupId);
+                                    }}
+                                    title="Tách nhóm thành các thẻ PO riêng"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-rose-600 border border-white/25 text-[11px] font-extrabold text-white transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Unlink className="w-3 h-3 shrink-0" />
+                                    <span>Tách</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Horizontal Split Sub-Cards (PO GỐC, PO PHỤ 1, PO PHỤ 2...) */}
+                            <div className="relative z-10 divide-y divide-white/20">
+                              {groupPos.map((subPo, subIdx) => {
+                                const subFin = getPoCardFinancials(subPo);
+                                const subPaidPct =
+                                  subFin.totalAmount > 0
+                                    ? Math.min(
+                                        100,
+                                        Math.round((subFin.paidAmount / subFin.totalAmount) * 100)
+                                      )
+                                    : 0;
+                                const subIsCompleted =
+                                  isPoSettledOrCancelled(subPo, paymentRequests) ||
+                                  (subFin.totalAmount > 0 && subFin.remainingAmount === 0);
+                                const subIsOverdue =
+                                  !subIsCompleted &&
+                                  (subFin.isDue ||
+                                    (Boolean(subPo.endDate) && subPo.endDate! < todayIsoStr));
+                                const subIsPendingApproval =
+                                  !subIsCompleted && !subPo.directorApproval;
+                                const subExecPct = getPoExecutionProgress(subPo, subPaidPct);
+                                const subInstallmentCount = Math.max(
+                                  1,
+                                  (subPo.installments ?? []).length ||
+                                    paymentRequests.filter((pr) => pr.poId === subPo.id).length
+                                );
+                                const isRootBand = subIdx === 0;
+                                const bandBgClass = isRootBand
+                                  ? subIsCompleted
+                                    ? 'bg-gradient-to-r from-emerald-900/75 via-teal-900/65 to-slate-900/80 hover:from-emerald-800/85'
+                                    : 'bg-gradient-to-r from-slate-800/90 via-blue-900/80 to-indigo-950/90 hover:from-slate-800'
+                                  : 'bg-gradient-to-r from-purple-950/85 via-fuchsia-950/70 to-slate-900/90 hover:from-purple-900/90';
+
+                                const subRibbonClass = subIsOverdue
+                                  ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                                  : !isRootBand
+                                  ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                                  : subIsCompleted
+                                  ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                                  : subIsPendingApproval
+                                  ? 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90'
+                                  : 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90';
+
+                                const subStatusText = subIsOverdue
+                                  ? 'Trễ hạn / Đến hạn TT'
+                                  : subIsCompleted
+                                  ? 'Hoàn thành · Đủ TT'
+                                  : subIsPendingApproval
+                                  ? isPurchaseOrderInPrStage(subPo, paymentRequests)
+                                    ? 'Chờ lập PO'
+                                    : 'Chờ duyệt PO'
+                                  : 'Đang thực hiện';
+
+                                const subAlertLabel = getPoCardAlertLabel(subPo);
+
+                                return (
+                                  <div
+                                    key={subPo.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    data-testid={`po-tab-card-${subPo.id}`}
+                                    onClick={() => openSinglePoForm(subPo)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        openSinglePoForm(subPo);
+                                      }
+                                    }}
+                                    className={`relative p-3.5 transition-colors cursor-pointer space-y-2 ${bandBgClass}`}
+                                  >
+                                    {subAlertLabel && (
+                                      <span
+                                        data-testid={`po-alert-corner-badge-${subPo.id}`}
+                                        className="pointer-events-none absolute top-0 right-0 z-20 bg-rose-600 text-white text-xs font-extrabold px-2.5 py-1 rounded-bl-xl rounded-tr-xl shadow animate-pulse"
+                                      >
+                                        {subAlertLabel}
+                                      </span>
+                                    )}
+                                    {/* Sub-PO header row: PO GỐC / PO PHỤ N + PO Number + Per-item Tách button */}
+                                    <div
+                                      className={`flex items-center justify-between gap-2 ${
+                                        subAlertLabel ? 'pr-36' : ''
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                        <span
+                                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black tracking-wide shrink-0 ${
+                                            isRootBand
+                                              ? 'bg-sky-400 text-slate-950 border border-sky-200'
+                                              : 'bg-fuchsia-400 text-slate-950 border border-fuchsia-200'
+                                          }`}
+                                        >
+                                          {isRootBand ? 'PO GỐC' : `PO PHỤ ${subIdx}`}
+                                        </span>
+                                        <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
+                                          {subPo.poNumber}
+                                        </span>
+                                      </div>
+
+                                      {canDragMergePo && groupPos.length >= 3 && !isRootBand && (
+                                        <button
+                                          type="button"
+                                          data-testid={`po-split-item-btn-${subPo.id}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSplitPoFromGroup(cardItem.groupId, subPo.id);
+                                          }}
+                                          title={`Tách ${subPo.poNumber} ra thành thẻ riêng`}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/60 hover:bg-rose-600 border border-white/20 text-[10px] font-bold text-slate-100 cursor-pointer shrink-0 transition-colors"
+                                        >
+                                          <Unlink className="w-2.5 h-2.5" />
+                                          <span>Tách</span>
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {/* Sub-PO Colored Ribbon */}
+                                    <div className="-ml-3.5 pr-2">
+                                      <div
+                                        className={`inline-flex items-center gap-1.5 max-w-full rounded-r-full pl-3.5 pr-3.5 py-0.5 shadow-sm border-y border-r border-white/20 ${subRibbonClass}`}
+                                      >
+                                        <span className="text-[11px] font-extrabold text-white truncate">
+                                          {subStatusText}
+                                          {subPo.workScope ? ` · ${subPo.workScope}` : ''}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    {/* Sub-PO Bottom Metrics + 3D Golden Value Button */}
+                                    <div className="flex flex-wrap items-end justify-between gap-2 pt-0.5">
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <div className="w-12 h-12 rounded-xl border-2 border-amber-400 bg-slate-900/75 flex flex-col items-center justify-center px-0.5">
+                                          <Gauge className="w-3 h-3 text-amber-300 shrink-0" />
+                                          <span className="text-[11px] font-black text-white tabular-nums leading-tight">
+                                            {subExecPct}%
+                                          </span>
+                                          <span className="text-[7px] font-bold text-amber-200/90 leading-none">
+                                            Tiến độ
+                                          </span>
+                                        </div>
+                                        <div className="w-12 h-12 rounded-xl border-2 border-emerald-400 bg-slate-900/75 flex flex-col items-center justify-center px-0.5">
+                                          <Wallet className="w-3 h-3 text-emerald-300 shrink-0" />
+                                          <span className="text-[11px] font-black text-white tabular-nums leading-tight">
+                                            {subPaidPct}%
+                                          </span>
+                                          <span className="text-[7px] font-bold text-emerald-200/90 leading-none">
+                                            Đã trả
+                                          </span>
+                                        </div>
+                                        <div className="w-12 h-12 rounded-xl border-2 border-sky-400 bg-slate-900/75 flex flex-col items-center justify-center px-0.5">
+                                          <Calendar className="w-3 h-3 text-sky-300 shrink-0" />
+                                          <span className="text-[10px] font-black text-white tabular-nums leading-tight">
+                                            {formatShortDayMonth(subPo.endDate)}
+                                          </span>
+                                          <span className="text-[7px] font-bold text-sky-200/90 leading-none">
+                                            Hạn giao
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_3px_0_#92400e] rounded-xl px-3 py-1.5 flex items-center gap-1.5 shrink-0">
+                                        <span
+                                          title={`${subInstallmentCount} đợt thanh toán`}
+                                          className="w-5 h-5 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border border-sky-100 text-white text-[10px] font-black flex items-center justify-center tabular-nums shrink-0"
+                                        >
+                                          {subInstallmentCount}
+                                        </span>
+                                        <span className="text-xs sm:text-sm font-black text-slate-950 tabular-nums tracking-tight whitespace-nowrap">
+                                          {formatVndCard(subFin.totalAmount)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // ── CASE 2: SINGLE PO CARD (WITH SYNCED PULSING GLOW & DRAG-DROP WHEN SAME VENDOR >= 2) ──
+                      const item = cardItem.po;
                       const cardFin = getPoCardFinancials(item);
                       const paidPct =
                         cardFin.totalAmount > 0
@@ -2064,10 +3155,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       );
 
                       const bannerBgClass = isAddendum
-                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
+                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900'
                         : isCompleted
-                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
-                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
+                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900'
+                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950';
+
+                      const defaultBorderClass = isAddendum
+                        ? 'border-purple-400/75'
+                        : isCompleted
+                        ? 'border-emerald-400/75'
+                        : 'border-sky-400/65';
 
                       const ribbonClass = isOverdue
                         ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
@@ -2089,34 +3186,105 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           : 'Chờ duyệt PO'
                         : 'Đang thực hiện';
 
+                      const poAlertLabel = getPoCardAlertLabel(item);
+
                       return (
-                        <button
-                          key={item.id}
-                          type="button"
+                        <div
+                          key={cardItem.cardKey}
+                          role="button"
+                          tabIndex={0}
                           data-testid={`po-tab-card-${item.id}`}
-                          onClick={() => {
-                            setDirectIsCreatingNew(false);
-                            setDirectPrefillContractor(null);
-                            setDirectPrefillProposal(null);
-                            setDirectSelectedPoId(item.id);
-                            setDirectSelectedDnttId(null);
-                            setOpenedFormMode('PO');
+                          data-merge-card-key={cardItem.cardKey}
+                          data-merge-vendor={cardItem.normalizedVendor}
+                          {...dragHandlers}
+                          onClick={() => openSinglePoForm(item)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openSinglePoForm(item);
+                            }
                           }}
-                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden transition-all flex flex-col justify-between gap-2 ${bannerBgClass} ${
+                            isHoveredDropTarget
+                              ? 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
+                              : isValidDropTarget
+                              ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
+                              : poAlertLabel
+                              ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
+                              : glowPalette
+                              ? glowPalette.outerBorder
+                              : defaultBorderClass
+                          } ${isBeingDragged ? 'opacity-55 scale-[0.98]' : 'hover:scale-[1.01] active:scale-[0.99]'} ${
+                            canDragMergePo && isMergeCandidate
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'cursor-pointer'
+                          }`}
                         >
+                          {/* Pulsing Top-Right Corner Alert Badge for Pending/Actionable PO */}
+                          {poAlertLabel && (
+                            <span
+                              data-testid={`po-alert-corner-badge-${item.id}`}
+                              className="pointer-events-none absolute top-0 right-0 z-20 bg-rose-600 text-white text-xs font-extrabold px-2.5 py-1 rounded-bl-xl rounded-tr-xl shadow animate-pulse"
+                            >
+                              {poAlertLabel}
+                            </span>
+                          )}
+
+                          {/* Synchronized pulsing luminous border for same-vendor unmerged POs */}
+                          {glowPalette && !isHoveredDropTarget && !poAlertLabel && (
+                            <div
+                              className={`pointer-events-none absolute inset-0 rounded-2xl border-2 animate-pulse z-20 ${glowPalette.pulseBorder}`}
+                            />
+                          )}
+
+                          {/* Active Drop Target Overlay */}
+                          {isHoveredDropTarget && (
+                            <div className="pointer-events-none absolute inset-0 z-30 bg-amber-400/20 backdrop-blur-[1px] flex items-center justify-center p-4">
+                              <span className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg border-2 border-white">
+                                🧲 Thả vào đây để gộp 2 PO cùng NCC
+                              </span>
+                            </div>
+                          )}
+
                           {/* Glossy top sheen highlight */}
                           <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
 
-                          {/* Top Left: PO Code + Partner Name */}
-                          <div className="relative z-10 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
-                                {item.poNumber}
-                              </span>
-                              {isAddendum && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-400/30 border border-purple-200/70 text-[10px] font-black tracking-wide text-amber-200">
-                                  <Sparkles className="w-3 h-3 shrink-0" />
-                                  <span>PO PHÁT SINH</span>
+                          {/* Top Row: PO Code + Badges + Compact 🧲 Kéo để gộp pill */}
+                          <div className={`relative z-10 space-y-1 ${poAlertLabel ? 'pt-3' : ''}`}>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
+                                  {item.poNumber}
+                                </span>
+                                {isAddendum && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-400/30 border border-purple-200/70 text-[10px] font-black tracking-wide text-amber-200">
+                                    <Sparkles className="w-3 h-3 shrink-0" />
+                                    <span>PO PHÁT SINH</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {glowPalette && (
+                                <span
+                                  data-testid={`po-drag-merge-badge-${item.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onTouchStart={(e) =>
+                                    startTouchMergeDrag(e, {
+                                      cardKey: cardItem.cardKey,
+                                      normalizedVendor: cardItem.normalizedVendor,
+                                      poIds: cardPoIds,
+                                      partnerLabel: cardPartnerLabel,
+                                    })
+                                  }
+                                  title={
+                                    canDragMergePo
+                                      ? 'Kéo thẻ này thả chồng lên thẻ cùng Nhà cung cấp để gộp'
+                                      : 'Có nhiều PO cùng Nhà cung cấp'
+                                  }
+                                  className={`touch-none inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-black tracking-tight shrink-0 whitespace-nowrap animate-pulse ${glowPalette.badgeClass}`}
+                                >
+                                  {canDragMergePo && <GripVertical className="w-3 h-3 shrink-0" />}
+                                  <span>🧲 Kéo để gộp</span>
                                 </span>
                               )}
                             </div>
@@ -2183,9 +3351,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               </span>
                             </div>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
+
+                    {/* Floating Mobile Touch Drag Ghost Pill */}
+                    {touchDragGhost && (
+                      <div
+                        className="fixed z-50 pointer-events-none -translate-x-1/2 -translate-y-full px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 border-2 border-white shadow-2xl text-xs font-black whitespace-nowrap"
+                        style={{ left: touchDragGhost.x, top: touchDragGhost.y - 12 }}
+                      >
+                        🧲 Kéo gộp: {touchDragGhost.partnerLabel}
+                      </div>
+                    )}
                   </div>
                 ))}
 
@@ -2201,9 +3379,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       Hợp đồng sẽ tự động liên kết ngay khi tạo PO ở tab ĐẶT HÀNG PO.
                     </p>
                   </div>
+                ) : visibleContractCards.length === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-8 text-center space-y-2.5">
+                    <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-extrabold text-emerald-900">
+                      Không còn Hợp đồng nào đang chờ xử lý
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyPendingCards(false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Hiển thị tất cả Hợp đồng
+                    </button>
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {activeNonCancelledPos.map((item) => {
+                    {visibleContractCards.map((item) => {
                       const cardFin = getPoCardFinancials(item);
                       const paidPct =
                         cardFin.totalAmount > 0
@@ -2267,6 +3459,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         ? formatShortDayMonth(item.contractCompletedAt.slice(0, 10))
                         : formatShortDayMonth(item.endDate);
 
+                      const contractAlertLabel = getContractCardAlertLabel(item);
+
                       return (
                         <button
                           key={item.id}
@@ -2280,12 +3474,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             setDirectSelectedDnttId(null);
                             setOpenedFormMode('CONTRACT');
                           }}
-                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass} ${
+                            contractAlertLabel
+                              ? 'ring-2 ring-rose-500 border-rose-400 shadow-[0_0_22px_rgba(244,63,94,0.38)]'
+                              : ''
+                          }`}
                         >
+                          {contractAlertLabel && (
+                            <span
+                              data-testid={`contract-alert-corner-badge-${item.id}`}
+                              className="pointer-events-none absolute top-0 right-0 z-20 bg-rose-600 text-white text-xs font-extrabold px-2.5 py-1 rounded-bl-xl rounded-tr-xl shadow animate-pulse"
+                            >
+                              {contractAlertLabel}
+                            </span>
+                          )}
                           <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
 
                           {/* Top Left: Contract Code + PO Code + Partner Name */}
-                          <div className="relative z-10 space-y-1">
+                          <div className={`relative z-10 space-y-1 ${contractAlertLabel ? 'pt-3' : ''}`}>
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
                                 {item.contractNumber || `HĐ · ${item.poNumber}`}
@@ -2403,9 +3609,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </button>
                     )}
                   </div>
+                ) : visibleDnttCards.length === 0 ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-8 text-center space-y-2.5">
+                    <CheckCircle2 className="w-9 h-9 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-extrabold text-emerald-900">
+                      Không còn phiếu ĐNTT nào đang chờ xử lý
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setOnlyPendingCards(false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Hiển thị tất cả phiếu ĐNTT
+                    </button>
+                  </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {allActiveDnttCards.map(({ pr, linkedPo }) => {
+                    {visibleDnttCards.map(({ pr, linkedPo }) => {
                       const isAddendum =
                         Boolean(linkedPo.isAddendum) || Boolean(linkedPo.parentPoId);
                       const dnttAmount = pr.actualPaymentAmount || pr.requestedAmount || 0;
@@ -2454,6 +3674,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         ? 'Chờ Giám đốc duyệt'
                         : 'Chờ Kế toán kiểm tra';
 
+                      const dnttAlertLabel = getDnttCardAlertLabel(pr);
+
                       return (
                         <button
                           key={pr.id}
@@ -2465,12 +3687,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             setDirectSelectedDnttId(pr.id);
                             setOpenedFormMode('DNTT');
                           }}
-                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass} ${
+                            dnttAlertLabel
+                              ? 'ring-2 ring-rose-500 border-rose-400 shadow-[0_0_22px_rgba(244,63,94,0.38)]'
+                              : ''
+                          }`}
                         >
+                          {dnttAlertLabel && (
+                            <span
+                              data-testid={`dntt-alert-corner-badge-${pr.id}`}
+                              className="pointer-events-none absolute top-0 right-0 z-20 bg-rose-600 text-white text-xs font-extrabold px-2.5 py-1 rounded-bl-xl rounded-tr-xl shadow animate-pulse"
+                            >
+                              {dnttAlertLabel}
+                            </span>
+                          )}
                           <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
 
                           {/* Top Left: ĐNTT Code + PO Code + Beneficiary Name */}
-                          <div className="relative z-10 space-y-1">
+                          <div className={`relative z-10 space-y-1 ${dnttAlertLabel ? 'pt-3' : ''}`}>
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
                                 {pr.requestNumber}
@@ -2589,6 +3823,99 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   </p>
                 </div>
               </div>
+
+              {/* PROMINENT DIRECTOR (SUPER_ADMIN) APPROVAL BAR FOR PENDING PO & ĐNTT */}
+              {currentUser.role === 'SUPER_ADMIN' &&
+                ((openedFormMode === 'PO' &&
+                  !directIsCreatingNew &&
+                  directActivePo &&
+                  !directActivePo.directorApproval &&
+                  directActivePo.status !== 'CANCELLED') ||
+                  (openedFormMode === 'DNTT' &&
+                    activeDirectDntt &&
+                    !activeDirectDntt.directorApproval &&
+                    activeDirectDntt.status !== 'PAID')) && (
+                  <div
+                    data-testid="director-top-approval-bar"
+                    className="no-print rounded-2xl border-2 border-emerald-500/40 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 p-3.5 sm:p-4 shadow-lg space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                          {openedFormMode === 'PO'
+                            ? 'Phê duyệt Đơn đặt hàng (PO)'
+                            : 'Phê duyệt Đề nghị thanh toán (ĐNTT)'}
+                        </p>
+                        <p className="text-sm font-bold text-white truncate mt-0.5">
+                          {openedFormMode === 'PO' && directActivePo
+                            ? `${directActivePo.poNumber} · ${directActivePo.partnerName}`
+                            : activeDirectDntt
+                            ? `${activeDirectDntt.requestNumber} · ${activeDirectDntt.beneficiaryName || activeDirectDntt.partnerName}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="director-quick-approve-btn"
+                          disabled={directorActionBusy}
+                          onClick={() => void handleDirectorQuickApprove()}
+                          className="flex-1 sm:flex-none h-12 md:h-13 px-6 md:px-8 text-base font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <span>{directorActionBusy ? 'Đang xử lý...' : '✅ Phê duyệt'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="director-quick-return-btn"
+                          disabled={directorActionBusy}
+                          onClick={() => setShowDirectorReturnBox((v) => !v)}
+                          className="flex-1 sm:flex-none h-12 md:h-13 px-6 md:px-8 text-base font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <span>↩️ Trả lại</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {showDirectorReturnBox && (
+                      <div
+                        data-testid="director-return-reason-box"
+                        className="rounded-xl bg-white p-3 border border-rose-200 space-y-2.5"
+                      >
+                        <label className="block text-xs font-extrabold text-rose-800">
+                          Nhập lý do trả lại hồ sơ để bộ phận chỉnh sửa:
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={directorReturnReason}
+                          onChange={(e) => setDirectorReturnReason(e.target.value)}
+                          placeholder="Ví dụ: Cần bổ sung báo giá, điều chỉnh đơn giá hoặc điều khoản thanh toán..."
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowDirectorReturnBox(false);
+                              setDirectorReturnReason('');
+                            }}
+                            className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="director-confirm-return-btn"
+                            disabled={directorActionBusy}
+                            onClick={() => void handleDirectorQuickReturn()}
+                            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          >
+                            {directorActionBusy ? 'Đang gửi...' : 'Xác nhận trả lại'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* TAB 1 FORM: Direct Inline-Editable Official Nikkoh PO A4 Form */}
               {openedFormMode === 'PO' && (
