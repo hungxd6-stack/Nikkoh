@@ -363,6 +363,58 @@ function writeStaffAvatarCacheEntry(userId: string, avatarUrl: string | null): v
   }
 }
 
+const STAFF_META_PREFIX = '__NIKKOH_STAFF__:';
+
+function isPersistentAvatarUrl(url?: string | null): boolean {
+  const clean = (url ?? '').trim();
+  if (!clean) return false;
+  if (/^(blob:|data:)/i.test(clean)) return false;
+  return true;
+}
+
+function encodeBoPhanWithAvatar(u: UserAccount): string | null {
+  const baseEncoded = encodePartnerMetaToBoPhan(u);
+  // External partner rows use PARTNER_META_PREFIX — keep intact
+  if (baseEncoded && baseEncoded.startsWith('__NIKKOH_PARTNER__:')) {
+    return baseEncoded;
+  }
+  const cleanAvatar = isPersistentAvatarUrl(u.avatarUrl) ? u.avatarUrl!.trim() : undefined;
+  if (cleanAvatar) {
+    return `${STAFF_META_PREFIX}${JSON.stringify({
+      ...(u.subRoleLabel ? { subRoleLabel: u.subRoleLabel } : {}),
+      avatarUrl: cleanAvatar,
+    })}`;
+  }
+  return baseEncoded;
+}
+
+function decodeBoPhanWithAvatar(raw?: string | null): {
+  partnerMeta?: ReturnType<typeof decodePartnerMetaFromBoPhan>['partnerMeta'];
+  subRoleLabel?: string;
+  avatarUrl?: string;
+} {
+  if (raw && raw.startsWith(STAFF_META_PREFIX)) {
+    try {
+      const parsed = JSON.parse(raw.slice(STAFF_META_PREFIX.length)) as {
+        subRoleLabel?: unknown;
+        avatarUrl?: unknown;
+      };
+      const subRoleLabel =
+        typeof parsed.subRoleLabel === 'string' && parsed.subRoleLabel.trim()
+          ? parsed.subRoleLabel.trim()
+          : undefined;
+      const avatarUrl =
+        typeof parsed.avatarUrl === 'string' && isPersistentAvatarUrl(parsed.avatarUrl)
+          ? parsed.avatarUrl.trim()
+          : undefined;
+      return { subRoleLabel, avatarUrl };
+    } catch {
+      return {};
+    }
+  }
+  return decodePartnerMetaFromBoPhan(raw);
+}
+
 export function toNhanSuRow(u: UserAccount): NhanSuRow {
   return {
     id: u.id,
@@ -372,7 +424,7 @@ export function toNhanSuRow(u: UserAccount): NhanSuRow {
     mat_khau: u.passwordHash,
     doi_mat_khau_lan_dau: Boolean(u.isFirstLogin),
     vai_tro: u.role,
-    bo_phan_chuyen_mon: encodePartnerMetaToBoPhan(u),
+    bo_phan_chuyen_mon: encodeBoPhanWithAvatar(u),
     chuc_vu: u.partnerCompany ?? u.position ?? null,
     trang_thai: mapAccountStatusToVN(u.status),
     ngay_nghi_viec: u.archivedAt ?? null,
@@ -389,8 +441,17 @@ export function toNhanSuRow(u: UserAccount): NhanSuRow {
 }
 
 export function fromNhanSuRow(r: NhanSuRow): UserAccount {
-  const decoded = decodePartnerMetaFromBoPhan(r.bo_phan_chuyen_mon);
+  const decoded = decodeBoPhanWithAvatar(r.bo_phan_chuyen_mon);
   const pm = decoded.partnerMeta;
+  const remoteAvatarUrl =
+    (isPersistentAvatarUrl(r.avatar_url) ? r.avatar_url!.trim() : undefined) ||
+    decoded.avatarUrl;
+  const cachedAvatar = readStaffAvatarCache()[r.id];
+  const validCachedAvatar = isPersistentAvatarUrl(cachedAvatar) ? cachedAvatar.trim() : undefined;
+  const resolvedAvatarUrl = remoteAvatarUrl || validCachedAvatar || undefined;
+  if (remoteAvatarUrl && remoteAvatarUrl !== validCachedAvatar) {
+    writeStaffAvatarCacheEntry(r.id, remoteAvatarUrl);
+  }
   return {
     id: r.id,
     name: r.ho_ten,
@@ -428,10 +489,7 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
       (r.signature_url ?? r.chu_ky_url ?? '').trim() ||
       readStaffSignatureCache()[r.id] ||
       undefined,
-    avatarUrl:
-      (r.avatar_url ?? '').trim() ||
-      readStaffAvatarCache()[r.id] ||
-      undefined,
+    avatarUrl: resolvedAvatarUrl,
   };
 }
 
@@ -1535,17 +1593,25 @@ export async function saveUserSignatureDirect(
 }
 
 /**
- * Lưu URL ảnh đại diện cá nhân (Avatar) vào bảng `nhan_su` (`avatar_url`)
- * kèm bộ nhớ đệm localStorage. Bỏ qua an toàn nếu remote DB chưa có cột `avatar_url`.
+ * Lưu URL ảnh đại diện cá nhân (Avatar) vào bảng `nhan_su` trên Supabase:
+ * 1) Ghi vào cột `avatar_url` (nếu có)
+ * 2) Đồng thời ghi vào `bo_phan_chuyen_mon` (cột text luôn tồn tại trên `nhan_su`) để bảo đảm
+ *    tải lại vĩnh viễn trên mọi thiết bị & phiên bản mới ngay cả khi bảng chưa mở cột `avatar_url`.
  */
 export async function saveUserAvatarDirect(
   userId: string,
-  avatarUrl: string | null
+  avatarUrl: string | null,
+  userRecord?: UserAccount
 ): Promise<boolean> {
   if (!userId) return false;
-  const cleanUrl = avatarUrl ? avatarUrl.trim() : null;
+  const cleanUrl =
+    avatarUrl && isPersistentAvatarUrl(avatarUrl) ? avatarUrl.trim() : null;
   writeStaffAvatarCacheEntry(userId, cleanUrl);
   if (!isSupabaseConfigured || !supabase) return true;
+
+  let persistedRemote = false;
+
+  // 1) Try direct update on `avatar_url` column
   try {
     const { error } = await supabase
       .from(SUPABASE_TABLES.nhanSu)
@@ -1554,19 +1620,71 @@ export async function saveUserAvatarDirect(
         updated_at: new Date().toISOString(),
       })
       .eq('id', userId);
-    if (!error) return true;
-    const msg = error.message || '';
-    if (/updated_at/i.test(msg)) {
+    if (!error) {
+      persistedRemote = true;
+    } else if (/updated_at/i.test(error.message || '')) {
       const retry = await supabase
         .from(SUPABASE_TABLES.nhanSu)
         .update({ avatar_url: cleanUrl })
         .eq('id', userId);
-      if (!retry.error) return true;
+      if (!retry.error) persistedRemote = true;
     }
-    return false;
   } catch {
-    return false;
+    // Fallback below will still persist into bo_phan_chuyen_mon
   }
+
+  // 2) Always persist into `bo_phan_chuyen_mon` envelope for internal staff (guaranteed column on `nhan_su`)
+  try {
+    let nextBoPhan: string | null | undefined;
+    if (userRecord) {
+      nextBoPhan = encodeBoPhanWithAvatar({
+        ...userRecord,
+        avatarUrl: cleanUrl ?? undefined,
+      });
+    } else {
+      const { data: existingRow } = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .select('bo_phan_chuyen_mon')
+        .eq('id', userId)
+        .maybeSingle();
+      const rawExisting =
+        existingRow && typeof existingRow.bo_phan_chuyen_mon === 'string'
+          ? existingRow.bo_phan_chuyen_mon
+          : null;
+      if (!rawExisting || !rawExisting.startsWith('__NIKKOH_PARTNER__:')) {
+        const decoded = decodeBoPhanWithAvatar(rawExisting);
+        nextBoPhan = cleanUrl
+          ? `${STAFF_META_PREFIX}${JSON.stringify({
+              ...(decoded.subRoleLabel ? { subRoleLabel: decoded.subRoleLabel } : {}),
+              avatarUrl: cleanUrl,
+            })}`
+          : decoded.subRoleLabel ?? null;
+      }
+    }
+
+    if (nextBoPhan !== undefined) {
+      const { error: metaErr } = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({
+          bo_phan_chuyen_mon: nextBoPhan,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
+      if (!metaErr) {
+        persistedRemote = true;
+      } else if (/updated_at/i.test(metaErr.message || '')) {
+        const retryMeta = await supabase
+          .from(SUPABASE_TABLES.nhanSu)
+          .update({ bo_phan_chuyen_mon: nextBoPhan })
+          .eq('id', userId);
+        if (!retryMeta.error) persistedRemote = true;
+      }
+    }
+  } catch {
+    // ignore secondary error
+  }
+
+  return persistedRemote;
 }
 
 export async function deleteNhanSuDirect(userId: string): Promise<void> {

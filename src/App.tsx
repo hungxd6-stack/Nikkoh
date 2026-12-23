@@ -5,6 +5,7 @@ import {
   BookUser,
   Building2,
   Calendar,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -391,11 +392,13 @@ import {
 } from './components/GameHudShell';
 import { ProjectListView } from './components/ProjectListView';
 import {
+  computeProjectRollupAlerts,
   DetailTab,
   ProjectDetailWorkspace,
   type WorkspaceExternalNavCommand,
   type WorkspaceStageId,
 } from './components/ProjectDetailWorkspace';
+import { uploadFileToNikkohStorage } from './services/storageService';
 import { AccountManagementView } from './components/AccountManagementView';
 import { BonusFundsView } from './components/BonusFundsView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
@@ -789,6 +792,37 @@ function formatDateTimeShortVN(iso?: string): string {
   return `${hh}:${mm} · ${dd}/${mo}/${yyyy}`;
 }
 
+function getHeaderRoleDisplayTitle(role: RoleId): string {
+  switch (role) {
+    case 'SUPER_ADMIN':
+      return 'GIÁM ĐỐC';
+    case 'ACCOUNTANT':
+      return 'KẾ TOÁN';
+    case 'PROJECT_DIRECTOR':
+      return 'GIÁM ĐỐC DỰ ÁN';
+    case 'PM':
+      return 'QUẢN LÝ DỰ ÁN';
+    case 'PURCHASING':
+      return 'THU MUA';
+    case 'SITE_SUPERVISOR':
+      return 'GIÁM SÁT';
+    case 'QS':
+      return 'QS';
+    case 'ADMIN':
+      return 'HÀNH CHÍNH';
+    case 'DESIGN_MARKETING':
+      return 'THIẾT KẾ';
+    case 'CLIENT_OWNER':
+      return 'CHỦ ĐẦU TƯ';
+    case 'CLIENT_DESIGNER':
+      return 'THIẾT KẾ CĐT';
+    case 'CLIENT_CONSULTANT':
+      return 'TƯ VẤN GIÁM SÁT';
+    default:
+      return getRoleLabel(role).toUpperCase();
+  }
+}
+
 export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
@@ -834,6 +868,8 @@ export default function App() {
     useState<WorkspaceExternalNavCommand | null>(null);
   const [mobileProjectTab, setMobileProjectTab] = useState<ProjectTabStatus>('ACTIVE');
   const [mobileAccountMenuOpen, setMobileAccountMenuOpen] = useState(false);
+  const [isUploadingHeaderAvatar, setIsUploadingHeaderAvatar] = useState(false);
+  const avatarUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setMobileProjectTab(projectInitialTab);
@@ -5219,8 +5255,19 @@ export default function App() {
     if (!currentUser || (currentUser.id !== userId && currentUser.role !== 'SUPER_ADMIN')) {
       return { ok: false, error: 'Bạn chỉ có thể đổi ảnh đại diện của chính mình.' };
     }
-    const cleanUrl = avatarUrl ? avatarUrl.trim() : undefined;
-    await saveUserAvatarDirect(userId, cleanUrl ?? null);
+    const rawTrimmed = avatarUrl ? avatarUrl.trim() : '';
+    if (rawTrimmed && (/^blob:/i.test(rawTrimmed) || /^data:/i.test(rawTrimmed))) {
+      return {
+        ok: false,
+        error: 'Ảnh đại diện chưa được tải lên đám mây Supabase Storage. Vui lòng thử lại.',
+      };
+    }
+    const cleanUrl = rawTrimmed || undefined;
+    const targetUser = state.users.find((u) => u.id === userId);
+    const saved = await saveUserAvatarDirect(userId, cleanUrl ?? null, targetUser);
+    if (!saved) {
+      console.warn('[Nikkoh] Lưu ảnh đại diện lên Supabase chưa hoàn tất, đã lưu tạm bộ nhớ cục bộ.');
+    }
     updateState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
@@ -5228,6 +5275,36 @@ export default function App() {
       ),
     }));
     return { ok: true };
+  };
+
+  const handleHeaderAvatarFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !currentUser) return;
+    if (!file.type.startsWith('image/')) {
+      setSessionNotice('Vui lòng chọn tệp hình ảnh (.jpg, .png, .webp) làm ảnh đại diện.');
+      return;
+    }
+    setIsUploadingHeaderAvatar(true);
+    try {
+      const uploadRes = await uploadFileToNikkohStorage(file, 'avatars', currentUser.id);
+      if (!uploadRes.ok || !uploadRes.publicUrl) {
+        setSessionNotice(uploadRes.error || 'Tải ảnh đại diện lên Supabase thất bại.');
+        return;
+      }
+      if (/^blob:/i.test(uploadRes.publicUrl) || /^data:/i.test(uploadRes.publicUrl)) {
+        setSessionNotice('Không thể lưu ảnh tạm khi chưa kết nối Supabase Storage.');
+        return;
+      }
+      const saveRes = await handleUpdateUserAvatar(currentUser.id, uploadRes.publicUrl);
+      if (!saveRes.ok && saveRes.error) {
+        setSessionNotice(saveRes.error);
+      }
+    } finally {
+      setIsUploadingHeaderAvatar(false);
+    }
   };
 
   const handleApprovePurchaseOrderTier = async (
@@ -11480,38 +11557,64 @@ export default function App() {
       {isMobileHomeActive && (
         <header
           data-testid="mobile-home-header"
-          className="sticky top-0 z-40 h-14 md:h-16 bg-slate-900 text-white px-2.5 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
+          className="sticky top-0 z-40 min-h-[72px] md:min-h-[82px] py-2 bg-slate-900 text-white px-2.5 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
         >
+          <input
+            ref={avatarUploadInputRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => void handleHeaderAvatarFileChange(e)}
+            className="hidden"
+          />
           <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4">
-            <div className="relative min-w-0 flex-1">
+            <div className="relative min-w-0 flex-1 flex items-center gap-2.5 md:gap-3.5">
+              {/* Khung Avatar hình vuông bo góc lớn (bấm trực tiếp để tải ảnh đại diện mới lên Supabase) */}
               <button
                 type="button"
-                data-testid="mobile-account-menu-trigger"
-                onClick={() => setMobileAccountMenuOpen((v) => !v)}
-                className="flex items-center gap-2 md:gap-3 min-w-0 max-w-full text-left py-1 pr-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+                data-testid="header-avatar-upload-btn"
+                disabled={isUploadingHeaderAvatar}
+                onClick={() => avatarUploadInputRef.current?.click()}
+                title="Bấm để đổi ảnh đại diện"
+                aria-label="Đổi ảnh đại diện"
+                className="relative group w-14 h-14 md:w-16 md:h-16 rounded-xl border-2 border-amber-400/80 shadow-md overflow-hidden shrink-0 bg-gradient-to-br from-slate-700 to-slate-800 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
               >
                 {currentUser.avatarUrl ? (
                   <img
                     src={currentUser.avatarUrl}
-                    alt={currentUser.name}
-                    className="w-9 h-9 md:w-10 md:h-10 rounded-full object-cover border-2 border-amber-300/80 shrink-0"
+                    alt={getHeaderRoleDisplayTitle(currentUser.role)}
+                    className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-9 h-9 md:w-10 md:h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-700 border-2 border-amber-300/80 text-white text-xs md:text-sm font-extrabold flex items-center justify-center shrink-0">
-                    {currentUser.name.trim().slice(0, 2).toUpperCase()}
+                  <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-blue-600 to-indigo-800 text-white">
+                    <span className="text-sm md:text-base font-extrabold tracking-wide leading-none">
+                      {getHeaderRoleDisplayTitle(currentUser.role).slice(0, 2)}
+                    </span>
+                    <Camera className="w-3.5 h-3.5 text-amber-300 mt-1 opacity-90" />
                   </div>
                 )}
-                <div className="min-w-0 leading-tight">
-                  <div className="flex items-center gap-1">
-                    <span className="text-xs md:text-sm font-extrabold text-white truncate">
-                      {currentUser.name}
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 md:w-4 md:h-4 text-slate-300 shrink-0" />
+
+                {isUploadingHeaderAvatar ? (
+                  <div className="absolute inset-0 bg-slate-950/70 flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 text-amber-300 animate-spin" />
                   </div>
-                  <p className="text-[10px] md:text-xs font-semibold text-amber-200/90 truncate">
-                    {getRoleLabel(currentUser.role)}
-                  </p>
-                </div>
+                ) : (
+                  <div className="absolute inset-x-0 bottom-0 bg-slate-950/60 py-0.5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                    <Camera className="w-3 h-3 text-amber-300" />
+                  </div>
+                )}
+              </button>
+
+              {/* Chức danh viết hoa in đậm gọn gàng (Ẩn hoàn toàn tên cá nhân & Super Admin) + Nút mở menu tài khoản */}
+              <button
+                type="button"
+                data-testid="mobile-account-menu-trigger"
+                onClick={() => setMobileAccountMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 min-w-0 max-w-full text-left py-2 px-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <span className="text-sm md:text-lg font-extrabold tracking-wide uppercase text-white truncate">
+                  {getHeaderRoleDisplayTitle(currentUser.role)}
+                </span>
+                <ChevronDown className="w-4 h-4 md:w-5 md:h-5 text-amber-300 shrink-0" />
               </button>
 
               {mobileAccountMenuOpen && (
@@ -11520,7 +11623,18 @@ export default function App() {
                     className="fixed inset-0 z-40"
                     onClick={() => setMobileAccountMenuOpen(false)}
                   />
-                  <div className="absolute left-0 top-full mt-1.5 w-64 rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-2xl p-1.5 z-50 space-y-0.5">
+                  <div className="absolute left-0 top-full mt-2 w-64 rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-2xl p-1.5 z-50 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileAccountMenuOpen(false);
+                        avatarUploadInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4 text-amber-600" />
+                      <span>Đổi ảnh đại diện</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -11624,8 +11738,8 @@ export default function App() {
               <h1 className="text-sm md:text-base font-extrabold text-white truncate leading-tight">
                 {mobileSubScreenTitle}
               </h1>
-              <p className="text-[10px] md:text-xs font-semibold text-slate-300 truncate">
-                {currentUser.name} · {getRoleLabel(currentUser.role)}
+              <p className="text-[10px] md:text-xs font-semibold text-amber-200/90 uppercase tracking-wide truncate">
+                {getHeaderRoleDisplayTitle(currentUser.role)}
               </p>
             </div>
             <button
@@ -12042,20 +12156,22 @@ export default function App() {
                   : mobileProjectTab === 'COMPLETED'
                   ? mobileCompletedList
                   : mobileActiveList;
+              const getProjectGrandTotalAlerts = (p: Project) => {
+                const hasScheduleAlert = shouldUserAcknowledgeScheduleChangeAlert(currentUser, p);
+                return computeProjectRollupAlerts(
+                  p,
+                  currentUser,
+                  state.acceptanceRecords,
+                  state.users,
+                  { hasScheduleChangeAlert: hasScheduleAlert }
+                ).projectGrandTotalAlerts;
+              };
               const countAlertsForList = (list: Project[]) =>
-                list.reduce((acc, p) => {
-                  const roleAlerts = getFlatRoleActionItemsForProject(
-                    p,
-                    currentUser,
-                    state.acceptanceRecords,
-                    undefined,
-                    state.users
-                  ).length;
-                  const schedAlert = shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)
-                    ? 1
-                    : 0;
-                  return acc + roleAlerts + schedAlert;
-                }, 0);
+                list.reduce((acc, p) => acc + getProjectGrandTotalAlerts(p), 0);
+              const pendingTotalAlerts = Math.max(
+                mobilePendingList.length,
+                countAlertsForList(mobilePendingList)
+              );
               const mobileTabs: Array<{
                 id: ProjectTabStatus;
                 label: string;
@@ -12066,7 +12182,7 @@ export default function App() {
                   id: 'PENDING',
                   label: 'Chờ nhận',
                   count: mobilePendingList.length,
-                  alertCount: mobilePendingList.length,
+                  alertCount: pendingTotalAlerts,
                 },
                 {
                   id: 'ACTIVE',
@@ -12167,18 +12283,17 @@ export default function App() {
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-4">
                       {activeMobileProjects.map((p) => {
-                        const roleAlerts = getFlatRoleActionItemsForProject(
-                          p,
-                          currentUser,
-                          state.acceptanceRecords,
-                          undefined,
-                          state.users
-                        );
                         const hasScheduleAlert = shouldUserAcknowledgeScheduleChangeAlert(
                           currentUser,
                           p
                         );
-                        const totalCardAlerts = roleAlerts.length + (hasScheduleAlert ? 1 : 0);
+                        const totalCardAlerts = computeProjectRollupAlerts(
+                          p,
+                          currentUser,
+                          state.acceptanceRecords,
+                          state.users,
+                          { hasScheduleChangeAlert: hasScheduleAlert }
+                        ).projectGrandTotalAlerts;
                         const leadPmName =
                           state.users.find((u) => u.id === p.leadPmId)?.name || 'Chưa gán';
                         const tasks = p.scheduleTasks ?? [];
