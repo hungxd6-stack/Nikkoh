@@ -162,19 +162,19 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
           <tbody>
             <tr>
               <td colSpan={3} className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">
-                CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+                CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
               </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5 w-[28%]">Địa chỉ</td>
               <td colSpan={2} className="border border-slate-900 px-2.5 py-1.5 italic">
-                Tầng 1, Tòa nhà Newtech, số 125 Hoàng Văn Thái, Phường Phương Liệt, Thành phố Hà Nội, Việt Nam.
+                Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội
               </td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5">Số điện thoại</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 w-[42%]">: 0936 056 339</td>
-              <td className="border border-slate-900 px-2.5 py-1.5">Fax:</td>
+              <td className="border border-slate-900 px-2.5 py-1.5">Số điện thoại / Email</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 w-[42%]">: 0936056339</td>
+              <td className="border border-slate-900 px-2.5 py-1.5">Email: nikkohvn@gmail.com</td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">

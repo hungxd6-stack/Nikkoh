@@ -11,6 +11,7 @@ import {
   Clock,
   FileSignature,
   FileText,
+  Gauge,
   ListFilter,
   Pencil,
   Plus,
@@ -19,6 +20,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
@@ -146,6 +148,17 @@ import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
 function formatVndCard(amount: number): string {
   return `${Math.round(Number(amount) || 0).toLocaleString('vi-VN')} đ`;
+}
+
+function formatShortDayMonth(iso?: string): string {
+  if (!iso) return '--/--';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (m) return `${m[3]}/${m[2]}`;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '--/--';
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
 }
 
 function CardMoneySummary({
@@ -1910,58 +1923,62 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       {/* 2. ACTIVE 3-TAB CARD-GRID-FIRST WORKSPACE (Mặc định hiện Lưới Thẻ nhiều màu sắc -> Bấm vào thẻ mới mở Form A4 chuẩn) */}
       {!showFullListView && (
         <div className="space-y-3">
-          {/* Incoming PO Request Pop-up Banner on Tab 1 (chỉ hiện ở màn lưới thẻ) */}
-          {openedFormMode === 'NONE' && threeTabMode === 'PO' && activePopupRequest && (
-            <div
-              data-testid="po-incoming-request-popup"
-              className="no-print rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-50 via-white to-amber-50 p-3.5 sm:p-4 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-rose-600 text-white text-xs font-extrabold tabular-nums shrink-0">
-                    {incomingPoRequests.length}
-                  </span>
-                  <h4 className="text-xs sm:text-sm font-black uppercase tracking-wide text-rose-700">
-                    BẠN CÓ YÊU CẦU THỰC HIỆN PO
-                  </h4>
+          {/* Incoming PO Request Pop-up Banner on Tab 1 — CHỈ HIỂN THỊ DUY NHẤT CHO PURCHASING (kèm hiệu ứng nhấp nháy nổi bật) */}
+          {currentUser.role === 'PURCHASING' &&
+            openedFormMode === 'NONE' &&
+            threeTabMode === 'PO' &&
+            activePopupRequest && (
+              <div
+                data-testid="po-incoming-request-popup"
+                className="no-print rounded-2xl border-2 border-rose-500 ring-2 ring-rose-400/60 bg-gradient-to-r from-rose-50 via-white to-amber-50 p-3.5 sm:p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-rose-600 text-white text-xs font-extrabold tabular-nums shrink-0 animate-pulse">
+                      {incomingPoRequests.length}
+                    </span>
+                    <h4 className="text-xs sm:text-sm font-black uppercase tracking-wide text-rose-700 animate-pulse">
+                      BẠN CÓ YÊU CẦU THỰC HIỆN PO
+                    </h4>
+                  </div>
+                  <p className="text-xs font-bold text-slate-900">
+                    {activePopupRequest.partnerName} ·{' '}
+                    <span className="text-base font-extrabold text-blue-700 tabular-nums">
+                      {formatVndCard(activePopupRequest.amount)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 line-clamp-1">
+                    Hạng mục: {activePopupRequest.scope || 'Theo đề xuất công trường / dự kiến'}
+                  </p>
                 </div>
-                <p className="text-xs font-bold text-slate-900">
-                  {activePopupRequest.partnerName} ·{' '}
-                  <span className="text-base font-extrabold text-blue-700 tabular-nums">
-                    {formatVndCard(activePopupRequest.amount)}
-                  </span>
-                </p>
-                <p className="text-[11px] text-slate-600 line-clamp-1">
-                  Hạng mục: {activePopupRequest.scope || 'Theo đề xuất công trường / dự kiến'}
-                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="po-request-accept-btn"
+                    onClick={() => handleAcceptIncomingRequest(activePopupRequest)}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer shadow-md ring-2 ring-rose-300 animate-pulse"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    <span>Thực hiện</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="po-request-wait-btn"
+                    onClick={() =>
+                      setDismissedRequestPopupIds((prev) => [...prev, activePopupRequest.key])
+                    }
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Chờ</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  data-testid="po-request-accept-btn"
-                  onClick={() => handleAcceptIncomingRequest(activePopupRequest)}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer shadow-sm"
-                >
-                  <Rocket className="w-3.5 h-3.5" />
-                  <span>Thực hiện</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="po-request-wait-btn"
-                  onClick={() =>
-                    setDismissedRequestPopupIds((prev) => [...prev, activePopupRequest.key])
-                  }
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>Chờ</span>
-                </button>
-              </div>
-            </div>
-          )}
+            )}
 
-          {/* Waiting Queue Compact Strip when user clicked "Chờ" */}
-          {openedFormMode === 'NONE' &&
+          {/* Waiting Queue Compact Strip when PURCHASING clicked "Chờ" */}
+          {currentUser.role === 'PURCHASING' &&
+            openedFormMode === 'NONE' &&
             threeTabMode === 'PO' &&
             !activePopupRequest &&
             incomingPoRequests.length > 0 && (
@@ -1988,11 +2005,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             )}
 
           {/* ==================================================================== */}
-          {/* MODE A: COLORFUL CARD GRIDS (DEFAULT VIEW — CHƯA MỞ FORM GIẤY TRẮNG) */}
+          {/* MODE A: GAME UI GRADIENT BANNER CARDS (DEFAULT VIEW — ẨN FORM GIẤY)  */}
           {/* ==================================================================== */}
           {openedFormMode === 'NONE' && (
             <div data-testid="po-3tab-cards-grid" className="no-print space-y-3">
-              {/* TAB 1 GRID: ĐẶT HÀNG PO */}
+              {/* TAB 1 BANNER GRID: ĐẶT HÀNG PO */}
               {threeTabMode === 'PO' &&
                 (activeNonCancelledPos.length === 0 ? (
                   <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-3">
@@ -2019,7 +2036,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {activeNonCancelledPos.map((item) => {
                       const cardFin = getPoCardFinancials(item);
                       const paidPct =
@@ -2038,46 +2055,39 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         !isCompleted &&
                         (cardFin.isDue ||
                           (Boolean(item.endDate) && item.endDate! < todayIsoStr));
-                      const isPendingApproval =
-                        !isCompleted && !item.directorApproval;
+                      const isPendingApproval = !isCompleted && !item.directorApproval;
                       const execPct = getPoExecutionProgress(item, paidPct);
+                      const installmentCount = Math.max(
+                        1,
+                        (item.installments ?? []).length ||
+                          paymentRequests.filter((pr) => pr.poId === item.id).length
+                      );
 
-                      // Color-coded card top border & status badge
-                      const topBorderClass = isAddendum
-                        ? 'border-t-purple-600'
-                        : isOverdue
-                        ? 'border-t-rose-600'
+                      const bannerBgClass = isAddendum
+                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
                         : isCompleted
-                        ? 'border-t-emerald-600'
-                        : isPendingApproval
-                        ? 'border-t-amber-500'
-                        : 'border-t-blue-600';
+                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
+                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
 
-                      const statusBadge = isOverdue
-                        ? {
-                            label: 'Trễ hạn / Đến hạn TT',
-                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
-                            barCls: 'bg-rose-500',
-                          }
+                      const ribbonClass = isOverdue
+                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        : isAddendum
+                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
                         : isCompleted
-                        ? {
-                            label: 'Đã hoàn thành',
-                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                            barCls: 'bg-emerald-500',
-                          }
+                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
                         : isPendingApproval
-                        ? {
-                            label: isPurchaseOrderInPrStage(item, paymentRequests)
-                              ? 'Chờ lập PO'
-                              : 'Chờ duyệt PO',
-                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
-                            barCls: 'bg-amber-500',
-                          }
-                        : {
-                            label: 'Đang thực hiện',
-                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
-                            barCls: 'bg-blue-600',
-                          };
+                        ? 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90'
+                        : 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90';
+
+                      const statusText = isOverdue
+                        ? 'Trễ hạn / Đến hạn TT'
+                        : isCompleted
+                        ? 'Hoàn thành · Đủ TT'
+                        : isPendingApproval
+                        ? isPurchaseOrderInPrStage(item, paymentRequests)
+                          ? 'Chờ lập PO'
+                          : 'Chờ duyệt PO'
+                        : 'Đang thực hiện';
 
                       return (
                         <button
@@ -2092,89 +2102,84 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             setDirectSelectedDnttId(null);
                             setOpenedFormMode('PO');
                           }}
-                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
                         >
-                          <div className="space-y-2.5">
-                            {/* Top Row: PO Code + PO Gốc / ✨ PO PHÁT SINH + Status */}
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-extrabold font-mono text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
-                                  {item.poNumber}
-                                </span>
-                                {isAddendum ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold tracking-wide">
-                                    <Sparkles className="w-3 h-3 shrink-0" />
-                                    <span>PO PHÁT SINH</span>
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold">
-                                    PO Gốc
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${statusBadge.cls}`}
-                              >
-                                {isOverdue && <AlertTriangle className="w-3 h-3 shrink-0" />}
-                                {isCompleted && <CheckCircle2 className="w-3 h-3 shrink-0" />}
-                                <span>{statusBadge.label}</span>
+                          {/* Glossy top sheen highlight */}
+                          <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
+
+                          {/* Top Left: PO Code + Partner Name */}
+                          <div className="relative z-10 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
+                                {item.poNumber}
                               </span>
-                            </div>
-
-                            {/* Partner Name & Work Scope */}
-                            <div className="space-y-1">
-                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
-                                {item.partnerName}
-                              </h3>
-                              <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                                {item.workScope || 'Hạng mục cung cấp vật tư / thi công'}
-                              </p>
-                            </div>
-
-                            {/* Execution Progress Bar */}
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-semibold text-slate-500">
-                                  Tiến độ thực hiện
+                              {isAddendum && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-400/30 border border-purple-200/70 text-[10px] font-black tracking-wide text-amber-200">
+                                  <Sparkles className="w-3 h-3 shrink-0" />
+                                  <span>PO PHÁT SINH</span>
                                 </span>
-                                <span className="font-extrabold text-slate-800 tabular-nums">
-                                  {execPct}%
-                                </span>
-                              </div>
-                              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full transition-all ${statusBadge.barCls}`}
-                                  style={{ width: `${execPct}%` }}
-                                />
-                              </div>
+                              )}
+                            </div>
+                            <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-2 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
+                              {item.partnerName}
+                            </h3>
+                          </div>
+
+                          {/* Horizontal Colored Ribbon: Status + Work Scope */}
+                          <div className="relative z-10 -ml-4 my-1.5 pr-2">
+                            <div
+                              className={`inline-flex items-center gap-1.5 max-w-full rounded-r-full pl-4 pr-4 py-1 shadow-md border-y border-r border-white/25 ${ribbonClass}`}
+                            >
+                              <span className="text-[11px] sm:text-xs font-extrabold text-white truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">
+                                {statusText}
+                                {item.workScope ? ` · ${item.workScope}` : ''}
+                              </span>
                             </div>
                           </div>
 
-                          {/* Financial Summary + Expected Delivery Date Footer */}
-                          <div className="space-y-2.5 pt-2 border-t border-slate-100">
-                            <CardMoneySummary
-                              primaryLabel="Giá trị PO"
-                              totalAmount={cardFin.totalAmount}
-                              paidAmount={cardFin.paidAmount}
-                              remainingAmount={cardFin.remainingAmount}
-                              isDue={cardFin.isDue}
-                            />
-                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
-                              <span className="inline-flex items-center gap-1 font-semibold tabular-nums">
-                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>
-                                  Giao hàng:{' '}
-                                  <strong
-                                    className={
-                                      isOverdue ? 'text-rose-700' : 'text-slate-700'
-                                    }
-                                  >
-                                    {item.endDate ? formatDateVN(item.endDate) : 'Chưa đặt ngày'}
-                                  </strong>
+                          {/* Bottom Row: 3 Square Stat Tiles (Left) + 3D Golden Value Button (Right) */}
+                          <div className="relative z-10 flex flex-wrap items-end justify-between gap-2.5 pt-1">
+                            {/* 3 Rounded Square Stat Tiles */}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="w-14 h-14 rounded-xl border-2 border-amber-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {execPct}%
                                 </span>
+                                <span className="text-[8px] font-bold text-amber-200/90 leading-none">
+                                  Tiến độ
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-emerald-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Wallet className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {paidPct}%
+                                </span>
+                                <span className="text-[8px] font-bold text-emerald-200/90 leading-none">
+                                  Đã trả
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-sky-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Calendar className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {formatShortDayMonth(item.endDate)}
+                                </span>
+                                <span className="text-[8px] font-bold text-sky-200/90 leading-none">
+                                  Hạn giao
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* 3D Embossed Golden Value Button */}
+                            <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_4px_0_#92400e] rounded-xl px-3.5 py-2 flex items-center gap-2 shrink-0 group-hover:brightness-105 transition-all">
+                              <span
+                                title={`${installmentCount} đợt thanh toán`}
+                                className="w-6 h-6 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border-2 border-sky-100 shadow-sm text-white text-[11px] font-black flex items-center justify-center tabular-nums shrink-0"
+                              >
+                                {installmentCount}
                               </span>
-                              <span className="text-[11px] font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
-                                Mở form PO →
+                              <span className="text-sm sm:text-base font-black text-slate-950 tabular-nums tracking-tight whitespace-nowrap drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]">
+                                {formatVndCard(cardFin.totalAmount)}
                               </span>
                             </div>
                           </div>
@@ -2184,7 +2189,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   </div>
                 ))}
 
-              {/* TAB 2 GRID: HỢP ĐỒNG */}
+              {/* TAB 2 BANNER GRID: HỢP ĐỒNG */}
               {threeTabMode === 'CONTRACT' &&
                 (activeNonCancelledPos.length === 0 ? (
                   <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-2">
@@ -2197,9 +2202,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {activeNonCancelledPos.map((item) => {
                       const cardFin = getPoCardFinancials(item);
+                      const paidPct =
+                        cardFin.totalAmount > 0
+                          ? Math.min(
+                              100,
+                              Math.round((cardFin.paidAmount / cardFin.totalAmount) * 100)
+                            )
+                          : 0;
                       const fin = computePoFinancials(item);
                       const isAddendum =
                         Boolean(item.isAddendum) || Boolean(item.parentPoId);
@@ -2213,48 +2225,47 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       const isReturned = rev === 'RETURNED_TO_PURCHASING';
                       const isApprovedPrint =
                         rev === 'APPROVED_FOR_PRINT' || Boolean(item.contractApprovedForPrint);
-
-                      const topBorderClass = isAddendum
-                        ? 'border-t-purple-600'
-                        : isReturned
-                        ? 'border-t-rose-600'
-                        : isContractCompleted
-                        ? 'border-t-emerald-600'
-                        : hasSignedScan || isApprovedPrint
-                        ? 'border-t-blue-600'
-                        : 'border-t-amber-500';
-
-                      const contractStatusBadge = isReturned
-                        ? {
-                            label: 'Trả về bổ sung',
-                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
-                          }
-                        : item.contractStatus === 'COMPLETED'
-                        ? {
-                            label: 'Đã ký · Hoàn tất',
-                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                          }
-                        : !fin.needsContract
-                        ? {
-                            label: 'Miễn lập HĐ (< 20tr)',
-                            cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                          }
-                        : hasSignedScan
-                        ? {
-                            label: 'Bản scan đã tải',
-                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
-                          }
-                        : isApprovedPrint
-                        ? {
-                            label: 'Đã duyệt in · Chờ ký',
-                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
-                          }
-                        : {
-                            label: 'Chờ ký / Chờ KT duyệt',
-                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
-                          };
-
                       const milestones = item.installments ?? [];
+                      const installmentCount = Math.max(1, milestones.length);
+                      const contractStepPct = isContractCompleted
+                        ? 100
+                        : isApprovedPrint || hasSignedScan
+                        ? 75
+                        : isReturned
+                        ? 25
+                        : 40;
+
+                      const bannerBgClass = isAddendum
+                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
+                        : isContractCompleted
+                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
+                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
+
+                      const ribbonClass = isReturned
+                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        : isAddendum
+                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                        : isContractCompleted
+                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                        : isApprovedPrint || hasSignedScan
+                        ? 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90'
+                        : 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90';
+
+                      const contractStatusText = isReturned
+                        ? 'Trả về bổ sung'
+                        : item.contractStatus === 'COMPLETED'
+                        ? 'Đã ký · Hoàn tất'
+                        : !fin.needsContract
+                        ? 'Miễn lập HĐ'
+                        : hasSignedScan
+                        ? 'Bản scan đã tải'
+                        : isApprovedPrint
+                        ? 'Đã duyệt in · Chờ ký'
+                        : 'Chờ ký / KT duyệt';
+
+                      const contractDateDisplay = item.contractCompletedAt
+                        ? formatShortDayMonth(item.contractCompletedAt.slice(0, 10))
+                        : formatShortDayMonth(item.endDate);
 
                       return (
                         <button
@@ -2269,93 +2280,84 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             setDirectSelectedDnttId(null);
                             setOpenedFormMode('CONTRACT');
                           }}
-                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
                         >
-                          <div className="space-y-2.5">
-                            {/* Top Row: Contract Number + Linked PO + Addendum */}
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-extrabold font-mono text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
-                                  {item.contractNumber || `HĐ · ${item.poNumber}`}
-                                </span>
-                                {isAddendum && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold">
-                                    <Sparkles className="w-3 h-3 shrink-0" />
-                                    <span>PO PHÁT SINH</span>
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${contractStatusBadge.cls}`}
-                              >
-                                <span>{contractStatusBadge.label}</span>
+                          <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
+
+                          {/* Top Left: Contract Code + PO Code + Partner Name */}
+                          <div className="relative z-10 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
+                                {item.contractNumber || `HĐ · ${item.poNumber}`}
                               </span>
-                            </div>
-
-                            {/* Partner Name & Linked PO code */}
-                            <div className="space-y-1">
-                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
-                                {item.partnerName}
-                              </h3>
-                              <p className="text-[11px] font-semibold text-slate-500 truncate">
-                                Liên kết PO: <span className="font-mono text-slate-700">{item.poNumber}</span>
-                                {item.workScope ? ` · ${item.workScope}` : ''}
-                              </p>
-                            </div>
-
-                            {/* Payment Milestones Summary */}
-                            <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-1">
-                              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                                Mốc đợt thanh toán ({milestones.length} đợt)
-                              </p>
-                              {milestones.length > 0 ? (
-                                <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold text-slate-700">
-                                  {milestones.slice(0, 4).map((m, idx) => (
-                                    <span
-                                      key={m.id || idx}
-                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border text-[10px] tabular-nums ${
-                                        m.isPaid
-                                          ? 'border-emerald-200 text-emerald-700 font-bold'
-                                          : 'border-slate-200 text-slate-700'
-                                      }`}
-                                    >
-                                      <span>Đ{idx + 1}:</span>
-                                      <strong>{Math.round(m.percent || 0)}%</strong>
-                                    </span>
-                                  ))}
-                                  {milestones.length > 4 && (
-                                    <span className="text-[10px] text-slate-500 self-center">
-                                      +{milestones.length - 4} đợt
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <p className="text-[11px] text-slate-500">
-                                  Thanh toán theo tiến độ thực tế
-                                </p>
+                              <span className="text-[10px] font-bold text-slate-300 font-mono">
+                                PO: {item.poNumber}
+                              </span>
+                              {isAddendum && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-400/30 border border-purple-200/70 text-[10px] font-black text-amber-200">
+                                  <Sparkles className="w-3 h-3 shrink-0" />
+                                  <span>PO PHÁT SINH</span>
+                                </span>
                               )}
+                            </div>
+                            <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-2 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
+                              {item.partnerName}
+                            </h3>
+                          </div>
+
+                          {/* Horizontal Colored Ribbon: Contract Status + Scope */}
+                          <div className="relative z-10 -ml-4 my-1.5 pr-2">
+                            <div
+                              className={`inline-flex items-center gap-1.5 max-w-full rounded-r-full pl-4 pr-4 py-1 shadow-md border-y border-r border-white/25 ${ribbonClass}`}
+                            >
+                              <span className="text-[11px] sm:text-xs font-extrabold text-white truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">
+                                {contractStatusText}
+                                {item.workScope ? ` · ${item.workScope}` : ''}
+                              </span>
                             </div>
                           </div>
 
-                          {/* Financial Summary + Footer */}
-                          <div className="space-y-2 pt-2 border-t border-slate-100">
-                            <CardMoneySummary
-                              primaryLabel="Giá trị Hợp đồng"
-                              totalAmount={cardFin.totalAmount}
-                              paidAmount={cardFin.paidAmount}
-                              remainingAmount={cardFin.remainingAmount}
-                              isDue={cardFin.isDue}
-                            />
-                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
-                              <span className="text-slate-500 font-semibold truncate">
-                                {item.contractCompletedAt
-                                  ? `Hoàn tất: ${formatDateVN(item.contractCompletedAt.slice(0, 10))}`
-                                  : hasSignedScan
-                                  ? 'Đã cập nhật nội dung HĐ'
-                                  : 'Chưa hoàn tất ký kết'}
+                          {/* Bottom Row: 3 Square Stat Tiles + 3D Golden Value Button */}
+                          <div className="relative z-10 flex flex-wrap items-end justify-between gap-2.5 pt-1">
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="w-14 h-14 rounded-xl border-2 border-amber-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <FileSignature className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {contractStepPct}%
+                                </span>
+                                <span className="text-[8px] font-bold text-amber-200/90 leading-none">
+                                  Hợp đồng
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-emerald-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Wallet className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {paidPct}%
+                                </span>
+                                <span className="text-[8px] font-bold text-emerald-200/90 leading-none">
+                                  Đã trả
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-sky-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Calendar className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {contractDateDisplay}
+                                </span>
+                                <span className="text-[8px] font-bold text-sky-200/90 leading-none">
+                                  {item.contractCompletedAt ? 'Ngày ký' : 'Hạn giao'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_4px_0_#92400e] rounded-xl px-3.5 py-2 flex items-center gap-2 shrink-0 group-hover:brightness-105 transition-all">
+                              <span
+                                title={`${installmentCount} đợt thanh toán`}
+                                className="w-6 h-6 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border-2 border-sky-100 shadow-sm text-white text-[11px] font-black flex items-center justify-center tabular-nums shrink-0"
+                              >
+                                {installmentCount}
                               </span>
-                              <span className="font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
-                                Mở Hợp đồng →
+                              <span className="text-sm sm:text-base font-black text-slate-950 tabular-nums tracking-tight whitespace-nowrap drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]">
+                                {formatVndCard(cardFin.totalAmount)}
                               </span>
                             </div>
                           </div>
@@ -2365,7 +2367,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   </div>
                 ))}
 
-              {/* TAB 3 GRID: ĐNTT (TOÀN BỘ PHIẾU ĐNTT TRONG DỰ ÁN) */}
+              {/* TAB 3 BANNER GRID: ĐNTT (TOÀN BỘ PHIẾU ĐNTT TRONG DỰ ÁN) */}
               {threeTabMode === 'DNTT' &&
                 (allActiveDnttCards.length === 0 ? (
                   <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-3">
@@ -2402,64 +2404,55 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     )}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {allActiveDnttCards.map(({ pr, linkedPo }) => {
                       const isAddendum =
                         Boolean(linkedPo.isAddendum) || Boolean(linkedPo.parentPoId);
                       const dnttAmount = pr.actualPaymentAmount || pr.requestedAmount || 0;
-                      const dnttPaid = pr.status === 'PAID' ? dnttAmount : 0;
-                      const dnttRemaining = pr.status === 'PAID' ? 0 : dnttAmount;
                       const isPaid = pr.status === 'PAID';
                       const isReturned = Boolean(pr.returnedReason || pr.returnedAt) && !isPaid;
                       const isDirectorApproved = Boolean(pr.directorApproval);
                       const isAccountantApproved =
                         Boolean(pr.accountantApproval) ||
                         Boolean(pr.accountantApprovedForPrint);
-                      const isOverdue =
-                        !isPaid &&
-                        (isReturned ||
-                          (Boolean(pr.requestDate) && pr.requestDate < todayIsoStr && !isDirectorApproved));
 
-                      const topBorderClass = isAddendum
-                        ? 'border-t-purple-600'
-                        : isPaid
-                        ? 'border-t-emerald-600'
-                        : isOverdue
-                        ? 'border-t-rose-600'
+                      const approvalPct = isPaid
+                        ? 100
                         : isDirectorApproved
-                        ? 'border-t-blue-600'
-                        : 'border-t-amber-500';
-
-                      const dnttStatusBadge = isPaid
-                        ? {
-                            label: 'Đã chi',
-                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-                          }
-                        : isReturned
-                        ? {
-                            label: 'Kế toán trả về',
-                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
-                          }
-                        : isDirectorApproved
-                        ? {
-                            label: 'GĐ đã duyệt · Chờ chi',
-                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
-                          }
+                        ? 80
                         : isAccountantApproved
-                        ? {
-                            label: 'Chờ Giám đốc duyệt',
-                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
-                          }
-                        : {
-                            label: 'Chờ Kế toán kiểm tra',
-                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
-                          };
+                        ? 55
+                        : isReturned
+                        ? 15
+                        : 30;
+                      const paidPct = isPaid ? 100 : 0;
+                      const orderNum = pr.installmentOrder || 1;
 
-                      const dnttIsDue =
-                        !isPaid &&
-                        (isDirectorApproved ||
-                          Boolean(pr.accountantSentAt) ||
-                          (Boolean(pr.requestDate) && pr.requestDate <= todayIsoStr));
+                      const bannerBgClass = isAddendum
+                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
+                        : isPaid
+                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
+                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
+
+                      const ribbonClass = isReturned
+                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        : isPaid
+                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                        : isDirectorApproved
+                        ? 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90'
+                        : isAddendum
+                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                        : 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90';
+
+                      const dnttStatusText = isPaid
+                        ? 'Đã chi'
+                        : isReturned
+                        ? 'Kế toán trả về'
+                        : isDirectorApproved
+                        ? 'GĐ đã duyệt · Chờ chi'
+                        : isAccountantApproved
+                        ? 'Chờ Giám đốc duyệt'
+                        : 'Chờ Kế toán kiểm tra';
 
                       return (
                         <button
@@ -2472,68 +2465,88 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             setDirectSelectedDnttId(pr.id);
                             setOpenedFormMode('DNTT');
                           }}
-                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                          className={`group relative w-full text-left rounded-2xl p-4 shadow-lg border-2 text-white overflow-hidden cursor-pointer hover:scale-[1.01] active:scale-[0.99] transition-all flex flex-col justify-between gap-2 ${bannerBgClass}`}
                         >
-                          <div className="space-y-2.5">
-                            {/* Top Row: ĐNTT Code + PO Phát sinh + Approval Status */}
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                <span className="text-[11px] font-extrabold font-mono text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
-                                  {pr.requestNumber}
-                                </span>
-                                {isAddendum && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold">
-                                    <Sparkles className="w-3 h-3 shrink-0" />
-                                    <span>PO PHÁT SINH</span>
-                                  </span>
-                                )}
-                              </div>
-                              <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${dnttStatusBadge.cls}`}
-                              >
-                                {isPaid && <CheckCircle2 className="w-3 h-3 shrink-0" />}
-                                {isReturned && <AlertTriangle className="w-3 h-3 shrink-0" />}
-                                <span>{dnttStatusBadge.label}</span>
-                              </span>
-                            </div>
+                          <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
 
-                            {/* Beneficiary & Installment Description */}
-                            <div className="space-y-1">
-                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
-                                {pr.beneficiaryName || pr.partnerName || linkedPo.partnerName}
-                              </h3>
-                              <p className="text-xs text-slate-600 line-clamp-2">
-                                {pr.installmentLabel || linkedPo.workScope || 'Đợt thanh toán theo PO'}
-                              </p>
-                              <p className="text-[11px] font-semibold text-slate-400 font-mono truncate">
+                          {/* Top Left: ĐNTT Code + PO Code + Beneficiary Name */}
+                          <div className="relative z-10 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[11px] font-extrabold font-mono tracking-wider text-sky-200 tabular-nums">
+                                {pr.requestNumber}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-300 font-mono">
                                 PO: {linkedPo.poNumber}
-                                {pr.contractNumber ? ` · HĐ: ${pr.contractNumber}` : ''}
-                              </p>
+                              </span>
+                              {isAddendum && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-400/30 border border-purple-200/70 text-[10px] font-black text-amber-200">
+                                  <Sparkles className="w-3 h-3 shrink-0" />
+                                  <span>PO PHÁT SINH</span>
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-2 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
+                              {pr.beneficiaryName || pr.partnerName || linkedPo.partnerName}
+                            </h3>
+                          </div>
+
+                          {/* Horizontal Colored Ribbon: Status + Installment Description */}
+                          <div className="relative z-10 -ml-4 my-1.5 pr-2">
+                            <div
+                              className={`inline-flex items-center gap-1.5 max-w-full rounded-r-full pl-4 pr-4 py-1 shadow-md border-y border-r border-white/25 ${ribbonClass}`}
+                            >
+                              <span className="text-[11px] sm:text-xs font-extrabold text-white truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">
+                                {dnttStatusText}
+                                {pr.installmentLabel
+                                  ? ` · ${pr.installmentLabel}`
+                                  : linkedPo.workScope
+                                  ? ` · ${linkedPo.workScope}`
+                                  : ''}
+                              </span>
                             </div>
                           </div>
 
-                          {/* Financial Summary + Request Date */}
-                          <div className="space-y-2 pt-2 border-t border-slate-100">
-                            <CardMoneySummary
-                              primaryLabel="Số tiền đề nghị thanh toán"
-                              totalAmount={dnttAmount}
-                              paidAmount={dnttPaid}
-                              remainingAmount={dnttRemaining}
-                              isDue={dnttIsDue}
-                            />
-                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
-                              <span className="inline-flex items-center gap-1 font-semibold tabular-nums">
-                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>
-                                  {isPaid && pr.paidDate
-                                    ? `Đã chi: ${formatDateVN(pr.paidDate)}`
-                                    : pr.requestDate
-                                    ? `Ngày lập: ${formatDateVN(pr.requestDate)}`
-                                    : 'Phiếu ĐNTT'}
+                          {/* Bottom Row: 3 Square Stat Tiles + 3D Golden Value Button */}
+                          <div className="relative z-10 flex flex-wrap items-end justify-between gap-2.5 pt-1">
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="w-14 h-14 rounded-xl border-2 border-amber-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Gauge className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {approvalPct}%
                                 </span>
+                                <span className="text-[8px] font-bold text-amber-200/90 leading-none">
+                                  Duyệt
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-emerald-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Wallet className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {paidPct}%
+                                </span>
+                                <span className="text-[8px] font-bold text-emerald-200/90 leading-none">
+                                  Đã trả
+                                </span>
+                              </div>
+                              <div className="w-14 h-14 rounded-xl border-2 border-sky-400 bg-slate-900/75 shadow-inner flex flex-col items-center justify-center px-1">
+                                <Calendar className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                                <span className="text-xs font-black text-white tabular-nums leading-tight mt-0.5">
+                                  {formatShortDayMonth(isPaid && pr.paidDate ? pr.paidDate : pr.requestDate)}
+                                </span>
+                                <span className="text-[8px] font-bold text-sky-200/90 leading-none">
+                                  {isPaid ? 'Đã chi' : 'Ngày lập'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_4px_0_#92400e] rounded-xl px-3.5 py-2 flex items-center gap-2 shrink-0 group-hover:brightness-105 transition-all">
+                              <span
+                                title={`Đợt ${orderNum}`}
+                                className="w-6 h-6 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border-2 border-sky-100 shadow-sm text-white text-[11px] font-black flex items-center justify-center tabular-nums shrink-0"
+                              >
+                                {orderNum}
                               </span>
-                              <span className="font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
-                                Mở phiếu ĐNTT →
+                              <span className="text-sm sm:text-base font-black text-slate-950 tabular-nums tracking-tight whitespace-nowrap drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]">
+                                {formatVndCard(dnttAmount)}
                               </span>
                             </div>
                           </div>

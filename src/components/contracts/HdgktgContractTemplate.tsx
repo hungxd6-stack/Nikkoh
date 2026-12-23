@@ -184,7 +184,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5 w-[28%]">Tên đơn vị</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">
-                CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+                CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
               </td>
             </tr>
             <tr>
@@ -194,7 +194,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Địa chỉ trụ sở</td>
               <td className="border border-slate-900 px-2.5 py-1.5">
-                Tầng 1 tòa Newtech, số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội
+                Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội
               </td>
             </tr>
             <tr>
@@ -208,8 +208,10 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               <td className="border border-slate-900 px-2.5 py-1.5">{data.powerOfAttorney || ''}</td>
             </tr>
             <tr>
-              <td className="border border-slate-900 px-2.5 py-1.5">Điện thoại/Email</td>
-              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">0936056339</td>
+              <td className="border border-slate-900 px-2.5 py-1.5">Điện thoại / Email</td>
+              <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">
+                0936056339 · nikkohvn@gmail.com
+              </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Tài khoản ngân hàng</td>
