@@ -581,14 +581,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               <NikkohLogo variant="dark" size="sm" customLogoUrl={companyLogoUrl} />
               <div className="text-[10.5px] leading-snug">
                 <p className="font-extrabold text-slate-900 uppercase">
-                  NIKKOH CONSTRUCTION AND TRADING SC
+                  CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
                 </p>
                 <p className="text-slate-700">
-                  1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                  Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội
                 </p>
                 <p className="text-slate-700">
-                  Mobile: <span className="font-mono-tabular">0936 056 339</span>{' '}
-                  &nbsp;&nbsp; Email: nikkohvn@gmail.com / bod@nikkoh.vn
+                  MST: <span className="font-mono-tabular">0107745076</span> · ĐT:{' '}
+                  <span className="font-mono-tabular">0936056339</span> · Email: nikkohvn@gmail.com
                 </p>
               </div>
             </div>
@@ -1085,9 +1085,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
             <div className="grid grid-cols-3 gap-4 mt-3 text-center text-[11.5px]">
               <div>
-                <p className="font-bold">Người đề nghị/ Requester</p>
+                <p className="font-bold uppercase">NGƯỜI LẬP / PURCHASING</p>
                 <p className="text-[10px] italic text-slate-600">
-                  (Ký, họ tên/ Sign, full name)
+                  (Ký, họ tên / Sign, full name)
                 </p>
                 <div className="h-[76px] flex items-center justify-center relative my-1">
                   {requesterSigUrl && (
@@ -1109,15 +1109,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </p>
               </div>
               <div>
-                <p className="font-bold">Giám đốc dự án/ Project manager</p>
+                <p className="font-bold uppercase">KIỂM TRA / KẾ TOÁN</p>
                 <p className="text-[10px] italic text-slate-600">
-                  (Ký, họ tên/ Sign, full name)
+                  (Ký, kiểm tra hồ sơ)
                 </p>
                 <div className="h-[76px] flex items-center justify-center relative my-1">
                   {pmSigUrl && (
                     <img
                       src={pmSigUrl}
-                      alt={`Chữ ký ${pmName || 'PM / GĐDA'}`}
+                      alt={`Chữ ký ${pmName || 'Kế toán'}`}
                       data-testid="po-sig-img-pm"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
@@ -1127,15 +1127,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <p className="font-semibold">
                   {pmName || (
                     <span className="italic font-normal text-slate-400 print:hidden">
-                      Chờ PM xác nhận
+                      Phòng Kế toán
                     </span>
                   )}
                 </p>
               </div>
               <div className="relative">
-                <p className="font-bold">Giám đốc/ Director</p>
+                <p className="font-bold uppercase">BAN GIÁM ĐỐC / APPROVED BY</p>
                 <p className="text-[10px] italic text-slate-600">
-                  (Ký, họ tên, đóng dấu / Sign, full name, seal)
+                  (Ký duyệt / Approved)
                 </p>
                 <div className="h-[76px] flex items-center justify-center relative my-1">
                   {directorSigUrl && (

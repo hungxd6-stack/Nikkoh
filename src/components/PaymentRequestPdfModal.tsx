@@ -1885,10 +1885,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <NikkohLogo variant="dark" size="xs" customLogoUrl={companyLogoUrl} />
                   <div className="text-[11px] leading-tight min-w-0">
                     <p className="font-extrabold text-slate-900 uppercase">
-                      CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+                      CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
                     </p>
                     <p className="text-slate-600">
-                      1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                      Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội
+                    </p>
+                    <p className="text-slate-600">
+                      MST: 0107745076 · ĐT: 0936056339 · Email: nikkohvn@gmail.com
                     </p>
                   </div>
                 </div>

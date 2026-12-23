@@ -773,8 +773,8 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                 <p className="font-bold text-[13px] tracking-wide uppercase">
                   CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
                 </p>
-                <p>Tầng 4, Số 62 Nguyễn Huy Tưởng, Thanh Xuân, Hà Nội</p>
-                <p>MST: 0107745076 · Hotline: 024.6688.8886</p>
+                <p>Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội</p>
+                <p>MST: 0107745076 · ĐT: 0936056339 · Email: nikkohvn@gmail.com</p>
               </div>
             </div>
             <div className="text-right shrink-0">
@@ -1228,7 +1228,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             />
           </div>
 
-          {/* Signatures */}
+          {/* Signatures (3 cột ký duyệt nội bộ Nikkoh — không có cột Nhà thầu/Vendor) */}
           <div className="grid grid-cols-3 gap-4 text-center text-[12px] pt-2">
             <div>
               <p className="font-bold uppercase">NGƯỜI LẬP / PURCHASING</p>
@@ -1247,11 +1247,19 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               </p>
             </div>
             <div>
-              <p className="font-bold uppercase">XÁC NHẬN NHÀ THẦU / VENDOR</p>
-              <p className="text-[10.5px] italic text-slate-500">(Ký, đóng dấu)</p>
-              <div className="h-16" />
+              <p className="font-bold uppercase">KIỂM TRA / KẾ TOÁN</p>
+              <p className="text-[10.5px] italic text-slate-500">(Ký, kiểm tra hồ sơ)</p>
+              <div className="h-16 flex items-center justify-center">
+                {footerSigs?.pmSigUrl && (
+                  <img
+                    src={footerSigs.pmSigUrl}
+                    alt="Chữ ký Kiểm tra / Kế toán"
+                    className="max-h-14 object-contain"
+                  />
+                )}
+              </div>
               <p className="font-bold">
-                {form.partnerAttention || form.partnerName || '....................'}
+                {footerSigs?.pmName || 'Phòng Kế toán'}
               </p>
             </div>
             <div className="relative">
