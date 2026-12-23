@@ -105,6 +105,7 @@ interface PaymentRequestPdfModalProps {
   embedded?: boolean;
   isUnsavedDraft?: boolean;
   isPoApprovedForDntt?: boolean;
+  defaultEditMode?: boolean;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -147,6 +148,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   embedded = false,
   isUnsavedDraft = false,
   isPoApprovedForDntt,
+  defaultEditMode = false,
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
   const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
@@ -212,7 +214,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     paymentRequest.status === 'APPROVED_WAITING_PAYMENT' ||
     isPaid;
   const canExportPdf =
-    isApprovedForPrint || paymentRequest.status === 'COMPLETED' || canAccountantApprove;
+    isApprovedForPrint ||
+    paymentRequest.status === 'COMPLETED' ||
+    canAccountantApprove ||
+    Boolean(defaultEditMode);
 
   const {
     requesterSigUrl,
@@ -240,7 +245,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const [showReturnBox, setShowReturnBox] = useState(false);
   const [returnReason, setReturnReason] = useState('');
 
-  const [editMode, setEditMode] = useState(false);
+  const [editMode, setEditMode] = useState(Boolean(defaultEditMode && canMutateDntt));
+  useEffect(() => {
+    if (defaultEditMode && canMutateDntt) {
+      setEditMode(true);
+    }
+  }, [defaultEditMode, canMutateDntt, paymentRequest.id]);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);

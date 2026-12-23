@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   FileDiff,
+  FileText,
   History,
   Lock,
   Pencil,
@@ -62,6 +63,8 @@ interface LinkedContractModalProps {
   onOpenDntt?: () => void;
   embedded?: boolean;
   isUnsavedDraft?: boolean;
+  defaultEditMode?: boolean;
+  overrideTemplateType?: 'HDTC' | 'HDGKTG';
 }
 
 export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
@@ -80,20 +83,28 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   onOpenDntt,
   embedded = false,
   isUnsavedDraft = false,
+  defaultEditMode = false,
+  overrideTemplateType,
 }) => {
-  const templateType = getContractTemplateType(po.partnerType);
+  const templateType = overrideTemplateType ?? getContractTemplateType(po.partnerType);
   const reviewStatus = getEffectiveContractReviewStatus(po);
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const canExportPdf =
     isApprovedForPrint ||
     po.contractStatus === 'COMPLETED' ||
     reviewStatus === 'PENDING_ACCOUNTANT' ||
-    reviewStatus === 'APPROVED_FOR_PRINT';
+    reviewStatus === 'APPROVED_FOR_PRINT' ||
+    Boolean(defaultEditMode);
   const canAccountantApprove = Boolean(
     currentUser && canAccountantApproveContractPrint(currentUser, project)
   );
 
-  const [editMode, setEditMode] = useState<boolean>(false);
+  const [editMode, setEditMode] = useState<boolean>(Boolean(defaultEditMode && canManage));
+  useEffect(() => {
+    if (defaultEditMode && canManage) {
+      setEditMode(true);
+    }
+  }, [defaultEditMode, canManage, po.id, overrideTemplateType]);
   const [saving, setSaving] = useState<boolean>(false);
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [showReturnBox, setShowReturnBox] = useState<boolean>(false);
@@ -310,6 +321,48 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         text: 'Đã trả lại Hợp đồng cho Purchasing chỉnh sửa.',
       });
     }
+  };
+
+  const handleExportWordDoc = () => {
+    const sheetEl = document.querySelector(
+      '[data-testid="linked-contract-modal"] .print-only-sheet'
+    ) as HTMLElement | null;
+    const filenameBase = buildContractPdfFilename({
+      ...po,
+      contractNumber,
+      hdtcData: templateType === 'HDTC' ? hdtcData : po.hdtcData,
+      hdgktgData: templateType === 'HDGKTG' ? hdgktgData : po.hdgktgData,
+    });
+    const clone = sheetEl ? (sheetEl.cloneNode(true) as HTMLElement) : null;
+    if (clone) {
+      clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+      clone.querySelectorAll('input, textarea, select').forEach((el) => {
+        const span = document.createElement('span');
+        if (el instanceof HTMLSelectElement) {
+          span.textContent = el.options[el.selectedIndex]?.text || el.value;
+        } else {
+          span.textContent = (el as HTMLInputElement | HTMLTextAreaElement).value;
+        }
+        el.parentNode?.replaceChild(span, el);
+      });
+    }
+    const bodyHtml = clone
+      ? clone.innerHTML
+      : `<pre style="font-family:'Times New Roman',serif;white-space:pre-wrap;font-size:12pt;">${
+          customText || ''
+        }</pre>`;
+    const docHtml = `<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>${filenameBase}</title><style>@page{size:A4;margin:18mm 18mm 18mm 22mm;}body{font-family:'Times New Roman',Times,serif;font-size:12pt;line-height:1.45;color:#0f172a;}table{width:100%;border-collapse:collapse;}td,th{border:1px solid #334155;padding:4px 6px;}</style></head><body>${bodyHtml}</body></html>`;
+    const blob = new Blob(['\ufeff', docHtml], {
+      type: 'application/msword;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${filenameBase}.doc`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleExportCleanPdf = () => {
@@ -632,6 +685,17 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                   <span>Trả lại</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                data-testid="linked-contract-export-word-btn"
+                onClick={handleExportWordDoc}
+                title="Xuất file Word (.doc) chuẩn khổ A4 để chỉnh sửa hoặc in ấn"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Xuất Word</span>
+              </button>
 
               <button
                 type="button"
