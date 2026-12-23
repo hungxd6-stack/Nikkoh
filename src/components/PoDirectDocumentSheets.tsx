@@ -1554,49 +1554,16 @@ export const ContractTabWorkspace: React.FC<ContractTabWorkspaceProps> = ({
         </button>
       </div>
 
-      {/* CHOICE 1: Official Company Template Direct Editable */}
+      {/* CHOICE 1: Official Company Template Direct Editable (tự động chọn HĐTC / HĐGKTG theo loại đối tác của PO) */}
       {choiceMode === 'TEMPLATE' && (
         <div className="space-y-2.5">
-          <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide mr-1">
-                Loại mẫu:
-              </span>
-              <button
-                type="button"
-                onClick={() => setTemplateChoice('HDTC')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                  templateChoice === 'HDTC'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                Hợp đồng Thầu phụ (HĐTC)
-              </button>
-              <button
-                type="button"
-                onClick={() => setTemplateChoice('HDGKTG')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                  templateChoice === 'HDGKTG'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                Hợp đồng Giao khoán (HĐGKTG)
-              </button>
-            </div>
-            <span className="text-[11px] text-slate-500">
-              Dữ liệu tự động điền từ PO <strong className="text-slate-800">{po.poNumber}</strong>
-            </span>
-          </div>
-
           <LinkedContractModal
             project={project}
             po={po}
             currentUser={currentUser}
             canManage={canManage}
             embedded
-            defaultEditMode={canManage}
+            defaultEditMode={false}
             overrideTemplateType={templateChoice}
             onClose={() => undefined}
             onSaveContract={(updates) => onSaveContract(po.id, updates)}
