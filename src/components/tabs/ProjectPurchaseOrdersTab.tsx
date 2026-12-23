@@ -3952,6 +3952,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
                       : undefined
                   }
+                  onAccountantConfirmPo={
+                    onAccountantApproveContractPrint
+                      ? (poId) => onAccountantApproveContractPrint(project.id, poId)
+                      : undefined
+                  }
+                  onReturnPo={
+                    onRequestPoMissingInfo
+                      ? (poId, reason) =>
+                          onRequestPoMissingInfo(project.id, poId, ['OTHER'], reason)
+                      : undefined
+                  }
                   onGoToContractTab={(poId) => {
                     setDirectIsCreatingNew(false);
                     setDirectSelectedPoId(poId);
