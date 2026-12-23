@@ -61,6 +61,65 @@ function formatNumberPlain(n: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0));
 }
 
+function normalizeTaxRatePercent(rawRate: number): number {
+  const n = Number(rawRate) || 0;
+  if (n <= 0) return 0;
+  if (n > 100) return n / 100;
+  if (n > 0 && n < 1) return n * 100;
+  return n;
+}
+
+function formatSignedDateTime(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 16);
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = dt.getFullYear();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+interface PoCustomLabels {
+  docTitle: string;
+  projectLine: string;
+  vendorSectionTitle: string;
+  metaSectionTitle: string;
+  scopeHeading: string;
+  tableHeading: string;
+  colDescHeader: string;
+  paymentHeading: string;
+  bankHeading: string;
+  termsHeading: string;
+}
+
+const PO_CUSTOM_LABELS_PREFIX = 'nikkoh_po_custom_labels_v1:';
+
+function loadPoCustomLabels(projectId: string, poId?: string): Partial<PoCustomLabels> {
+  if (typeof window === 'undefined' || !poId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${PO_CUSTOM_LABELS_PREFIX}${projectId}:${poId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<PoCustomLabels>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePoCustomLabels(projectId: string, poId: string, labels: PoCustomLabels): void {
+  if (typeof window === 'undefined' || !poId) return;
+  try {
+    window.localStorage.setItem(
+      `${PO_CUSTOM_LABELS_PREFIX}${projectId}:${poId}`,
+      JSON.stringify(labels)
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -118,6 +177,13 @@ export interface EditablePoA4SheetProps {
     poId: string,
     tier: 'PM' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantConfirmPo?: (
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReturnPo?: (
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onGoToContractTab?: (poId: string) => void;
 }
 
@@ -134,6 +200,8 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
   onSavePo,
   onCompletePo,
   onApprovePoTier,
+  onAccountantConfirmPo,
+  onReturnPo,
   onGoToContractTab,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
@@ -344,13 +412,34 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
     };
   };
 
+  const buildDefaultLabels = (): PoCustomLabels => ({
+    docTitle: 'ĐƠN ĐẶT HÀNG / PURCHASE ORDER',
+    projectLine: `DỰ ÁN / PROJECT: ${project.name}${project.code ? ` (${project.code})` : ''}`,
+    vendorSectionTitle: 'ĐƠN VỊ CUNG CẤP / THẦU PHỤ (TO)',
+    metaSectionTitle: 'THÔNG TIN ĐƠN HÀNG',
+    scopeHeading: '1. PHẠM VI CÔNG VIỆC / DESCRIPTION:',
+    tableHeading: '2. CHI TIẾT KHỐI LƯỢNG & ĐƠN GIÁ (VNĐ):',
+    colDescHeader: 'Hạng mục / Quy cách vật tư',
+    paymentHeading: '3. TIẾN ĐỘ THANH TOÁN:',
+    bankHeading: '4. TÀI KHOẢN THỤ HƯỞNG:',
+    termsHeading: 'Ghi chú / Điều khoản bổ sung:',
+    ...loadPoCustomLabels(project.id, po?.id),
+  });
+
   const [form, setForm] = useState(buildInitialState);
+  const [labels, setLabels] = useState<PoCustomLabels>(buildDefaultLabels);
   const [saving, setSaving] = useState(false);
+  const [sigActionBusy, setSigActionBusy] = useState<string | null>(null);
+  const [showSigReturnBox, setShowSigReturnBox] = useState(false);
+  const [sigReturnReason, setSigReturnReason] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setForm(buildInitialState());
+    setLabels(buildDefaultLabels());
+    setShowSigReturnBox(false);
+    setSigReturnReason('');
     setStatusMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [po?.id, po?.updatedAt, prefillContractor?.id, prefillProposal?.id]);
@@ -364,22 +453,39 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
     [form.items]
   );
 
-  const laborTncnRate = useMemo(() => {
+  const laborTncnPercent = useMemo(() => {
     if (form.partnerType !== 'LABOR') return 0;
-    if (po) return resolveLaborTncnRateForPo({ ...po, preTaxAmount: subtotalPreTax });
-    return subtotalPreTax >= 5_000_000 ? 0.1 : 0;
+    const rawRate = po
+      ? resolveLaborTncnRateForPo({ ...po, preTaxAmount: subtotalPreTax })
+      : subtotalPreTax >= 5_000_000
+      ? 10
+      : 0;
+    return normalizeTaxRatePercent(rawRate);
   }, [form.partnerType, po, subtotalPreTax]);
+
+  const normalizedVatPercent = useMemo(
+    () => normalizeTaxRatePercent(form.vatPercent),
+    [form.vatPercent]
+  );
 
   const taxAmount = useMemo(() => {
     if (form.partnerType === 'LABOR') {
-      return Math.round(subtotalPreTax * laborTncnRate);
+      return Math.round((subtotalPreTax * laborTncnPercent) / 100);
     }
-    return Math.round(subtotalPreTax * ((Number(form.vatPercent) || 0) / 100));
-  }, [form.partnerType, form.vatPercent, subtotalPreTax, laborTncnRate]);
+    return Math.round((subtotalPreTax * normalizedVatPercent) / 100);
+  }, [form.partnerType, normalizedVatPercent, subtotalPreTax, laborTncnPercent]);
 
   const grandTotal = subtotalPreTax + taxAmount;
 
-  const isLocked = Boolean(!canEdit || (po && po.status === 'CANCELLED'));
+  const isLocked = Boolean(
+    (po && po.status === 'CANCELLED') ||
+      (!canEdit &&
+        currentUser.role !== 'SUPER_ADMIN' &&
+        currentUser.role !== 'PURCHASING' &&
+        currentUser.role !== 'ACCOUNTANT' &&
+        currentUser.role !== 'PM' &&
+        currentUser.role !== 'PROJECT_DIRECTOR')
+  );
 
   const handlePartnerPick = (nameVal: string) => {
     const matched = partnerDirectory.find(
@@ -574,12 +680,17 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
     setSaving(false);
     if (!res.ok) {
       setStatusMsg({ type: 'err', text: res.error || 'Không thể lưu PO.' });
-    } else {
-      setStatusMsg({
-        type: 'ok',
-        text: `Đã lưu ${res.purchaseOrder?.poNumber || payload.poNumber} thành công! Thông báo đỏ đã bật tại Tab HỢP ĐỒNG.`,
-      });
+      return null;
     }
+    const savedPoId = res.purchaseOrder?.id || po?.id;
+    if (savedPoId) {
+      savePoCustomLabels(project.id, savedPoId, labels);
+    }
+    setStatusMsg({
+      type: 'ok',
+      text: `Đã lưu ${res.purchaseOrder?.poNumber || payload.poNumber} thành công!`,
+    });
+    return res.purchaseOrder ?? po ?? null;
   };
 
   const handlePrintPo = () => {
@@ -658,7 +769,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               ) : (
                 <Save className="w-3.5 h-3.5" />
               )}
-              <span>{saving ? 'Đang lưu...' : 'Lưu PO'}</span>
+              <span>{saving ? 'Đang lưu...' : '💾 Lưu'}</span>
             </button>
           )}
 
@@ -783,22 +894,36 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             </div>
           </div>
 
-          {/* Document Title */}
-          <div className="text-center mb-4">
-            <h2 className="text-xl font-bold uppercase tracking-wide">
-              ĐƠN ĐẶT HÀNG / PURCHASE ORDER
-            </h2>
-            <p className="text-xs font-semibold mt-0.5 uppercase">
-              DỰ ÁN / PROJECT: {project.name} {project.code ? `(${project.code})` : ''}
-            </p>
+          {/* Document Title (Freely Editable) */}
+          <div className="text-center mb-4 space-y-0.5">
+            <input
+              type="text"
+              disabled={isLocked}
+              value={labels.docTitle}
+              onChange={(e) => setLabels((p) => ({ ...p, docTitle: e.target.value }))}
+              className={`${inputBase} w-full text-center text-xl font-bold uppercase tracking-wide text-slate-950`}
+            />
+            <input
+              type="text"
+              disabled={isLocked}
+              value={labels.projectLine}
+              onChange={(e) => setLabels((p) => ({ ...p, projectLine: e.target.value }))}
+              className={`${inputBase} w-full text-center text-xs font-semibold uppercase text-slate-800`}
+            />
           </div>
 
           {/* Vendor & Metadata Grid */}
           <div className="grid grid-cols-12 border border-slate-800 text-[12px] mb-4">
             {/* Left: Vendor Info */}
             <div className="col-span-7 border-r border-slate-800 p-2.5 space-y-1">
-              <div className="font-bold uppercase text-[11px] text-slate-700 border-b border-slate-200 pb-0.5 mb-1">
-                ĐƠN VỊ CUNG CẤP / THẦU PHỤ (TO)
+              <div className="border-b border-slate-200 pb-0.5 mb-1">
+                <input
+                  type="text"
+                  disabled={isLocked}
+                  value={labels.vendorSectionTitle}
+                  onChange={(e) => setLabels((p) => ({ ...p, vendorSectionTitle: e.target.value }))}
+                  className={`${inputBase} w-full font-bold uppercase text-[11px] text-slate-700`}
+                />
               </div>
               <div className="grid grid-cols-[88px_1fr] items-center gap-1">
                 <span className="font-semibold">Đơn vị (*):</span>
@@ -870,8 +995,14 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
 
             {/* Right: PO Metadata */}
             <div className="col-span-5 p-2.5 space-y-1">
-              <div className="font-bold uppercase text-[11px] text-slate-700 border-b border-slate-200 pb-0.5 mb-1">
-                THÔNG TIN ĐƠN HÀNG
+              <div className="border-b border-slate-200 pb-0.5 mb-1">
+                <input
+                  type="text"
+                  disabled={isLocked}
+                  value={labels.metaSectionTitle}
+                  onChange={(e) => setLabels((p) => ({ ...p, metaSectionTitle: e.target.value }))}
+                  className={`${inputBase} w-full font-bold uppercase text-[11px] text-slate-700`}
+                />
               </div>
               <div className="grid grid-cols-[80px_1fr] items-center gap-1">
                 <span className="font-semibold">Số PO:</span>
@@ -938,9 +1069,15 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             </div>
           </div>
 
-          {/* Scope of work */}
+          {/* Scope of work (Heading & Content Freely Editable like Word) */}
           <div className="mb-3 text-[12px]">
-            <div className="font-bold mb-1">1. PHẠM VI CÔNG VIỆC / DESCRIPTION:</div>
+            <input
+              type="text"
+              disabled={isLocked}
+              value={labels.scopeHeading}
+              onChange={(e) => setLabels((p) => ({ ...p, scopeHeading: e.target.value }))}
+              className={`${inputBase} w-full font-bold mb-1 text-slate-950`}
+            />
             <textarea
               rows={2}
               disabled={isLocked}
@@ -953,15 +1090,19 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
 
           {/* Editable Line Items Table (Excel-like) */}
           <div className="mb-4">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[12px] font-bold">
-                2. CHI TIẾT KHỐI LƯỢNG &amp; ĐƠN GIÁ (VNĐ):
-              </span>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <input
+                type="text"
+                disabled={isLocked}
+                value={labels.tableHeading}
+                onChange={(e) => setLabels((p) => ({ ...p, tableHeading: e.target.value }))}
+                className={`${inputBase} flex-1 text-[12px] font-bold text-slate-950`}
+              />
               {!isLocked && (
                 <button
                   type="button"
                   onClick={addItemRow}
-                  className="no-print inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-sans font-bold cursor-pointer"
+                  className="no-print inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-sans font-bold cursor-pointer shrink-0"
                 >
                   <Plus className="w-3 h-3" />
                   <span>Thêm dòng</span>
@@ -973,8 +1114,14 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               <thead>
                 <tr className="bg-slate-100 text-center font-bold">
                   <th className="border border-slate-800 px-1.5 py-1.5 w-9">STT</th>
-                  <th className="border border-slate-800 px-2 py-1.5 text-left">
-                    Hạng mục / Quy cách vật tư
+                  <th className="border border-slate-800 px-1 py-1 text-left">
+                    <input
+                      type="text"
+                      disabled={isLocked}
+                      value={labels.colDescHeader}
+                      onChange={(e) => setLabels((p) => ({ ...p, colDescHeader: e.target.value }))}
+                      className={`${inputBase} w-full font-bold text-left`}
+                    />
                   </th>
                   <th className="border border-slate-800 px-1.5 py-1.5 w-14">ĐVT</th>
                   <th className="border border-slate-800 px-1.5 py-1.5 w-16">SL</th>
@@ -1068,7 +1215,13 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                 <tr className="font-semibold">
                   <td colSpan={5} className="border border-slate-800 px-2 py-1 text-right">
                     {form.partnerType === 'LABOR' ? (
-                      <span>Thuế TNCN ({Math.round(laborTncnRate * 100)}%):</span>
+                      <span data-testid="po-tncn-rate-label">
+                        Thuế TNCN (
+                        {Number.isInteger(laborTncnPercent)
+                          ? laborTncnPercent
+                          : Number(laborTncnPercent.toFixed(2))}
+                        %):
+                      </span>
                     ) : (
                       <span className="inline-flex items-center justify-end gap-1">
                         <span>Thuế VAT</span>
@@ -1114,10 +1267,16 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
           {/* Payment Schedule & Bank Details */}
           <div className="grid grid-cols-12 gap-3 mb-4 text-[12px]">
             <div className="col-span-7 border border-slate-400 p-2.5">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="font-bold">3. TIẾN ĐỘ THANH TOÁN:</span>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <input
+                  type="text"
+                  disabled={isLocked}
+                  value={labels.paymentHeading}
+                  onChange={(e) => setLabels((p) => ({ ...p, paymentHeading: e.target.value }))}
+                  className={`${inputBase} flex-1 font-bold text-slate-950`}
+                />
                 {!isLocked && (
-                  <div className="no-print flex items-center gap-1">
+                  <div className="no-print flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={syncInstallmentsToTotal}
@@ -1178,7 +1337,13 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             </div>
 
             <div className="col-span-5 border border-slate-400 p-2.5 space-y-1">
-              <div className="font-bold mb-1">4. TÀI KHOẢN THỤ HƯỞNG:</div>
+              <input
+                type="text"
+                disabled={isLocked}
+                value={labels.bankHeading}
+                onChange={(e) => setLabels((p) => ({ ...p, bankHeading: e.target.value }))}
+                className={`${inputBase} w-full font-bold mb-1 text-slate-950`}
+              />
               <div className="grid grid-cols-[64px_1fr] items-center gap-1">
                 <span>Chủ TK:</span>
                 <input
@@ -1215,71 +1380,467 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             </div>
           </div>
 
-          {/* Terms Note */}
+          {/* Terms Note (Multi-line Word-like Free Editing) */}
           <div className="mb-5 text-[11.5px]">
-            <span className="font-bold">Ghi chú / Điều khoản bổ sung:</span>
             <input
               type="text"
               disabled={isLocked}
+              value={labels.termsHeading}
+              onChange={(e) => setLabels((p) => ({ ...p, termsHeading: e.target.value }))}
+              className={`${inputBase} w-full font-bold text-slate-950`}
+            />
+            <textarea
+              rows={2}
+              disabled={isLocked}
               value={form.termsNote}
               onChange={(e) => setForm((p) => ({ ...p, termsNote: e.target.value }))}
-              placeholder="Điều kiện giao hàng, bảo hành, hóa đơn VAT..."
-              className={`${inputBase} w-full mt-0.5`}
+              placeholder="Điều kiện giao hàng, bảo hành, hóa đơn VAT, điều khoản bổ sung..."
+              className={`${inputBase} w-full mt-0.5 border border-slate-200 resize-y leading-snug`}
             />
           </div>
 
-          {/* Signatures (3 cột ký duyệt nội bộ Nikkoh — không có cột Nhà thầu/Vendor) */}
-          <div className="grid grid-cols-3 gap-4 text-center text-[12px] pt-2">
-            <div>
-              <p className="font-bold uppercase">NGƯỜI LẬP / PURCHASING</p>
-              <p className="text-[10.5px] italic text-slate-500">(Ký, ghi rõ họ tên)</p>
-              <div className="h-16 flex items-center justify-center">
-                {footerSigs?.requesterSigUrl && (
-                  <img
-                    src={footerSigs.requesterSigUrl}
-                    alt="Chữ ký Purchasing"
-                    className="max-h-14 object-contain"
-                  />
+          {/* 4-Column Role-Based Signatures with Direct Inline Sign/Approve Buttons */}
+          {(() => {
+            const isRequesterSigned = Boolean(po?.requesterSignature);
+            const requesterSignedName =
+              po?.requesterSignature?.userName || (isRequesterSigned ? footerSigs?.requesterName : '');
+            const requesterSignedAt = po?.requesterSignature?.signedAt || (isRequesterSigned ? po?.completedAt : '');
+            const requesterSigImage =
+              po?.requesterSignature?.signatureUrl ||
+              (isRequesterSigned ? footerSigs?.requesterSigUrl : undefined) ||
+              (po?.requesterSignature?.userId
+                ? users.find((u) => u.id === po.requesterSignature?.userId)?.signatureUrl
+                : undefined);
+
+            const isPmSigned = Boolean(po?.pmApproval);
+            const pmSignedName = po?.pmApproval?.userName || (isPmSigned ? footerSigs?.pmName : '');
+            const pmSignedAt = po?.pmApproval?.signedAt || '';
+            const pmSigImage =
+              po?.pmApproval?.signatureUrl ||
+              (isPmSigned ? footerSigs?.pmSigUrl : undefined) ||
+              (po?.pmApproval?.userId
+                ? users.find((u) => u.id === po.pmApproval?.userId)?.signatureUrl
+                : undefined);
+
+            const isAccountantConfirmed = Boolean(
+              po?.contractApprovedForPrint || po?.contractApprovedByName || po?.contractApprovedAt
+            );
+            const accountantUser = po?.contractApprovedById
+              ? users.find((u) => u.id === po.contractApprovedById)
+              : po?.contractApprovedByName
+              ? users.find((u) => u.name === po.contractApprovedByName)
+              : undefined;
+            const accountantSignedName = po?.contractApprovedByName || accountantUser?.name || '';
+            const accountantSignedAt = po?.contractApprovedAt || '';
+            const accountantSigImage = accountantUser?.signatureUrl;
+
+            const isDirectorSigned = Boolean(po?.directorApproval);
+            const directorSignedName =
+              po?.directorApproval?.userName || (isDirectorSigned ? footerSigs?.dirName : '');
+            const directorSignedAt = po?.directorApproval?.signedAt || '';
+            const directorSigImage =
+              po?.directorApproval?.signatureUrl ||
+              (isDirectorSigned ? footerSigs?.dirSigUrl : undefined) ||
+              (po?.directorApproval?.userId
+                ? users.find((u) => u.id === po.directorApproval?.userId)?.signatureUrl
+                : undefined);
+
+            const isCancelledPo = po?.status === 'CANCELLED';
+            const canPurchasingSignBox =
+              !isCancelledPo && !isRequesterSigned && currentUser.role === 'PURCHASING' && Boolean(onCompletePo);
+            const canPmSignBox =
+              !isCancelledPo &&
+              !isPmSigned &&
+              (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') &&
+              Boolean(po && onApprovePoTier);
+            const canAccountantSignBox =
+              !isCancelledPo &&
+              !isAccountantConfirmed &&
+              currentUser.role === 'ACCOUNTANT' &&
+              Boolean(po && onAccountantConfirmPo);
+            const canDirectorSignBox =
+              !isCancelledPo &&
+              !isDirectorSigned &&
+              currentUser.role === 'SUPER_ADMIN' &&
+              Boolean(po && onApprovePoTier);
+
+            return (
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <div
+                  data-testid="po-4col-role-signatures"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[11.5px]"
+                >
+                  {/* 1. NGƯỜI LẬP / PURCHASING */}
+                  <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                    <div>
+                      <p className="font-bold uppercase text-[11px] leading-tight">
+                        NGƯỜI LẬP / PURCHASING
+                      </p>
+                      <p className="text-[10px] italic text-slate-500">(Ký, ghi rõ họ tên)</p>
+                    </div>
+                    <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                      {isRequesterSigned ? (
+                        requesterSigImage ? (
+                          <img
+                            src={requesterSigImage}
+                            alt={`Chữ ký ${requesterSignedName}`}
+                            className="max-h-14 max-w-[120px] object-contain"
+                            style={{ mixBlendMode: 'multiply' }}
+                          />
+                        ) : (
+                          <span className="italic font-semibold text-blue-900 text-sm px-2 py-1 border border-blue-200 rounded bg-blue-50/50 print:border-0 print:bg-transparent">
+                            {requesterSignedName}
+                          </span>
+                        )
+                      ) : canPurchasingSignBox ? (
+                        <button
+                          type="button"
+                          data-testid="po-sig-purchasing-sign-btn"
+                          disabled={sigActionBusy !== null}
+                          onClick={async () => {
+                            if (!onCompletePo) return;
+                            setSigActionBusy('PURCHASING');
+                            setStatusMsg(null);
+                            try {
+                              let targetId = po?.id;
+                              if (!targetId) {
+                                const saved = await handleSave();
+                                targetId = saved?.id;
+                              }
+                              if (!targetId) return;
+                              const res = await onCompletePo(targetId);
+                              if (!res.ok) {
+                                setStatusMsg({
+                                  type: 'err',
+                                  text: res.error || 'Không thể ký lập phiếu PO.',
+                                });
+                              } else {
+                                setStatusMsg({
+                                  type: 'ok',
+                                  text: `✍️ ${currentUser.name} đã ký lập phiếu PO thành công!`,
+                                });
+                              }
+                            } finally {
+                              setSigActionBusy(null);
+                            }
+                          }}
+                          className="no-print inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                        >
+                          <span>
+                            {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký lập phiếu'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="no-print text-[10px] italic text-slate-400">
+                          Chờ Purchasing ký
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[11.5px] leading-tight">
+                        {requesterSignedName || ''}
+                      </p>
+                      {requesterSignedAt && (
+                        <p className="text-[9.5px] text-slate-500 font-sans tabular-nums">
+                          {formatSignedDateTime(requesterSignedAt)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 2. QUẢN LÝ DỰ ÁN / PM */}
+                  <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                    <div>
+                      <p className="font-bold uppercase text-[11px] leading-tight">
+                        QUẢN LÝ DỰ ÁN / PM
+                      </p>
+                      <p className="text-[10px] italic text-slate-500">(Ký xác nhận PO)</p>
+                    </div>
+                    <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                      {isPmSigned ? (
+                        pmSigImage ? (
+                          <img
+                            src={pmSigImage}
+                            alt={`Chữ ký ${pmSignedName}`}
+                            className="max-h-14 max-w-[120px] object-contain"
+                            style={{ mixBlendMode: 'multiply' }}
+                          />
+                        ) : (
+                          <span className="italic font-semibold text-indigo-900 text-sm px-2 py-1 border border-indigo-200 rounded bg-indigo-50/50 print:border-0 print:bg-transparent">
+                            {pmSignedName}
+                          </span>
+                        )
+                      ) : canPmSignBox && po && onApprovePoTier ? (
+                        <button
+                          type="button"
+                          data-testid="po-sig-pm-confirm-btn"
+                          disabled={sigActionBusy !== null}
+                          onClick={async () => {
+                            setSigActionBusy('PM');
+                            setStatusMsg(null);
+                            try {
+                              const res = await onApprovePoTier(po.id, 'PM');
+                              if (!res.ok) {
+                                setStatusMsg({
+                                  type: 'err',
+                                  text: res.error || 'Không thể xác nhận PO.',
+                                });
+                              } else {
+                                setStatusMsg({
+                                  type: 'ok',
+                                  text: `✅ ${currentUser.name} đã xác nhận PO thành công!`,
+                                });
+                              }
+                            } finally {
+                              setSigActionBusy(null);
+                            }
+                          }}
+                          className="no-print inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                        >
+                          <span>{sigActionBusy === 'PM' ? 'Đang ký...' : '✅ Xác nhận PO'}</span>
+                        </button>
+                      ) : (
+                        <span className="no-print text-[10px] italic text-slate-400">
+                          Chờ PM xác nhận
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[11.5px] leading-tight">{pmSignedName || ''}</p>
+                      {pmSignedAt && (
+                        <p className="text-[9.5px] text-slate-500 font-sans tabular-nums">
+                          {formatSignedDateTime(pmSignedAt)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3. KIỂM TRA / KẾ TOÁN */}
+                  <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                    <div>
+                      <p className="font-bold uppercase text-[11px] leading-tight">
+                        KIỂM TRA / KẾ TOÁN
+                      </p>
+                      <p className="text-[10px] italic text-slate-500">(Ký, kiểm tra hồ sơ)</p>
+                    </div>
+                    <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                      {isAccountantConfirmed ? (
+                        accountantSigImage ? (
+                          <img
+                            src={accountantSigImage}
+                            alt={`Chữ ký ${accountantSignedName}`}
+                            className="max-h-14 max-w-[120px] object-contain"
+                            style={{ mixBlendMode: 'multiply' }}
+                          />
+                        ) : (
+                          <span className="italic font-semibold text-teal-900 text-sm px-2 py-1 border border-teal-200 rounded bg-teal-50/50 print:border-0 print:bg-transparent">
+                            {accountantSignedName}
+                          </span>
+                        )
+                      ) : canAccountantSignBox && po && onAccountantConfirmPo ? (
+                        <button
+                          type="button"
+                          data-testid="po-sig-accountant-confirm-btn"
+                          disabled={sigActionBusy !== null}
+                          onClick={async () => {
+                            setSigActionBusy('ACCOUNTANT');
+                            setStatusMsg(null);
+                            try {
+                              const res = await onAccountantConfirmPo(po.id);
+                              if (!res.ok) {
+                                setStatusMsg({
+                                  type: 'err',
+                                  text: res.error || 'Không thể xác nhận hồ sơ.',
+                                });
+                              } else {
+                                setStatusMsg({
+                                  type: 'ok',
+                                  text: `✅ Kế toán ${currentUser.name} đã xác nhận hồ sơ PO!`,
+                                });
+                              }
+                            } finally {
+                              setSigActionBusy(null);
+                            }
+                          }}
+                          className="no-print inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                        >
+                          <span>
+                            {sigActionBusy === 'ACCOUNTANT' ? 'Đang ký...' : '✅ Xác nhận hồ sơ'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="no-print text-[10px] italic text-slate-400">
+                          Chờ Kế toán kiểm tra
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[11.5px] leading-tight">
+                        {accountantSignedName || ''}
+                      </p>
+                      {accountantSignedAt && (
+                        <p className="text-[9.5px] text-slate-500 font-sans tabular-nums">
+                          {formatSignedDateTime(accountantSignedAt)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 4. BAN GIÁM ĐỐC / APPROVED BY */}
+                  <div className="relative flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                    <div>
+                      <p className="font-bold uppercase text-[11px] leading-tight">
+                        BAN GIÁM ĐỐC / APPROVED BY
+                      </p>
+                      <p className="text-[10px] italic text-slate-500">(Ký duyệt)</p>
+                    </div>
+                    <div className="min-h-[72px] w-full flex flex-col items-center justify-center relative my-1.5 gap-1.5">
+                      {isDirectorSigned ? (
+                        <>
+                          {footerSigs?.showDirectorApprovedStamp && (
+                            <ApprovedRedStamp approvedDate={footerSigs.directorApprovedDate} />
+                          )}
+                          {directorSigImage ? (
+                            <img
+                              src={directorSigImage}
+                              alt={`Chữ ký ${directorSignedName}`}
+                              className="max-h-14 max-w-[120px] object-contain relative z-10"
+                              style={{ mixBlendMode: 'multiply' }}
+                            />
+                          ) : (
+                            <span className="italic font-bold text-emerald-900 text-sm px-2 py-1 border border-emerald-200 rounded bg-emerald-50/60 print:border-0 print:bg-transparent relative z-10">
+                              {directorSignedName}
+                            </span>
+                          )}
+                        </>
+                      ) : canDirectorSignBox && po && onApprovePoTier ? (
+                        <div className="no-print flex flex-col w-full gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="po-sig-director-approve-btn"
+                            disabled={sigActionBusy !== null}
+                            onClick={async () => {
+                              setSigActionBusy('DIRECTOR');
+                              setStatusMsg(null);
+                              try {
+                                const res = await onApprovePoTier(po.id, 'DIRECTOR');
+                                if (!res.ok) {
+                                  setStatusMsg({
+                                    type: 'err',
+                                    text: res.error || 'Không thể phê duyệt PO.',
+                                  });
+                                } else {
+                                  setShowSigReturnBox(false);
+                                  setStatusMsg({
+                                    type: 'ok',
+                                    text: `✅ Giám đốc ${currentUser.name} đã phê duyệt PO (APPROVED)!`,
+                                  });
+                                }
+                              } finally {
+                                setSigActionBusy(null);
+                              }
+                            }}
+                            className="w-full py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                          >
+                            {sigActionBusy === 'DIRECTOR' ? 'Đang duyệt...' : '✅ Phê duyệt'}
+                          </button>
+                          {onReturnPo && (
+                            <button
+                              type="button"
+                              data-testid="po-sig-director-return-btn"
+                              disabled={sigActionBusy !== null}
+                              onClick={() => setShowSigReturnBox((v) => !v)}
+                              className="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                            >
+                              ↩️ Trả lại
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="no-print text-[10px] italic text-slate-400">
+                          Chờ Giám đốc duyệt
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[11.5px] leading-tight">
+                        {directorSignedName || ''}
+                      </p>
+                      {directorSignedAt && (
+                        <p className="text-[9.5px] text-slate-500 font-sans tabular-nums">
+                          {formatSignedDateTime(directorSignedAt)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Inline Return Reason Box for Director Box 4 */}
+                {showSigReturnBox && po && onReturnPo && (
+                  <div
+                    data-testid="po-sig-director-return-box"
+                    className="no-print font-sans rounded-xl border border-rose-300 bg-rose-50/70 p-3 space-y-2"
+                  >
+                    <label className="block text-xs font-extrabold text-rose-900">
+                      Nhập lý do trả lại PO để Purchasing chỉnh sửa:
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={sigReturnReason}
+                      onChange={(e) => setSigReturnReason(e.target.value)}
+                      placeholder="Nhập ghi chú cần điều chỉnh..."
+                      className="w-full rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-rose-600 focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSigReturnBox(false);
+                          setSigReturnReason('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sigActionBusy !== null}
+                        onClick={async () => {
+                          const reason = sigReturnReason.trim();
+                          if (!reason) {
+                            setStatusMsg({ type: 'err', text: 'Vui lòng nhập lý do trả lại.' });
+                            return;
+                          }
+                          setSigActionBusy('RETURN');
+                          try {
+                            const res = await onReturnPo(po.id, reason);
+                            if (!res.ok) {
+                              setStatusMsg({
+                                type: 'err',
+                                text: res.error || 'Không thể trả lại PO.',
+                              });
+                            } else {
+                              setShowSigReturnBox(false);
+                              setSigReturnReason('');
+                              setStatusMsg({
+                                type: 'ok',
+                                text: '↩️ Đã trả lại PO kèm lý do chỉnh sửa.',
+                              });
+                            }
+                          } finally {
+                            setSigActionBusy(null);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {sigActionBusy === 'RETURN' ? 'Đang gửi...' : 'Xác nhận trả lại'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-              <p className="font-bold">
-                {footerSigs?.requesterName || po?.createdByName || currentUser.name}
-              </p>
-            </div>
-            <div>
-              <p className="font-bold uppercase">KIỂM TRA / KẾ TOÁN</p>
-              <p className="text-[10.5px] italic text-slate-500">(Ký, kiểm tra hồ sơ)</p>
-              <div className="h-16 flex items-center justify-center">
-                {footerSigs?.pmSigUrl && (
-                  <img
-                    src={footerSigs.pmSigUrl}
-                    alt="Chữ ký Kiểm tra / Kế toán"
-                    className="max-h-14 object-contain"
-                  />
-                )}
-              </div>
-              <p className="font-bold">
-                {footerSigs?.pmName || 'Phòng Kế toán'}
-              </p>
-            </div>
-            <div className="relative">
-              <p className="font-bold uppercase">BAN GIÁM ĐỐC / APPROVED BY</p>
-              <p className="text-[10.5px] italic text-slate-500">(Ký duyệt)</p>
-              <div className="h-16 flex items-center justify-center relative">
-                {footerSigs?.showDirectorApprovedStamp && (
-                  <ApprovedRedStamp approvedDate={footerSigs.directorApprovedDate} />
-                )}
-                {footerSigs?.dirSigUrl && (
-                  <img
-                    src={footerSigs.dirSigUrl}
-                    alt="Chữ ký Giám đốc"
-                    className="max-h-14 object-contain"
-                  />
-                )}
-              </div>
-              <p className="font-bold">{footerSigs?.dirName || 'Giám đốc'}</p>
-            </div>
-          </div>
+            );
+          })()}
         </div>
       </div>
     </div>
@@ -1469,34 +2030,6 @@ export const ContractTabWorkspace: React.FC<ContractTabWorkspaceProps> = ({
 
   return (
     <div className="space-y-3" data-testid="contract-tab-workspace">
-      {/* Pending Contracts Alert Strip */}
-      {pendingContractPos.length > 0 && (
-        <div className="no-print rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
-            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold tabular-nums">
-              {pendingContractPos.length}
-            </span>
-            <span>PO đang chờ lập / hoàn thiện Hợp đồng:</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {pendingContractPos.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectPo(item.id)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                  item.id === po.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white border border-amber-300 text-amber-950 hover:bg-amber-100'
-                }`}
-              >
-                {item.poNumber} · {item.partnerName}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* 2-Choice Mode Switcher */}
       <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <button

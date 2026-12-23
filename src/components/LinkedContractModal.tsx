@@ -213,15 +213,25 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   const handleSave = async () => {
     setSaving(true);
     setStatusMessage(null);
+    const hasCustomDoc = fullTextMode === 'EDIT' || Boolean(customText);
     const res = await onSaveContract({
       contractNumber,
       hdtcData: templateType === 'HDTC' ? hdtcData : undefined,
       hdgktgData: templateType === 'HDGKTG' ? hdgktgData : undefined,
+      ...(hasCustomDoc
+        ? {
+            contractCustomText: customText,
+            contractBaselineText: baselineText || customText,
+          }
+        : {}),
     });
     setSaving(false);
     if (!res || res.ok !== false) {
       setEditMode(false);
-      setStatusMessage({ type: 'ok', text: 'Đã lưu thay đổi hợp đồng.' });
+      if (fullTextMode === 'EDIT') {
+        setFullTextMode('TEMPLATE');
+      }
+      setStatusMessage({ type: 'ok', text: 'Đã lưu toàn bộ thay đổi hợp đồng.' });
     } else {
       setStatusMessage({ type: 'err', text: res.error || 'Không thể lưu hợp đồng.' });
     }
@@ -230,14 +240,24 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   const handleSubmitToAccountant = async () => {
     setSaving(true);
     setStatusMessage(null);
+    const hasCustomDoc = fullTextMode === 'EDIT' || Boolean(customText);
     await onSaveContract({
       contractNumber,
       hdtcData: templateType === 'HDTC' ? hdtcData : undefined,
       hdgktgData: templateType === 'HDGKTG' ? hdgktgData : undefined,
+      ...(hasCustomDoc
+        ? {
+            contractCustomText: customText,
+            contractBaselineText: baselineText || customText,
+          }
+        : {}),
     });
     const res = await onCompleteContract();
     setSaving(false);
     setEditMode(false);
+    if (fullTextMode === 'EDIT') {
+      setFullTextMode('TEMPLATE');
+    }
     if (res && res.ok === false) {
       setStatusMessage({
         type: 'err',
@@ -462,7 +482,6 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 data-testid="contract-complete-and-send-btn"
                 disabled={saving || isUnsavedDraft || !canManage}
                 onClick={() => {
-                  setFullTextMode('TEMPLATE');
                   if (
                     !po.skipContract &&
                     (reviewStatus === 'DRAFT' || reviewStatus === 'RETURNED_TO_PURCHASING')
@@ -482,16 +501,21 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 data-testid="contract-edit-toggle-btn"
                 disabled={!canManage}
                 onClick={() => {
-                  setFullTextMode('TEMPLATE');
-                  setEditMode((v) => !v);
+                  if (fullTextMode === 'EDIT') {
+                    setFullTextMode('TEMPLATE');
+                    setEditMode(false);
+                  } else {
+                    handleEnterFullTextEdit();
+                    setEditMode(true);
+                  }
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl border text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap ${
-                  editMode
+                  fullTextMode === 'EDIT' || editMode
                     ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-xs'
                     : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
                 }`}
               >
-                <span>✏️ Chỉnh sửa</span>
+                <span>{fullTextMode === 'EDIT' ? '✅ Xong sửa chữ' : '✏️ Chỉnh sửa'}</span>
               </button>
 
               <button
@@ -501,7 +525,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 onClick={() => void handleSave()}
                 className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap"
               >
-                <span>💾 Lưu</span>
+                <span>{saving ? '⏳ Đang lưu...' : '💾 Lưu'}</span>
               </button>
 
               <button
@@ -865,18 +889,36 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         {/* Printable Document Area (Times New Roman 12pt / line-height 1.45, clean white on print) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
           {fullTextMode === 'EDIT' ? (
-            <div className="no-print min-w-[660px] mx-auto bg-white shadow-sm border border-amber-300 rounded-lg p-4 sm:p-6 space-y-2">
-              {trackChanges.hasChanges && (
-                <div className="flex items-center justify-end text-[11px] text-slate-600 font-mono-tabular font-semibold">
-                  +{trackChanges.insertCount} thêm · -{trackChanges.deleteCount} xóa
+            <div className="no-print min-w-[660px] mx-auto bg-white shadow-sm border-2 border-amber-400 rounded-lg p-4 sm:p-8 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200 text-xs">
+                <span className="font-bold text-amber-900">
+                  ✏️ Đang chỉnh sửa tự do toàn bộ nội dung Hợp đồng (giống Word) — bấm 💾 Lưu để lưu thay đổi
+                </span>
+                <div className="flex items-center gap-2">
+                  {trackChanges.hasChanges && (
+                    <span className="text-[11px] text-slate-600 font-mono-tabular font-semibold">
+                      +{trackChanges.insertCount} thêm · -{trackChanges.deleteCount} xóa
+                    </span>
+                  )}
+                  {(customText || po.contractCustomText) && canManage && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleResetToTemplate()}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Mẫu chuẩn
+                    </button>
+                  )}
                 </div>
-              )}
+              </div>
               <textarea
                 data-testid="contract-fulltext-textarea"
                 value={customText}
                 onChange={(e) => setCustomText(e.target.value)}
-                rows={28}
-                className="w-full rounded border border-slate-300 p-4 text-[13px] leading-[1.6] text-slate-950 focus:border-slate-900 focus:outline-none"
+                rows={32}
+                className="w-full min-h-[740px] rounded border border-slate-200 p-4 text-[13.5px] leading-[1.65] text-slate-950 focus:border-amber-500 focus:bg-amber-50/15 focus:outline-none resize-y"
                 style={{ fontFamily: '"Times New Roman", Times, serif' }}
               />
             </div>
@@ -930,6 +972,13 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
           {customText && fullTextMode === 'TEMPLATE' ? (
             <div
               data-testid="contract-clean-custom-sheet"
+              onDoubleClick={() => {
+                if (canManage) {
+                  handleEnterFullTextEdit();
+                  setEditMode(true);
+                }
+              }}
+              title={canManage ? 'Nhấp đúp hoặc bấm ✏️ Chỉnh sửa để sửa toàn văn hợp đồng' : undefined}
               className="min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0 whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-950"
               style={{ fontFamily: '"Times New Roman", Times, serif' }}
             >

@@ -125,6 +125,56 @@ function formatSignedNumberPlain(value: number): string {
   return '0';
 }
 
+function normalizeTaxRatePercent(rawRate: number): number {
+  const n = Number(rawRate) || 0;
+  if (n <= 0) return 0;
+  if (n > 100) return n / 100;
+  if (n > 0 && n < 1) return n * 100;
+  return n;
+}
+
+function formatSignedDateTime(iso?: string): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 16);
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = dt.getFullYear();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+interface DnttCustomLabels {
+  titleEn: string;
+  titleVi: string;
+  subtitleNote: string;
+  bankHeading: string;
+}
+
+const DNTT_CUSTOM_LABELS_PREFIX = 'nikkoh_dntt_custom_labels_v1:';
+
+function loadDnttCustomLabels(requestId: string): Partial<DnttCustomLabels> {
+  if (typeof window === 'undefined' || !requestId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${DNTT_CUSTOM_LABELS_PREFIX}${requestId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<DnttCustomLabels>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDnttCustomLabels(requestId: string, labels: DnttCustomLabels): void {
+  if (typeof window === 'undefined' || !requestId) return;
+  try {
+    window.localStorage.setItem(`${DNTT_CUSTOM_LABELS_PREFIX}${requestId}`, JSON.stringify(labels));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   project,
   paymentRequest,
@@ -252,11 +302,29 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     }
   }, [defaultEditMode, canMutateDntt, paymentRequest.id]);
   const [saving, setSaving] = useState(false);
+  const [sigActionBusy, setSigActionBusy] = useState<string | null>(null);
+  const [directorReturnOpen, setDirectorReturnOpen] = useState(false);
+  const [directorReturnReason, setDirectorReturnReason] = useState('');
+  const [inlineDirty, setInlineDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [createdRemainderReq, setCreatedRemainderReq] = useState<PaymentRequest | null>(
     null
   );
+
+  const [dnttLabels, setDnttLabels] = useState<DnttCustomLabels>(() => {
+    const saved = loadDnttCustomLabels(paymentRequest.id);
+    return {
+      titleEn: saved.titleEn || 'REQUEST FOR PAYMENT',
+      titleVi: saved.titleVi || 'ĐỀ NGHỊ THANH TOÁN',
+      subtitleNote:
+        saved.subtitleNote ||
+        '(Số tiền thanh toán được xác định theo bảng kê chi tiết bên dưới)',
+      bankHeading:
+        saved.bankHeading ||
+        'Thông tin tài khoản nhận thanh toán / Bank Account Details:',
+    };
+  });
 
   // Editable ĐNTT form fields
   const [projectTitleHeader, setProjectTitleHeader] = useState(
@@ -320,6 +388,20 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setPaidDate(paymentRequest.paidDate || '');
     setVoucherNumber(paymentRequest.voucherNumber || '');
     setAcctPayAmount(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount);
+    setInlineDirty(false);
+    setDirectorReturnOpen(false);
+    setDirectorReturnReason('');
+    const savedLabels = loadDnttCustomLabels(paymentRequest.id);
+    setDnttLabels({
+      titleEn: savedLabels.titleEn || 'REQUEST FOR PAYMENT',
+      titleVi: savedLabels.titleVi || 'ĐỀ NGHỊ THANH TOÁN',
+      subtitleNote:
+        savedLabels.subtitleNote ||
+        '(Số tiền thanh toán được xác định theo bảng kê chi tiết bên dưới)',
+      bankHeading:
+        savedLabels.bankHeading ||
+        'Thông tin tài khoản nhận thanh toán / Bank Account Details:',
+    });
     setErrorMsg(null);
   }, [paymentRequest]);
 
@@ -523,15 +605,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     linkedPo && (showFinalSettlementTable || settlementBreakdown.isMultiInstallmentView)
   );
 
-  const displayedActualAmount = editMode
-    ? actualPaymentAmount
-    : isPaid
-    ? paymentRequest.actualPaymentAmount
-    : showFinalSettlementTable
-    ? settlementBreakdown.thisTimePayment
-    : paymentRequest.actualPaymentAmount;
+  const displayedActualAmount =
+    editMode || inlineDirty
+      ? actualPaymentAmount
+      : isPaid
+      ? paymentRequest.actualPaymentAmount
+      : showFinalSettlementTable
+      ? settlementBreakdown.thisTimePayment
+      : paymentRequest.actualPaymentAmount;
 
-  const laborTncnRate = linkedPo ? resolveLaborTncnRateForPo(linkedPo) : 0;
+  const laborTncnRate = linkedPo
+    ? normalizeTaxRatePercent(resolveLaborTncnRateForPo(linkedPo))
+    : 0;
 
   const displayedLaborGross = useMemo(() => {
     if (!isLaborContract) return contractTotalAmount;
@@ -709,6 +794,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    saveDnttCustomLabels(paymentRequest.id, dnttLabels);
     const res = await onSaveDetails(paymentRequest.id, {
       projectTitleHeader,
       basisType,
@@ -732,6 +818,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       return;
     }
     setEditMode(false);
+    setInlineDirty(false);
     setSuccessMsg('Đã lưu điều chỉnh Đề nghị thanh toán và đồng bộ bảng KT-02.');
   };
 
@@ -739,7 +826,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    if (editMode) {
+    saveDnttCustomLabels(paymentRequest.id, dnttLabels);
+    if (editMode || inlineDirty) {
       const saveRes = await onSaveDetails(paymentRequest.id, {
         projectTitleHeader,
         basisType,
@@ -762,6 +850,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
         return;
       }
       setEditMode(false);
+      setInlineDirty(false);
     }
     const doneRes = await onCompleteRequest(paymentRequest.id);
     setSaving(false);
@@ -770,7 +859,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       return;
     }
     setSuccessMsg(
-      'Đã hoàn tất & gửi Đề nghị thanh toán (ĐNTT) sang Kế toán kèm cảnh báo khẩn (Đã đủ PO & ĐNTT).'
+      'Đã ký lập phiếu & gửi Đề nghị thanh toán (ĐNTT) thành công!'
     );
   };
 
@@ -865,38 +954,41 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {canMutateDntt && !editMode && !isUnsavedDraft && (
+              {canMutateDntt && !isUnsavedDraft && (
+                <button
+                  type="button"
+                  data-testid="dntt-save-btn"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Đang lưu...' : '💾 Lưu'}</span>
+                </button>
+              )}
+              {canMutateDntt && !isUnsavedDraft && (
                 <button
                   type="button"
                   data-testid="dntt-edit-btn"
-                  onClick={() => setEditMode(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer"
+                  onClick={() => setEditMode((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                    editMode
+                      ? 'border-amber-500 bg-amber-500 text-slate-950'
+                      : 'border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950'
+                  }`}
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  <span>Điều chỉnh</span>
+                  <span>{editMode ? 'Đóng khung sửa nhanh' : 'Bảng sửa nhanh'}</span>
                 </button>
               )}
-              {canMutateDntt && editMode && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setEditMode(false)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
-                  >
-                    Tắt sửa
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="dntt-save-btn"
-                    disabled={saving}
-                    onClick={() => void handleSave()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Lưu ĐNTT</span>
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                onClick={handlePrintCleanPdf}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>In PDF</span>
+              </button>
               {canAccountantApprove && !isPaid && !isDirectorApproved && onAccountantReturn && !isUnsavedDraft && (
                 <button
                   type="button"
@@ -1905,14 +1997,39 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </div>
               </div>
 
-            {/* Title + Red ĐÃ THANH TOÁN Stamp when paid */}
+            {/* Title + Red ĐÃ THANH TOÁN Stamp when paid (Freely Editable) */}
             <div className="relative text-center mb-5">
-              <h2 className="text-[18px] font-bold tracking-wide uppercase">
-                REQUEST FOR PAYMENT
-              </h2>
-              <h3 className="text-[16px] font-bold uppercase mt-0.5">
-                ĐỀ NGHỊ THANH TOÁN
-              </h3>
+              {canMutateDntt && !isUnsavedDraft ? (
+                <>
+                  <input
+                    type="text"
+                    value={dnttLabels.titleEn}
+                    onChange={(e) => {
+                      setDnttLabels((prev) => ({ ...prev, titleEn: e.target.value }));
+                      setInlineDirty(true);
+                    }}
+                    className="w-full text-center text-[18px] font-bold tracking-wide uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                  />
+                  <input
+                    type="text"
+                    value={dnttLabels.titleVi}
+                    onChange={(e) => {
+                      setDnttLabels((prev) => ({ ...prev, titleVi: e.target.value }));
+                      setInlineDirty(true);
+                    }}
+                    className="w-full text-center text-[16px] font-bold uppercase mt-0.5 bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                  />
+                </>
+              ) : (
+                <>
+                  <h2 className="text-[18px] font-bold tracking-wide uppercase">
+                    {dnttLabels.titleEn}
+                  </h2>
+                  <h3 className="text-[16px] font-bold uppercase mt-0.5">
+                    {dnttLabels.titleVi}
+                  </h3>
+                </>
+              )}
               {isPaid && (
                 <div className="mt-2 sm:mt-0 sm:absolute sm:right-0 sm:top-1/2 sm:-translate-y-1/2 inline-flex items-start gap-1">
                   <PaidRedStamp
@@ -1925,49 +2042,110 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               )}
             </div>
 
-            {/* Project / WorkScope Header Banner */}
+            {/* Project / WorkScope Header Banner (Freely Editable) */}
             <div className="text-center mb-5">
               <span
-                className={`inline-flex items-start font-bold text-[14px] ${fieldHighlight(
+                className={`inline-flex items-start justify-center w-full font-bold text-[14px] ${fieldHighlight(
                   'projectTitleHeader',
                   true
                 )}`}
               >
-                <span>{projectTitleHeader}</span>
+                {canMutateDntt && !isUnsavedDraft ? (
+                  <input
+                    type="text"
+                    value={projectTitleHeader}
+                    onChange={(e) => {
+                      setProjectTitleHeader(e.target.value);
+                      setInlineDirty(true);
+                    }}
+                    className="w-full text-center font-bold text-[14px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1.5 py-0.5 print:border-0 print:p-0"
+                  />
+                ) : (
+                  <span>{projectTitleHeader}</span>
+                )}
                 {renderFieldPin('projectTitleHeader', 'Hạng mục & Dự án', 'dntt-audit-pin-projectTitleHeader')}
               </span>
             </div>
 
-            {/* Contract / Partner Basis */}
+            {/* Contract / Partner Basis (Freely Editable Inline) */}
             <div className="space-y-1.5 mb-5">
-              <p>
-                <span className={`inline-flex items-start ${fieldHighlight('contractNumber', true)}`}>
+              <div className="flex flex-wrap items-center gap-1">
+                <span className={`inline-flex flex-wrap items-center gap-1 ${fieldHighlight('contractNumber', true)}`}>
                   <span>
                     {isLaborContract
                       ? 'Căn cứ vào Hợp đồng giao khoán số:'
                       : basisType === 'CONTRACT'
                       ? 'Căn cứ vào Hợp đồng:'
-                      : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
-                    <strong>{contractNumber}</strong> — Ký ngày:{' '}
-                    <strong>{formatDateVN(contractDate)}</strong>
+                      : 'Căn cứ vào Đơn đặt hàng (PO):'}
                   </span>
+                  {canMutateDntt && !isUnsavedDraft ? (
+                    <>
+                      <input
+                        type="text"
+                        value={contractNumber}
+                        onChange={(e) => {
+                          setContractNumber(e.target.value);
+                          setInlineDirty(true);
+                        }}
+                        className="font-bold min-w-[160px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                      />
+                      <span>— Ký ngày:</span>
+                      <input
+                        type="date"
+                        value={contractDate}
+                        onChange={(e) => {
+                          setContractDate(e.target.value);
+                          setInlineDirty(true);
+                        }}
+                        className="no-print font-bold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5"
+                      />
+                      <strong className="hidden print:inline">{formatDateVN(contractDate)}</strong>
+                    </>
+                  ) : (
+                    <span>
+                      <strong>{contractNumber}</strong> — Ký ngày:{' '}
+                      <strong>{formatDateVN(contractDate)}</strong>
+                    </span>
+                  )}
                   {renderFieldPin(['contractNumber', 'contractDate'], 'Số Hợp đồng / PO căn cứ', 'dntt-audit-pin-contractNumber')}
                 </span>
-              </p>
-              <p>
-                <span className={`inline-flex items-start ${fieldHighlight('partnerName', true)}`}>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <span className={`inline-flex flex-wrap items-center gap-1 w-full ${fieldHighlight('partnerName', true)}`}>
                   <span>
-                    Đề nghị công ty thanh toán cho:{' '}
-                    <strong className="uppercase">
-                      {isLaborContract ? `Ông/Bà ${partnerName}` : partnerName}
-                    </strong>
+                    Đề nghị công ty thanh toán cho:{isLaborContract ? ' Ông/Bà' : ''}
                   </span>
+                  {canMutateDntt && !isUnsavedDraft ? (
+                    <input
+                      type="text"
+                      value={partnerName}
+                      onChange={(e) => {
+                        setPartnerName(e.target.value);
+                        setInlineDirty(true);
+                      }}
+                      className="flex-1 min-w-[200px] font-bold uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                    />
+                  ) : (
+                    <strong className="uppercase">{partnerName}</strong>
+                  )}
                   {renderFieldPin('partnerName', 'Đơn vị / Cá nhân nhận thanh toán', 'dntt-audit-pin-partnerName')}
                 </span>
-              </p>
-              <p className="text-slate-700">
-                (Số tiền thanh toán được xác định theo bảng kê chi tiết bên dưới)
-              </p>
+              </div>
+              <div>
+                {canMutateDntt && !isUnsavedDraft ? (
+                  <input
+                    type="text"
+                    value={dnttLabels.subtitleNote}
+                    onChange={(e) => {
+                      setDnttLabels((prev) => ({ ...prev, subtitleNote: e.target.value }));
+                      setInlineDirty(true);
+                    }}
+                    className="w-full text-slate-700 bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                  />
+                ) : (
+                  <p className="text-slate-700">{dnttLabels.subtitleNote}</p>
+                )}
+              </div>
             </div>
 
             {/* Payment Value Table */}
@@ -2201,22 +2379,51 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={displayedActualAmount}
+                            onChangeValue={(val) => {
+                              setActualPaymentAmount(val);
+                              setRequestedAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-bold text-[13px] bg-transparent border border-transparent hover:border-slate-500 focus:border-blue-600 focus:bg-white/80 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        )}
                         {renderFieldPin(['actualPaymentAmount', 'requestedAmount'], 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
-                      <span className="inline-flex items-start">
-                        <span>
-                          {paymentRequest.accountantAdjustmentNote ||
-                            paymentRequest.adHocReason ||
-                            note ||
-                            (isLaborContract
-                              ? 'Số tiền thực chi cho tổ thợ (Net)'
-                              : `Tỷ lệ ${installmentPercent}%`)}
-                        </span>
+                      <span className="inline-flex items-start w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <input
+                            type="text"
+                            value={note}
+                            placeholder={
+                              isLaborContract
+                                ? 'Số tiền thực chi cho tổ thợ (Net)'
+                                : `Tỷ lệ ${installmentPercent}%`
+                            }
+                            onChange={(e) => {
+                              setNote(e.target.value);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-500 focus:border-blue-600 focus:bg-white/80 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>
+                            {paymentRequest.accountantAdjustmentNote ||
+                              paymentRequest.adHocReason ||
+                              note ||
+                              (isLaborContract
+                                ? 'Số tiền thực chi cho tổ thợ (Net)'
+                                : `Tỷ lệ ${installmentPercent}%`)}
+                          </span>
+                        )}
                         {renderFieldPin(['note', 'installmentPercent'], 'Ghi chú / Tỷ lệ đợt')}
                       </span>
                     </td>
@@ -2294,13 +2501,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
                   <tr>
                     <td className="border border-slate-800 px-2.5 py-2">
-                      <span>Thuế TNCN 10%</span>
+                      <span>Thuế TNCN {laborTncnRate || 10}%</span>
                       <span className="block text-[11px] text-slate-600 italic">
-                        (Personal Income Tax 10% withheld)
+                        (Personal Income Tax {laborTncnRate || 10}% withheld)
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
-                      10%
+                      {laborTncnRate || 10}%
                     </td>
                     <td
                       data-testid="dntt-labor-tncn-cell"
@@ -2322,8 +2529,23 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
-                      <span className="inline-flex items-start justify-center">
-                        <span>{installmentPercent}%</span>
+                      <span className="inline-flex items-center justify-center">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={installmentPercent}
+                            onChange={(e) => {
+                              setInstallmentPercent(Number(e.target.value) || 0);
+                              setInlineDirty(true);
+                            }}
+                            className="w-12 text-center font-mono-tabular bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-0.5 print:border-0"
+                          />
+                        ) : (
+                          <span>{installmentPercent}</span>
+                        )}
+                        <span>%</span>
                         {renderFieldPin('installmentPercent', 'Tỷ lệ thanh toán (%)')}
                       </span>
                     </td>
@@ -2331,15 +2553,40 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       data-testid="dntt-labor-net-cell"
                       className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold"
                     >
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={displayedActualAmount}
+                            onChangeValue={(val) => {
+                              setActualPaymentAmount(val);
+                              setRequestedAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-semibold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        )}
                         {renderFieldPin('requestedAmount', 'Giá trị đề nghị đợt này')}
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                      <span className="inline-flex items-start">
-                        <span>{note || 'Thực trả cho thợ (Net)'}</span>
+                      <span className="inline-flex items-start w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <input
+                            type="text"
+                            value={note}
+                            placeholder="Thực trả cho thợ (Net)"
+                            onChange={(e) => {
+                              setNote(e.target.value);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{note || 'Thực trả cho thợ (Net)'}</span>
+                        )}
                         {renderFieldPin('note', 'Ghi chú')}
                       </span>
                     </td>
@@ -2358,8 +2605,20 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={displayedActualAmount}
+                            onChangeValue={(val) => {
+                              setActualPaymentAmount(val);
+                              setRequestedAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-bold bg-transparent border border-transparent hover:border-slate-500 focus:border-blue-600 focus:bg-white/80 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        )}
                         {renderFieldPin('actualPaymentAmount', 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
                       </span>
                     </td>
@@ -2399,8 +2658,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       100%
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(contractTotalAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={contractTotalAmount}
+                            onChangeValue={(val) => {
+                              setContractTotalAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-semibold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(contractTotalAmount)}</span>
+                        )}
                         {renderFieldPin('contractTotalAmount', 'Giá trị Hợp đồng (bao gồm VAT)', 'dntt-audit-pin-contractTotalAmount')}
                       </span>
                     </td>
@@ -2420,21 +2690,65 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
-                      <span className="inline-flex items-start justify-center">
-                        <span>{installmentPercent}%</span>
+                      <span className="inline-flex items-center justify-center">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={installmentPercent}
+                            onChange={(e) => {
+                              const pct = Number(e.target.value) || 0;
+                              setInstallmentPercent(pct);
+                              const computed = Math.round((contractTotalAmount * pct) / 100);
+                              setRequestedAmount(computed);
+                              setActualPaymentAmount(computed);
+                              setInlineDirty(true);
+                            }}
+                            className="w-12 text-center font-mono-tabular bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-0.5 print:border-0"
+                          />
+                        ) : (
+                          <span>{installmentPercent}</span>
+                        )}
+                        <span>%</span>
                         {renderFieldPin('installmentPercent', 'Tỷ lệ thanh toán (%)')}
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(requestedAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={requestedAmount}
+                            onChangeValue={(val) => {
+                              setRequestedAmount(val);
+                              setActualPaymentAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-semibold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(requestedAmount)}</span>
+                        )}
                         {renderFieldPin('requestedAmount', 'Giá trị đề nghị đợt này')}
                       </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                      <span className="inline-flex items-start">
-                        <span>{note}</span>
+                      <span className="inline-flex items-start w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <input
+                            type="text"
+                            value={note}
+                            placeholder="Nhập lý do / ghi chú..."
+                            onChange={(e) => {
+                              setNote(e.target.value);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{note}</span>
+                        )}
                         {renderFieldPin('note', 'Ghi chú')}
                       </span>
                     </td>
@@ -2453,8 +2767,20 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      <span className="inline-flex items-start justify-end">
-                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                      <span className="inline-flex items-start justify-end w-full">
+                        {canMutateDntt && !isUnsavedDraft ? (
+                          <CurrencyInput
+                            value={displayedActualAmount}
+                            onChangeValue={(val) => {
+                              setActualPaymentAmount(val);
+                              setRequestedAmount(val);
+                              setInlineDirty(true);
+                            }}
+                            className="w-full text-right font-mono-tabular font-bold bg-transparent border border-transparent hover:border-slate-500 focus:border-blue-600 focus:bg-white/80 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          />
+                        ) : (
+                          <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        )}
                         {renderFieldPin('actualPaymentAmount', 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
                       </span>
                     </td>
@@ -2475,10 +2801,22 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               </em>
             </p>
 
-            {/* Bank Account Information Block */}
-            <p className="font-bold mb-1.5 text-[12.5px]">
-              Thông tin tài khoản nhận thanh toán / Bank Account Details:
-            </p>
+            {/* Bank Account Information Block (Freely Editable Inline) */}
+            <div className="mb-1.5">
+              {canMutateDntt && !isUnsavedDraft ? (
+                <input
+                  type="text"
+                  value={dnttLabels.bankHeading}
+                  onChange={(e) => {
+                    setDnttLabels((prev) => ({ ...prev, bankHeading: e.target.value }));
+                    setInlineDirty(true);
+                  }}
+                  className="w-full font-bold text-[12.5px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                />
+              ) : (
+                <p className="font-bold text-[12.5px]">{dnttLabels.bankHeading}</p>
+              )}
+            </div>
             <table className="w-full border-collapse border border-slate-800 text-[12.5px] mb-6">
               <tbody>
                 <tr>
@@ -2490,8 +2828,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'bankAccountNumber'
                     )}`}
                   >
-                    <span className="inline-flex items-start">
-                      <span>{bankAccountNumber || '—'}</span>
+                    <span className="inline-flex items-start w-full">
+                      {canMutateDntt && !isUnsavedDraft ? (
+                        <input
+                          type="text"
+                          value={bankAccountNumber}
+                          placeholder="Nhập số tài khoản..."
+                          onChange={(e) => {
+                            setBankAccountNumber(e.target.value);
+                            setInlineDirty(true);
+                          }}
+                          className="w-full font-mono-tabular font-bold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                        />
+                      ) : (
+                        <span>{bankAccountNumber || '—'}</span>
+                      )}
                       {renderFieldPin('bankAccountNumber', 'Số tài khoản (VND)')}
                     </span>
                   </td>
@@ -2505,8 +2856,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'beneficiaryName'
                     )}`}
                   >
-                    <span className="inline-flex items-start">
-                      <span>{beneficiaryName || partnerName || '—'}</span>
+                    <span className="inline-flex items-start w-full">
+                      {canMutateDntt && !isUnsavedDraft ? (
+                        <input
+                          type="text"
+                          value={beneficiaryName}
+                          placeholder={partnerName || 'Nhập tên người/đơn vị thụ hưởng...'}
+                          onChange={(e) => {
+                            setBeneficiaryName(e.target.value);
+                            setInlineDirty(true);
+                          }}
+                          className="w-full font-bold uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                        />
+                      ) : (
+                        <span>{beneficiaryName || partnerName || '—'}</span>
+                      )}
                       {renderFieldPin('beneficiaryName', 'Bên thụ hưởng')}
                     </span>
                   </td>
@@ -2520,8 +2884,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'bankName'
                     )}`}
                   >
-                    <span className="inline-flex items-start">
-                      <span>{bankName || '—'}</span>
+                    <span className="inline-flex items-start w-full">
+                      {canMutateDntt && !isUnsavedDraft ? (
+                        <input
+                          type="text"
+                          value={bankName}
+                          placeholder="Nhập tên ngân hàng / chi nhánh..."
+                          onChange={(e) => {
+                            setBankName(e.target.value);
+                            setInlineDirty(true);
+                          }}
+                          className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                        />
+                      ) : (
+                        <span>{bankName || '—'}</span>
+                      )}
                       {renderFieldPin('bankName', 'Tại Ngân hàng')}
                     </span>
                   </td>
@@ -2529,96 +2906,431 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               </tbody>
             </table>
 
-            {/* Khóa chặt Dòng ngày tháng + Toàn bộ Khối 3 cột Chữ ký thành 1 khối bất khả tách */}
+            {/* Date Line + 4-Column Role-Based Signature Block with Inline Sign/Approve Buttons */}
             <div className="nikkoh-signature-keep print-avoid-break">
               {/* Date Line */}
               <div className="text-right italic mb-4 text-[12.5px]">
-                <span className={`inline-flex items-start ${fieldHighlight('requestDate', true)}`}>
+                <span className={`inline-flex items-center gap-1.5 ${fieldHighlight('requestDate', true)}`}>
                   <span>Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}</span>
+                  {canMutateDntt && !isUnsavedDraft && (
+                    <input
+                      type="date"
+                      value={requestDate}
+                      onChange={(e) => {
+                        setRequestDate(e.target.value);
+                        setInlineDirty(true);
+                      }}
+                      title="Chọn ngày lập ĐNTT"
+                      className="no-print text-[11px] not-italic font-sans bg-transparent border border-slate-200 hover:border-slate-400 focus:border-blue-500 rounded px-1 py-0.5"
+                    />
+                  )}
                   {renderFieldPin('requestDate', 'Ngày lập ĐNTT')}
                 </span>
               </div>
 
-              {/* Balanced 3-Column Signature Section (NGƯỜI ĐỀ NGHỊ | PHÒNG KẾ TOÁN | GIÁM ĐỐC) */}
-              <div
-                data-testid="dntt-3col-signatures"
-                className="grid grid-cols-3 gap-4 text-center pt-1"
-              >
-                <div>
-                  <p className="font-bold uppercase text-[12px]">NGƯỜI ĐỀ NGHỊ</p>
-                  <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-[82px] flex items-center justify-center relative my-1">
-                    {requesterSigUrl && (
-                      <img
-                        src={requesterSigUrl}
-                        alt={`Chữ ký ${requesterName || 'Người đề nghị'}`}
-                        data-testid="dntt-sig-img-requester"
-                        className="max-h-[72px] max-w-[140px] object-contain select-none"
-                        style={{ mixBlendMode: 'multiply' }}
-                      />
-                    )}
-                  </div>
-                  <p className="font-semibold text-[12px]">
-                    {requesterName || (
-                      <span className="italic font-normal text-slate-400 print:hidden">
-                        Chờ Purchasing ký
-                      </span>
-                    )}
-                  </p>
-                </div>
-                <div>
-                  <p className="font-bold uppercase text-[12px]">PHÒNG KẾ TOÁN</p>
-                  <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                  <div className="h-[82px] flex items-center justify-center relative my-1">
-                    {acctSigUrl && (
-                      <img
-                        src={acctSigUrl}
-                        alt={`Chữ ký ${acctName || 'Kế toán'}`}
-                        data-testid="dntt-sig-img-accountant"
-                        className="max-h-[72px] max-w-[140px] object-contain select-none"
-                        style={{ mixBlendMode: 'multiply' }}
-                      />
-                    )}
-                  </div>
-                  <p className="font-semibold text-[12px]">
-                    {acctName || (
-                      <span className="italic font-normal text-slate-400 print:hidden">
-                        Chờ Kế toán xác nhận
-                      </span>
-                    )}
-                  </p>
-                </div>
-                <div className="relative">
-                  <p className="font-bold uppercase text-[12px]">GIÁM ĐỐC</p>
-                  <p className="italic text-[11px] text-slate-600">(Ký duyệt, đóng dấu)</p>
-                  <div className="h-[82px] flex items-center justify-center relative my-1">
-                    {dirSigUrl && (
-                      <img
-                        src={dirSigUrl}
-                        alt={`Chữ ký ${dirName}`}
-                        data-testid="dntt-sig-img-director"
-                        className="max-h-[72px] max-w-[140px] object-contain select-none relative z-10"
-                        style={{ mixBlendMode: 'multiply' }}
-                      />
-                    )}
-                    {showDirectorApprovedStamp && (
-                      <div className="absolute -top-2 -right-2 z-20 pointer-events-none">
-                        <ApprovedRedStamp
-                          approvedDate={directorApprovedDate}
-                          size="sm"
+              {/* 4-Column Role-Based Signatures */}
+              {(() => {
+                const isRequesterSigned = Boolean(
+                  paymentRequest.requesterSignature || isPurchasingSubmitted
+                );
+                const requesterSignedName =
+                  paymentRequest.requesterSignature?.userName || requesterName || '';
+                const requesterSignedAt =
+                  paymentRequest.requesterSignature?.signedAt ||
+                  (isRequesterSigned ? paymentRequest.completedAt : '');
+                const requesterSigImg =
+                  requesterSigUrl ||
+                  paymentRequest.requesterSignature?.signatureUrl ||
+                  (paymentRequest.requesterSignature?.userId
+                    ? users.find((u) => u.id === paymentRequest.requesterSignature?.userId)
+                        ?.signatureUrl
+                    : undefined);
+
+                const isPmSigned = Boolean(paymentRequest.technicalApproval);
+                const pmSignedName = paymentRequest.technicalApproval?.userName || '';
+                const pmSignedAt = paymentRequest.technicalApproval?.signedAt || '';
+                const pmSigImg =
+                  paymentRequest.technicalApproval?.signatureUrl ||
+                  (paymentRequest.technicalApproval?.userId
+                    ? users.find((u) => u.id === paymentRequest.technicalApproval?.userId)
+                        ?.signatureUrl
+                    : undefined);
+
+                const isAcctSigned = Boolean(
+                  paymentRequest.accountantApproval || isAccountantSigned
+                );
+                const acctSignedName =
+                  paymentRequest.accountantApproval?.userName || acctName || '';
+                const acctSignedAt =
+                  paymentRequest.accountantApproval?.signedAt ||
+                  paymentRequest.accountantApprovedAt ||
+                  '';
+                const acctSigImg =
+                  acctSigUrl ||
+                  paymentRequest.accountantApproval?.signatureUrl ||
+                  (paymentRequest.accountantApproval?.userId
+                    ? users.find((u) => u.id === paymentRequest.accountantApproval?.userId)
+                        ?.signatureUrl
+                    : undefined);
+
+                const isDirSigned = Boolean(paymentRequest.directorApproval);
+                const dirSignedName =
+                  paymentRequest.directorApproval?.userName || dirName || '';
+                const dirSignedAt = paymentRequest.directorApproval?.signedAt || '';
+                const dirSigImg =
+                  dirSigUrl ||
+                  paymentRequest.directorApproval?.signatureUrl ||
+                  (paymentRequest.directorApproval?.userId
+                    ? users.find((u) => u.id === paymentRequest.directorApproval?.userId)
+                        ?.signatureUrl
+                    : undefined);
+
+                const canPurchasingSignBox =
+                  !isUnsavedDraft &&
+                  !isPaid &&
+                  !isRequesterSigned &&
+                  currentUser.role === 'PURCHASING';
+                const canPmSignBox =
+                  !isUnsavedDraft &&
+                  !isPaid &&
+                  !isPmSigned &&
+                  (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') &&
+                  Boolean(onApproveDnttTier);
+                const canAccountantSignBox =
+                  !isUnsavedDraft &&
+                  !isPaid &&
+                  !isAcctSigned &&
+                  currentUser.role === 'ACCOUNTANT' &&
+                  Boolean(onApproveDnttTier);
+                const canDirectorSignBox =
+                  !isUnsavedDraft &&
+                  !isPaid &&
+                  !isDirSigned &&
+                  currentUser.role === 'SUPER_ADMIN' &&
+                  Boolean(onApproveDnttTier);
+
+                return (
+                  <div className="space-y-3 pt-2 border-t border-slate-200">
+                    <div
+                      data-testid="dntt-3col-signatures"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[11.5px]"
+                    >
+                      {/* 1. NGƯỜI LẬP / PURCHASING */}
+                      <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                        <div>
+                          <p className="font-bold uppercase text-[11px] leading-tight">
+                            NGƯỜI LẬP / PURCHASING
+                          </p>
+                          <p className="italic text-[10px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                        </div>
+                        <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                          {isRequesterSigned ? (
+                            requesterSigImg ? (
+                              <img
+                                src={requesterSigImg}
+                                alt={`Chữ ký ${requesterSignedName || 'Người lập'}`}
+                                data-testid="dntt-sig-img-requester"
+                                className="max-h-14 max-w-[120px] object-contain select-none"
+                                style={{ mixBlendMode: 'multiply' }}
+                              />
+                            ) : (
+                              <span className="italic font-semibold text-blue-900 text-sm px-2 py-1 border border-blue-200 rounded bg-blue-50/50 print:border-0 print:bg-transparent">
+                                {requesterSignedName}
+                              </span>
+                            )
+                          ) : canPurchasingSignBox ? (
+                            <button
+                              type="button"
+                              data-testid="dntt-sig-purchasing-sign-btn"
+                              disabled={saving || sigActionBusy !== null}
+                              onClick={async () => {
+                                setSigActionBusy('PURCHASING');
+                                await handleComplete();
+                                setSigActionBusy(null);
+                              }}
+                              className="no-print px-2.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký lập phiếu'}
+                            </button>
+                          ) : (
+                            <span className="no-print text-[10.5px] italic text-slate-400">
+                              Chờ Purchasing ký
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[11.5px]">
+                            {isRequesterSigned ? requesterSignedName : ''}
+                          </p>
+                          {isRequesterSigned && requesterSignedAt && (
+                            <p className="text-[10px] text-slate-500 font-sans tabular-nums">
+                              {formatSignedDateTime(requesterSignedAt)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 2. QUẢN LÝ DỰ ÁN / PM */}
+                      <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                        <div>
+                          <p className="font-bold uppercase text-[11px] leading-tight">
+                            QUẢN LÝ DỰ ÁN / PM
+                          </p>
+                          <p className="italic text-[10px] text-slate-600">(Xác nhận kỹ thuật)</p>
+                        </div>
+                        <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                          {isPmSigned ? (
+                            pmSigImg ? (
+                              <img
+                                src={pmSigImg}
+                                alt={`Chữ ký ${pmSignedName}`}
+                                data-testid="dntt-sig-img-pm"
+                                className="max-h-14 max-w-[120px] object-contain select-none"
+                                style={{ mixBlendMode: 'multiply' }}
+                              />
+                            ) : (
+                              <span className="italic font-semibold text-emerald-900 text-sm px-2 py-1 border border-emerald-200 rounded bg-emerald-50/50 print:border-0 print:bg-transparent">
+                                {pmSignedName}
+                              </span>
+                            )
+                          ) : canPmSignBox && onApproveDnttTier ? (
+                            <button
+                              type="button"
+                              data-testid="dntt-sig-pm-confirm-btn"
+                              disabled={saving || sigActionBusy !== null}
+                              onClick={async () => {
+                                setSigActionBusy('PM');
+                                setErrorMsg(null);
+                                const res = await onApproveDnttTier(paymentRequest.id, 'TECHNICAL');
+                                setSigActionBusy(null);
+                                if (res && res.ok === false) {
+                                  setErrorMsg(res.error || 'Không thể xác nhận ĐNTT.');
+                                } else {
+                                  setSuccessMsg('Quản lý dự án (PM) đã xác nhận ĐNTT thành công!');
+                                }
+                              }}
+                              className="no-print px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              {sigActionBusy === 'PM' ? 'Đang xác nhận...' : '✅ Xác nhận PO'}
+                            </button>
+                          ) : (
+                            <span className="no-print text-[10.5px] italic text-slate-400">
+                              Chờ PM xác nhận
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[11.5px]">
+                            {isPmSigned ? pmSignedName : ''}
+                          </p>
+                          {isPmSigned && pmSignedAt && (
+                            <p className="text-[10px] text-slate-500 font-sans tabular-nums">
+                              {formatSignedDateTime(pmSignedAt)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 3. KIỂM TRA / KẾ TOÁN */}
+                      <div className="flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                        <div>
+                          <p className="font-bold uppercase text-[11px] leading-tight">
+                            KIỂM TRA / KẾ TOÁN
+                          </p>
+                          <p className="italic text-[10px] text-slate-600">(Xác nhận hồ sơ)</p>
+                        </div>
+                        <div className="min-h-[72px] w-full flex flex-col items-center justify-center my-1.5">
+                          {isAcctSigned ? (
+                            acctSigImg ? (
+                              <img
+                                src={acctSigImg}
+                                alt={`Chữ ký ${acctSignedName || 'Kế toán'}`}
+                                data-testid="dntt-sig-img-accountant"
+                                className="max-h-14 max-w-[120px] object-contain select-none"
+                                style={{ mixBlendMode: 'multiply' }}
+                              />
+                            ) : (
+                              <span className="italic font-semibold text-indigo-900 text-sm px-2 py-1 border border-indigo-200 rounded bg-indigo-50/50 print:border-0 print:bg-transparent">
+                                {acctSignedName}
+                              </span>
+                            )
+                          ) : canAccountantSignBox && onApproveDnttTier ? (
+                            <button
+                              type="button"
+                              data-testid="dntt-sig-accountant-confirm-btn"
+                              disabled={saving || sigActionBusy !== null}
+                              onClick={async () => {
+                                setSigActionBusy('ACCOUNTANT');
+                                setErrorMsg(null);
+                                const res = await onApproveDnttTier(paymentRequest.id, 'ACCOUNTANT');
+                                setSigActionBusy(null);
+                                if (res && res.ok === false) {
+                                  setErrorMsg(res.error || 'Không thể xác nhận hồ sơ ĐNTT.');
+                                } else {
+                                  setSuccessMsg('Kế toán đã xác nhận hồ sơ ĐNTT thành công!');
+                                }
+                              }}
+                              className="no-print px-2.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                            >
+                              {sigActionBusy === 'ACCOUNTANT'
+                                ? 'Đang xác nhận...'
+                                : '✅ Xác nhận hồ sơ'}
+                            </button>
+                          ) : (
+                            <span className="no-print text-[10.5px] italic text-slate-400">
+                              Chờ Kế toán xác nhận
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[11.5px]">
+                            {isAcctSigned ? acctSignedName : ''}
+                          </p>
+                          {isAcctSigned && acctSignedAt && (
+                            <p className="text-[10px] text-slate-500 font-sans tabular-nums">
+                              {formatSignedDateTime(acctSignedAt)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 4. BAN GIÁM ĐỐC / APPROVED BY */}
+                      <div className="relative flex flex-col items-center justify-between border border-slate-200/80 rounded-lg p-2 print:border-0">
+                        <div>
+                          <p className="font-bold uppercase text-[11px] leading-tight">
+                            BAN GIÁM ĐỐC / APPROVED BY
+                          </p>
+                          <p className="italic text-[10px] text-slate-600">(Ký duyệt, đóng dấu)</p>
+                        </div>
+                        <div className="min-h-[72px] w-full flex flex-col items-center justify-center relative my-1.5 gap-1.5">
+                          {isDirSigned ? (
+                            <>
+                              {dirSigImg ? (
+                                <img
+                                  src={dirSigImg}
+                                  alt={`Chữ ký ${dirSignedName}`}
+                                  data-testid="dntt-sig-img-director"
+                                  className="max-h-14 max-w-[120px] object-contain select-none relative z-10"
+                                  style={{ mixBlendMode: 'multiply' }}
+                                />
+                              ) : (
+                                <span className="italic font-bold text-rose-900 text-sm px-2 py-1 border border-rose-200 rounded bg-rose-50/50 print:border-0 print:bg-transparent">
+                                  {dirSignedName}
+                                </span>
+                              )}
+                              {showDirectorApprovedStamp && (
+                                <div className="absolute -top-2 -right-2 z-20 pointer-events-none">
+                                  <ApprovedRedStamp
+                                    approvedDate={directorApprovedDate}
+                                    size="sm"
+                                  />
+                                </div>
+                              )}
+                            </>
+                          ) : canDirectorSignBox && onApproveDnttTier ? (
+                            <div className="no-print flex flex-col gap-1.5 w-full">
+                              <button
+                                type="button"
+                                data-testid="dntt-sig-director-approve-btn"
+                                disabled={saving || sigActionBusy !== null}
+                                onClick={async () => {
+                                  setSigActionBusy('DIRECTOR_APPROVE');
+                                  setErrorMsg(null);
+                                  const res = await onApproveDnttTier(paymentRequest.id, 'DIRECTOR');
+                                  setSigActionBusy(null);
+                                  if (res && res.ok === false) {
+                                    setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT.');
+                                  } else {
+                                    setDirectorReturnOpen(false);
+                                    setSuccessMsg('Ban Giám đốc đã phê duyệt ĐNTT (APPROVED)!');
+                                  }
+                                }}
+                                className="w-full px-2 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                              >
+                                {sigActionBusy === 'DIRECTOR_APPROVE'
+                                  ? 'Đang duyệt...'
+                                  : '✅ Phê duyệt'}
+                              </button>
+                              {onAccountantReturn && (
+                                <button
+                                  type="button"
+                                  data-testid="dntt-sig-director-return-btn"
+                                  disabled={saving || sigActionBusy !== null}
+                                  onClick={() => setDirectorReturnOpen((v) => !v)}
+                                  className="w-full px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                                >
+                                  ↩️ Trả lại
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="no-print text-[10.5px] italic text-slate-400">
+                              Chờ Giám đốc duyệt
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-[11.5px]">
+                            {isDirSigned ? dirSignedName : ''}
+                          </p>
+                          {isDirSigned && dirSignedAt && (
+                            <p className="text-[10px] text-slate-500 font-sans tabular-nums">
+                              {formatSignedDateTime(dirSignedAt)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Inline Return Reason Box for Director */}
+                    {directorReturnOpen && canDirectorSignBox && onAccountantReturn && (
+                      <div className="no-print rounded-lg border border-rose-300 bg-rose-50 p-3 flex flex-wrap items-center gap-2 font-sans text-xs">
+                        <input
+                          type="text"
+                          value={directorReturnReason}
+                          onChange={(e) => setDirectorReturnReason(e.target.value)}
+                          placeholder="Nhập lý do trả lại ĐNTT để Purchasing / Kế toán chỉnh sửa..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-slate-900 focus:outline-none focus:border-rose-500"
                         />
+                        <button
+                          type="button"
+                          disabled={sigActionBusy !== null}
+                          onClick={async () => {
+                            if (!directorReturnReason.trim()) {
+                              setErrorMsg('Vui lòng nhập lý do trả lại.');
+                              return;
+                            }
+                            setSigActionBusy('DIRECTOR_RETURN');
+                            setErrorMsg(null);
+                            const res = await onAccountantReturn(
+                              paymentRequest.id,
+                              directorReturnReason.trim()
+                            );
+                            setSigActionBusy(null);
+                            if (res && res.ok === false) {
+                              setErrorMsg(res.error || 'Không thể trả lại ĐNTT.');
+                            } else {
+                              setDirectorReturnOpen(false);
+                              setDirectorReturnReason('');
+                              setSuccessMsg('Đã trả lại phiếu ĐNTT để chỉnh sửa.');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {sigActionBusy === 'DIRECTOR_RETURN' ? 'Đang gửi...' : 'Xác nhận trả lại'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDirectorReturnOpen(false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Hủy
+                        </button>
                       </div>
                     )}
                   </div>
-                  <p className="font-bold text-[12px]">
-                    {dirName || (
-                      <span className="italic font-normal text-slate-400 print:hidden">
-                        Chờ Giám đốc duyệt
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           </div>
           </div>
