@@ -2678,279 +2678,139 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* MOBILE (< 768px) STICKY DARK PROJECT HEADER: Nút Back nổi bật + Tên dự án + Nút MUA HÀNG PO */}
+      {/* UNIFIED STICKY DARK PROJECT HEADER (MOBILE & PC): Nút Back nổi bật + Tên dự án + Nút MUA HÀNG PO */}
       {!isPartner && (
         <header
           data-testid="mobile-project-sticky-header"
-          className="md:hidden sticky top-0 z-40 h-14 bg-slate-900 text-white px-2 flex items-center justify-between gap-2 border-b border-slate-700/80 shadow-md no-print"
+          className="sticky top-0 z-40 h-14 md:h-16 bg-slate-900 text-white px-2 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
         >
-          <button
-            type="button"
-            data-testid="mobile-project-back-btn"
-            onClick={() => {
-              if (!isProjectOpenCanvas) {
-                navigateToStage('overview');
-              } else {
-                onBack();
-              }
-            }}
-            aria-label={!isProjectOpenCanvas ? 'Quay lại 3 chặng dự án' : 'Quay lại danh sách dự án'}
-            className="w-11 h-11 shrink-0 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 border-2 border-slate-400/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_8px_rgba(0,0,0,0.48)] flex items-center justify-center text-amber-200 active:scale-95 transition-transform cursor-pointer"
-          >
-            <ChevronLeft className="w-6 h-6 stroke-[2.75]" />
-          </button>
-
-          <div className="min-w-0 flex-1">
-            <h1 className="text-sm font-extrabold text-white truncate leading-tight">
-              {isProjectOpenCanvas ? project.name : activeStageHeading}
-            </h1>
-            <p className="text-[10px] font-semibold text-cyan-200 truncate">
-              {isProjectOpenCanvas ? project.code : `${project.code} · ${project.name}`}
-            </p>
-          </div>
-
-          {canOpenPurchaseOrdersTab && (
+          <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4">
             <button
               type="button"
-              data-testid="mobile-header-po-btn"
-              onClick={() => navigateToDetailTab('purchaseOrders')}
-              className={`relative inline-flex items-center gap-1 h-10 px-2.5 rounded-xl text-[11px] font-extrabold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0 ${
-                !stage2ShowClientCashflow && activeTab === 'purchaseOrders'
-                  ? 'bg-white text-slate-950 ring-2 ring-amber-400'
-                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-              }`}
+              data-testid="mobile-project-back-btn"
+              onClick={() => {
+                if (!isProjectOpenCanvas) {
+                  navigateToStage('overview');
+                } else {
+                  onBack();
+                }
+              }}
+              aria-label={!isProjectOpenCanvas ? 'Quay lại 3 chặng dự án' : 'Quay lại danh sách dự án'}
+              className="w-11 h-11 md:w-12 md:h-12 shrink-0 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 border-2 border-slate-400/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_8px_rgba(0,0,0,0.48)] flex items-center justify-center text-amber-200 active:scale-95 transition-transform cursor-pointer"
             >
-              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-              <span>MUA HÀNG PO</span>
-              {tabPendingCounts.purchaseOrders > 0 && (
-                <span
-                  data-testid="mobile-header-po-badge"
-                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                >
-                  {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
-                </span>
-              )}
+              <ChevronLeft className="w-6 h-6 md:w-7 md:h-7 stroke-[2.75]" />
             </button>
-          )}
-        </header>
-      )}
 
-      {/* MOBILE (< 768px) PROJECT IDENTITY & SỬA / XÓA STRIP (Hiển thị ngay dưới header khi ở màn 3 chặng) */}
-      {!isPartner && isProjectOpenCanvas && (
-        <div
-          data-testid="mobile-project-identity-bar"
-          className="md:hidden mx-3 rounded-xl bg-white border border-slate-200 px-3 py-2.5 shadow-sm flex items-center justify-between gap-2 no-print"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2">
-              {project.name}
-            </p>
-            <p className="text-[11px] font-semibold text-slate-500 truncate mt-0.5">
-              {project.code}
-              {project.client ? ` · ${project.client}` : ''}
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {currentUser.role === 'SUPER_ADMIN' && project.stage !== 'COMPLETED' && (
-              <button
-                type="button"
-                onClick={() => setShowClosureModal(true)}
-                title="Đóng & Chốt Quyết Toán"
-                className="inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
-              >
-                <Lock className="w-3 h-3 shrink-0" />
-                <span>Chốt</span>
-              </button>
-            )}
-            {canEditProjectInfo && (
-              <button
-                type="button"
-                data-testid="mobile-edit-project-btn"
-                onClick={() => setShowEditModal(true)}
-                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
-              >
-                <Pencil className="w-3 h-3 shrink-0" />
-                <span>Sửa</span>
-              </button>
-            )}
-            {allowDelete && (
-              <button
-                type="button"
-                data-testid="mobile-delete-project-btn"
-                onClick={() => setShowDeleteConfirm(true)}
-                aria-label="Xóa dự án"
-                className="inline-flex items-center justify-center h-8 w-8 rounded-lg bg-rose-600 text-white cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* INTERNAL STAFF: DESKTOP STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER (Giữ nguyên 100% trên Desktop >= 768px) */}
-      {!isPartner && (
-        <header
-          data-testid="workspace-sticky-project-header"
-          className={`hidden md:block no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 ${
-            activeStage !== 'client_contract' ? 'mr-12 sm:mr-14' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
-              <h1 className="text-base sm:text-xl md:text-2xl font-extrabold text-white tracking-tight leading-tight truncate">
-                {project.name}
+              <h1 className="text-sm md:text-lg font-extrabold text-white truncate leading-tight">
+                {isProjectOpenCanvas ? project.name : activeStageHeading}
               </h1>
-              <p className="text-[11px] sm:text-xs font-mono-tabular font-extrabold text-cyan-200 tracking-wide mt-0.5 truncate">
-                {project.code}
+              <p className="text-[10px] md:text-xs font-semibold text-cyan-200 truncate">
+                {isProjectOpenCanvas ? project.code : `${project.code} · ${project.name}`}
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {renderDirectorQuickButtons()}
-            </div>
-          </div>
-
-          {/* Thanh chuyển nhanh 4 chặng: Tổng quan · 01. Chuẩn bị · 02. Thực hiện · 03. Kết thúc */}
-          <div
-            data-testid="workspace-header-stage-switcher"
-            className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/15"
-          >
-            <nav
-              aria-label="Chuyển nhanh 4 chặng dự án"
-              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
-            >
-              {(
-                [
-                  {
-                    id: 'overview' as const,
-                    label: 'Tổng quan',
-                    shortLabel: 'Tổng quan',
-                    icon: LayoutGrid,
-                    badge: 0,
-                  },
-                  {
-                    id: 'stage1_init' as const,
-                    label: '01. Chuẩn bị',
-                    shortLabel: '01. Chuẩn bị',
-                    icon: Rocket,
-                    badge: stageBadgeCounts.stage1_init,
-                  },
-                  {
-                    id: 'stage2_exec' as const,
-                    label: '02. Thực hiện (PO & Chi phí)',
-                    shortLabel: '02. Thực hiện',
-                    icon: Hammer,
-                    badge: stageBadgeCounts.stage2_exec,
-                  },
-                  {
-                    id: 'stage3_close' as const,
-                    label: '03. Kết thúc (QT & Thưởng)',
-                    shortLabel: '03. Kết thúc',
-                    icon: Flag,
-                    badge: stageBadgeCounts.stage3_close,
-                  },
-                ] as const
-              ).map((stageItem) => {
-                const Icon = stageItem.icon;
-                const isActive =
-                  !showProjectBonusModal &&
-                  !showProjectPartnersModal &&
-                  activeStage === stageItem.id;
-                return (
-                  <button
-                    key={stageItem.id}
-                    type="button"
-                    data-testid={`header-stage-btn-${stageItem.id}`}
-                    onClick={() => navigateToStage(stageItem.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
-                      isActive
-                        ? 'bg-white text-[#0f294a] border-white shadow-sm'
-                        : 'bg-white/10 hover:bg-white/20 text-blue-50 border-white/15'
-                    }`}
+            {canOpenPurchaseOrdersTab && (
+              <button
+                type="button"
+                data-testid="mobile-header-po-btn"
+                onClick={() => navigateToDetailTab('purchaseOrders')}
+                className={`relative inline-flex items-center gap-1 md:gap-2 h-10 md:h-11 px-2.5 md:px-5 rounded-xl text-[11px] md:text-sm font-extrabold md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0 ${
+                  !stage2ShowClientCashflow && activeTab === 'purchaseOrders'
+                    ? 'bg-white text-slate-950 ring-2 ring-amber-400'
+                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                }`}
+              >
+                <ShoppingCart className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                <span>MUA HÀNG PO</span>
+                {tabPendingCounts.purchaseOrders > 0 && (
+                  <span
+                    data-testid="mobile-header-po-badge"
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                   >
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isActive ? 'text-blue-700' : 'text-cyan-200'
-                      }`}
-                    />
-                    <span className="hidden md:inline">{stageItem.label}</span>
-                    <span className="md:hidden">{stageItem.shortLabel}</span>
-                    {stageItem.badge > 0 && (
-                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
-                        {stageItem.badge > 99 ? '99+' : stageItem.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {/* Nút nhảy 1 chạm về Đặt hàng (PO) & Chi phí (KT-02) khi đang ở chặng khác (nhất là 03. Kết thúc) */}
-            {activeStage !== 'stage2_exec' && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  data-testid="header-quick-jump-po"
-                  onClick={() => navigateToDetailTab('purchaseOrders')}
-                  title="Chuyển thẳng sang Đặt hàng (PO)"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-400/20 hover:bg-cyan-400/30 border border-cyan-300/35 text-cyan-100 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                  <span>PO</span>
-                  {tabPendingCounts.purchaseOrders > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
-                      {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="header-quick-jump-expenses"
-                  onClick={() => navigateToDetailTab('expenses')}
-                  title="Chuyển thẳng sang Chi phí (KT-02)"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-300/35 text-emerald-100 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <Receipt className="w-3.5 h-3.5 shrink-0" />
-                  <span>KT-02</span>
-                  {tabPendingCounts.expenses > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
-                      {tabPendingCounts.expenses > 99 ? '99+' : tabPendingCounts.expenses}
-                    </span>
-                  )}
-                </button>
-              </div>
+                    {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
+                  </span>
+                )}
+              </button>
             )}
           </div>
         </header>
+      )}
+
+      {/* UNIFIED PROJECT IDENTITY & SỬA / XÓA STRIP (Hiển thị ngay dưới header khi ở màn 3 chặng) */}
+      {!isPartner && isProjectOpenCanvas && (
+        <div
+          className={`w-full max-w-5xl mx-auto no-print ${
+            mobileStageHubRailItems.length > 0
+              ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+              : 'px-3 md:px-6'
+          }`}
+        >
+          <div
+            data-testid="mobile-project-identity-bar"
+            className="rounded-xl md:rounded-2xl bg-white border border-slate-200 px-3 py-2.5 md:px-5 md:py-3.5 shadow-sm flex items-center justify-between gap-2 md:gap-4"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-xs md:text-base font-extrabold text-slate-900 leading-snug line-clamp-2">
+                {project.name}
+              </p>
+              <p className="text-[11px] md:text-xs font-semibold text-slate-500 truncate mt-0.5">
+                {project.code}
+                {project.client ? ` · ${project.client}` : ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
+              {currentUser.role === 'SUPER_ADMIN' && project.stage !== 'COMPLETED' && (
+                <button
+                  type="button"
+                  onClick={() => setShowClosureModal(true)}
+                  title="Đóng & Chốt Quyết Toán"
+                  className="inline-flex items-center gap-1 h-8 md:h-9 px-2 md:px-3.5 rounded-lg md:rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] md:text-xs font-bold cursor-pointer transition-colors"
+                >
+                  <Lock className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0" />
+                  <span>Chốt</span>
+                </button>
+              )}
+              {canEditProjectInfo && (
+                <button
+                  type="button"
+                  data-testid="mobile-edit-project-btn"
+                  onClick={() => setShowEditModal(true)}
+                  className="inline-flex items-center gap-1 h-8 md:h-9 px-2.5 md:px-3.5 rounded-lg md:rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] md:text-xs font-bold cursor-pointer transition-colors"
+                >
+                  <Pencil className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0" />
+                  <span>Sửa</span>
+                </button>
+              )}
+              {allowDelete && (
+                <button
+                  type="button"
+                  data-testid="mobile-delete-project-btn"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  aria-label="Xóa dự án"
+                  className="inline-flex items-center justify-center h-8 w-8 md:h-9 md:w-9 rounded-lg md:rounded-xl bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* BANNER LỆNH KHỞI CÔNG TINH GỌN */}
       {!isPartner && activeStage !== 'client_contract' && onAcknowledgeLaunchOrder && (
-        <div className="px-3 md:px-0 md:mr-14">
+        <div
+          className={`w-full max-w-5xl mx-auto ${
+            isProjectOpenCanvas && mobileStageHubRailItems.length > 0
+              ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+              : 'px-3 md:px-6'
+          }`}
+        >
           <LaunchOrderBanner
             projects={[project]}
             currentUser={currentUser}
             onAcknowledgeLaunchOrder={onAcknowledgeLaunchOrder}
-          />
-        </div>
-      )}
-
-      {/* LEFT-EDGE SLIDE-OUT TACTICAL OVERVIEW DRAWER (Desktop >= 768px) */}
-      {!isPartner && activeStage !== 'client_contract' && (
-        <div className="hidden md:block">
-          <TacticalOverviewDrawer
-            project={project}
-            currentUser={currentUser}
-            avgProgress={supervisorOverviewStats.avgProgress}
-            onJumpToClientCashflow={
-              canSeeClientPaymentBlock
-                ? () => navigateToDetailTab('expenses', { clientCashflow: true })
-                : undefined
-            }
-            onJumpToSchedule={() => navigateToDetailTab('schedule')}
-            onJumpToPurchaseOrders={() => navigateToDetailTab('purchaseOrders')}
-            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
           />
         </div>
       )}
@@ -2960,23 +2820,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         className={
           isPartner
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
-            : `space-y-4 ${
+            : `w-full max-w-5xl mx-auto space-y-4 ${
                 isProjectOpenCanvas && mobileStageHubRailItems.length > 0
-                  ? 'pl-3 pr-16 md:pl-0 md:pr-14'
-                  : activeStage !== 'client_contract'
-                  ? 'px-2.5 md:px-0 md:pr-14'
-                  : 'px-2.5 md:px-0'
+                  ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+                  : 'px-2.5 md:px-6'
               }`
         }
       >
         <div className={isPartner ? 'flex-1 min-w-0 space-y-4' : 'min-w-0 space-y-4'}>
-          {/* INTERNAL STAFF: OPEN CENTER OVERVIEW */}
+          {/* INTERNAL STAFF: UNIFIED 3-STAGE HUB (MOBILE 1 CỘT · PC 3 CỘT NGANG) */}
           {!isPartner && isProjectOpenCanvas && (
             <div className="space-y-4">
               {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
                 <div
                   id="alert-target-project-approval"
-                  className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 md:p-4 flex flex-wrap items-center justify-between gap-3 text-xs md:text-sm"
                 >
                   <p className="font-bold text-amber-950">
                     Dự án đang chờ Giám đốc phê duyệt khởi tạo
@@ -2993,287 +2851,273 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* DESKTOP (>= 768px): GIỮ NGUYÊN 100% SƠ ĐỒ MẶT BẰNG & DẢI MÀU HỢP ĐỒNG */}
-              <div className="hidden md:block space-y-4">
-                <ProjectHudSiteSchematic
-                  project={project}
-                  users={users}
-                  acceptanceRecords={acceptanceRecords}
-                  canSeeClientPaymentBlock={canSeeClientPaymentBlock}
-                  showFinancialTotals={showFinancialTotals}
-                  canSeeSensitive={canSeeSensitive}
-                  isSupervisor={isSupervisor}
-                  isPurchasingOnly={isPurchasingOnly}
-                  clientPaymentSummary={clientPaymentSummary}
-                  projectFinancials={projectFinancials}
-                  avgProgress={supervisorOverviewStats.avgProgress}
-                  defectStats={defectStats}
-                  stageBadges={stageBadgeCounts}
-                  onSelectStage={(stage) => navigateToStage(stage)}
-                  onOpenTeamPanel={() => setOverviewSection('team')}
-                  onOpenClientCashflow={() =>
-                    navigateToDetailTab('expenses', { clientCashflow: true })
-                  }
-                  onNavigateTab={(t) => navigateToDetailTab(t)}
-                />
-
-                {/* Bảng chỉ-xem Tiến độ & Dải màu Gradient 3 giai đoạn Hợp đồng ngay trên Tab Tổng quan cho PM & GĐDA */}
-                <ReadonlyContractProgressBarCard project={project} currentUser={currentUser} />
-              </div>
-
-              {/* MOBILE (< 768px): 3 THẺ CHẶNG CHẠM MỞ NHANH + THANH 4 ICON DỌC PHẢI THEO PHÂN QUYỀN */}
-              <div data-testid="mobile-project-3stage-hub" className="md:hidden space-y-3">
-                {/* CHẶNG 1: 01. CHUẨN BỊ */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  data-testid="mobile-stage-card-stage1"
-                  onClick={() => navigateToStage('stage1_init')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      navigateToStage('stage1_init');
-                    }
-                  }}
-                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
-                >
-                  {stageBadgeCounts.stage1_init > 0 && (
-                    <span
-                      data-testid="mobile-stage-badge-stage1"
-                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                    >
-                      {stageBadgeCounts.stage1_init > 99 ? '99+' : stageBadgeCounts.stage1_init}
-                    </span>
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
-                        <Rocket className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700 leading-none">
-                          Chặng 01
-                        </p>
-                        <h2 className="text-sm font-extrabold text-slate-900">Chuẩn bị</h2>
-                      </div>
-                    </div>
-                    <span className="text-sm font-extrabold text-blue-700 tabular-nums">
-                      {stage1CompletedPercent}%
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        stage1CompletedPercent === 100 ? 'bg-emerald-500' : 'bg-blue-600'
-                      }`}
-                      style={{ width: `${stage1CompletedPercent}%` }}
-                    />
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                      <p className="text-slate-500 font-semibold truncate">Hợp đồng</p>
-                      <p
-                        className={`font-extrabold mt-0.5 ${
-                          stage1ContractDone ? 'text-emerald-700' : 'text-amber-700'
-                        }`}
+              {/* UNIFIED 3-STAGE CARDS HUB + ROLE-BASED RIGHT VERTICAL RAIL */}
+              <div data-testid="mobile-project-3stage-hub">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-4 items-stretch">
+                  {/* CHẶNG 1: 01. CHUẨN BỊ */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid="mobile-stage-card-stage1"
+                    onClick={() => navigateToStage('stage1_init')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigateToStage('stage1_init');
+                      }
+                    }}
+                    className="relative rounded-2xl border border-slate-200 hover:border-blue-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                  >
+                    {stageBadgeCounts.stage1_init > 0 && (
+                      <span
+                        data-testid="mobile-stage-badge-stage1"
+                        className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                       >
-                        {stage1ContractDone ? '100%' : 'Đang làm'}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                      <p className="text-slate-500 font-semibold truncate">Bản vẽ</p>
-                      <p
-                        className={`font-extrabold mt-0.5 ${
-                          stage1DrawingsDone ? 'text-emerald-700' : 'text-amber-700'
-                        }`}
-                      >
-                        {stage1DrawingsDone ? '100%' : 'Đang làm'}
-                      </p>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                      <p className="text-slate-500 font-semibold truncate">ĐK thi công</p>
-                      <p
-                        className={`font-extrabold mt-0.5 ${
-                          stage1PermitDone ? 'text-emerald-700' : 'text-amber-700'
-                        }`}
-                      >
-                        {stage1PermitDone ? '100%' : 'Đang làm'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* CHẶNG 2: 02. THỰC HIỆN */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  data-testid="mobile-stage-card-stage2"
-                  onClick={() => navigateToStage('stage2_exec')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      navigateToStage('stage2_exec');
-                    }
-                  }}
-                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
-                >
-                  {stageBadgeCounts.stage2_exec > 0 && (
-                    <span
-                      data-testid="mobile-stage-badge-stage2"
-                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                    >
-                      {stageBadgeCounts.stage2_exec > 99 ? '99+' : stageBadgeCounts.stage2_exec}
-                    </span>
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                        <Hammer className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 leading-none">
-                          Chặng 02
-                        </p>
-                        <h2 className="text-sm font-extrabold text-slate-900">Thực hiện</h2>
-                      </div>
-                    </div>
-                    <span className="text-sm font-extrabold text-slate-900 tabular-nums">
-                      {mobileStage2ProgressPct}%
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-amber-500"
-                      style={{ width: `${Math.min(100, Math.max(0, mobileStage2ProgressPct))}%` }}
-                    />
-                  </div>
-                  <div className="space-y-1.5 text-xs">
-                    {canSeeClientPaymentBlock && (
+                        {stageBadgeCounts.stage1_init > 99 ? '99+' : stageBadgeCounts.stage1_init}
+                      </span>
+                    )}
+                    <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500 font-semibold">Thu CĐT / Tạm ứng:</span>
-                        <span className="font-extrabold text-slate-900 tabular-nums">
-                          {mobileClientReceivedPct}% ({formatVND(clientPaymentSummary.totalReceivedFromClient)})
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                            <Rocket className="w-4 h-4 md:w-5 md:h-5" />
+                          </div>
+                          <div>
+                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-blue-700 leading-none">
+                              Chặng 01
+                            </p>
+                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                              Chuẩn bị
+                            </h2>
+                          </div>
+                        </div>
+                        <span className="text-sm md:text-base font-extrabold text-blue-700 tabular-nums">
+                          {stage1CompletedPercent}%
                         </span>
                       </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-semibold">Tiến độ thi công:</span>
-                      <span className="font-bold text-slate-800 tabular-nums">
-                        {mobileStage2ProgressPct}% ({supervisorOverviewStats.scheduleCount} hạng mục)
-                      </span>
+                      <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            stage1CompletedPercent === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                          }`}
+                          style={{ width: `${stage1CompletedPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px] md:text-xs">
+                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                        <p className="text-slate-500 font-semibold truncate">Hợp đồng</p>
+                        <p
+                          className={`font-extrabold mt-0.5 ${
+                            stage1ContractDone ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {stage1ContractDone ? '100%' : 'Đang làm'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                        <p className="text-slate-500 font-semibold truncate">Bản vẽ</p>
+                        <p
+                          className={`font-extrabold mt-0.5 ${
+                            stage1DrawingsDone ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {stage1DrawingsDone ? '100%' : 'Đang làm'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                        <p className="text-slate-500 font-semibold truncate">ĐK thi công</p>
+                        <p
+                          className={`font-extrabold mt-0.5 ${
+                            stage1PermitDone ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {stage1PermitDone ? '100%' : 'Đang làm'}
+                        </p>
+                      </div>
                     </div>
                   </div>
-                  {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
-                    Boolean(payment70MyActionReason) ||
-                    payment70.isUrgentOpen) && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {project.stage !== 'COMPLETED' &&
-                        supervisorOverviewStats.delayedTasksCount > 0 && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+
+                  {/* CHẶNG 2: 02. THỰC HIỆN */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid="mobile-stage-card-stage2"
+                    onClick={() => navigateToStage('stage2_exec')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigateToStage('stage2_exec');
+                      }
+                    }}
+                    className="relative rounded-2xl border border-slate-200 hover:border-amber-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                  >
+                    {stageBadgeCounts.stage2_exec > 0 && (
+                      <span
+                        data-testid="mobile-stage-badge-stage2"
+                        className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                      >
+                        {stageBadgeCounts.stage2_exec > 99 ? '99+' : stageBadgeCounts.stage2_exec}
+                      </span>
+                    )}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                            <Hammer className="w-4 h-4 md:w-5 md:h-5" />
+                          </div>
+                          <div>
+                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-amber-700 leading-none">
+                              Chặng 02
+                            </p>
+                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                              Thực hiện
+                            </h2>
+                          </div>
+                        </div>
+                        <span className="text-sm md:text-base font-extrabold text-slate-900 tabular-nums">
+                          {mobileStage2ProgressPct}%
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-amber-500"
+                          style={{ width: `${Math.min(100, Math.max(0, mobileStage2ProgressPct))}%` }}
+                        />
+                      </div>
+                      <div className="space-y-1.5 text-xs">
+                        {canSeeClientPaymentBlock && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-slate-500 font-semibold">Thu CĐT / Tạm ứng:</span>
+                            <span className="font-extrabold text-slate-900 tabular-nums text-right">
+                              {mobileClientReceivedPct}% ({formatVND(clientPaymentSummary.totalReceivedFromClient)})
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 font-semibold">Tiến độ thi công:</span>
+                          <span className="font-bold text-slate-800 tabular-nums text-right">
+                            {mobileStage2ProgressPct}% ({supervisorOverviewStats.scheduleCount} hạng mục)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
+                      Boolean(payment70MyActionReason) ||
+                      payment70.isUrgentOpen) && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {project.stage !== 'COMPLETED' &&
+                          supervisorOverviewStats.delayedTasksCount > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
+                            </span>
+                          )}
+                        {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
                             <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
+                            <span>Cần xử lý hồ sơ thanh toán 70%</span>
                           </span>
                         )}
-                      {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
-                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Cần xử lý hồ sơ thanh toán 70%</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* CHẶNG 3: 03. KẾT THÚC */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid="mobile-stage-card-stage3"
+                    onClick={() => navigateToStage('stage3_close')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        navigateToStage('stage3_close');
+                      }
+                    }}
+                    className="relative rounded-2xl border border-slate-200 hover:border-emerald-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                  >
+                    {stageBadgeCounts.stage3_close > 0 && (
+                      <span
+                        data-testid="mobile-stage-badge-stage3"
+                        className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                      >
+                        {stageBadgeCounts.stage3_close > 99 ? '99+' : stageBadgeCounts.stage3_close}
+                      </span>
+                    )}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                            <Flag className="w-4 h-4 md:w-5 md:h-5" />
+                          </div>
+                          <div>
+                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-emerald-700 leading-none">
+                              Chặng 03
+                            </p>
+                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                              Kết thúc
+                            </h2>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-xs font-extrabold ${
+                            project.settlementCompletedDate ? 'text-emerald-700' : 'text-slate-600'
+                          }`}
+                        >
+                          {project.settlementCompletedDate ? 'Đã quyết toán' : 'Chưa quyết toán'}
                         </span>
-                      )}
+                      </div>
+                      <div className="space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 font-semibold">Defect (Lỗi nghiệm thu):</span>
+                          <span
+                            className={`font-extrabold tabular-nums text-right ${
+                              mobileActiveDefectCount > 0 ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {mobileActiveDefectCount > 0
+                              ? `${mobileActiveDefectCount} lỗi chưa đóng`
+                              : `${defectStats.closedApproved}/${defectStats.total} đã đóng`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 font-semibold">Bảo hành:</span>
+                          <span
+                            className={`font-bold truncate max-w-[60%] text-right ${
+                              mobileHasWarrantyWarning ? 'text-rose-700' : 'text-slate-800'
+                            }`}
+                          >
+                            {warrantyEval.statusLabel}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                  )}
+                    {(mobileActiveDefectCount > 0 || mobileHasWarrantyWarning) && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {mobileActiveDefectCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Cảnh báo Defect: {mobileActiveDefectCount} lỗi</span>
+                          </span>
+                        )}
+                        {mobileHasWarrantyWarning && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                            <span>Cảnh báo hạn Bảo hành</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* CHẶNG 3: 03. KẾT THÚC */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  data-testid="mobile-stage-card-stage3"
-                  onClick={() => navigateToStage('stage3_close')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      navigateToStage('stage3_close');
-                    }
-                  }}
-                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
-                >
-                  {stageBadgeCounts.stage3_close > 0 && (
-                    <span
-                      data-testid="mobile-stage-badge-stage3"
-                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                    >
-                      {stageBadgeCounts.stage3_close > 99 ? '99+' : stageBadgeCounts.stage3_close}
-                    </span>
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-                        <Flag className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 leading-none">
-                          Chặng 03
-                        </p>
-                        <h2 className="text-sm font-extrabold text-slate-900">Kết thúc</h2>
-                      </div>
-                    </div>
-                    <span
-                      className={`text-xs font-extrabold ${
-                        project.settlementCompletedDate ? 'text-emerald-700' : 'text-slate-600'
-                      }`}
-                    >
-                      {project.settlementCompletedDate ? 'Đã quyết toán' : 'Chưa quyết toán'}
-                    </span>
-                  </div>
-                  <div className="space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-semibold">Defect (Lỗi nghiệm thu):</span>
-                      <span
-                        className={`font-extrabold tabular-nums ${
-                          mobileActiveDefectCount > 0 ? 'text-rose-700' : 'text-emerald-700'
-                        }`}
-                      >
-                        {mobileActiveDefectCount > 0
-                          ? `${mobileActiveDefectCount} lỗi chưa đóng`
-                          : `${defectStats.closedApproved}/${defectStats.total} đã đóng`}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 font-semibold">Bảo hành:</span>
-                      <span
-                        className={`font-bold truncate max-w-[60%] text-right ${
-                          mobileHasWarrantyWarning ? 'text-rose-700' : 'text-slate-800'
-                        }`}
-                      >
-                        {warrantyEval.statusLabel}
-                      </span>
-                    </div>
-                  </div>
-                  {(mobileActiveDefectCount > 0 || mobileHasWarrantyWarning) && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {mobileActiveDefectCount > 0 && (
-                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Cảnh báo Defect: {mobileActiveDefectCount} lỗi</span>
-                        </span>
-                      )}
-                      {mobileHasWarrantyWarning && (
-                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
-                          <ShieldCheck className="w-3 h-3 shrink-0" />
-                          <span>Cảnh báo hạn Bảo hành</span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* MOBILE RIGHT VERTICAL 4-ICON SQUARE RAIL (CHỈ HIỆN Ở MÀN 3 CHẶNG & THEO PHÂN QUYỀN — ẨN NẾU RỖNG) */}
+                {/* UNIFIED RIGHT VERTICAL ACTION RAIL (CHỈ HIỆN Ở MÀN 3 CHẶNG & THEO PHÂN QUYỀN — ẨN NẾU RỖNG) */}
                 {mobileStageHubRailItems.length > 0 && (
                   <aside
-                    aria-label="Lối tắt nhanh dự án trên điện thoại"
+                    aria-label="Lối tắt nhanh dự án"
                     data-testid="mobile-project-hub-right-rail"
-                    className="no-print fixed right-1.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-2 px-1 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+                    className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
                   >
                     {mobileStageHubRailItems.map((item) => {
                       const ItemIcon = item.icon;
@@ -3285,16 +3129,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                           onClick={item.onSelect}
                           title={item.label}
                           aria-label={item.label}
-                          className="relative w-11 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform cursor-pointer shadow-sm"
+                          className="relative w-11 h-11 md:w-16 md:h-16 rounded-xl md:rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 md:gap-1 active:scale-95 transition-transform cursor-pointer shadow-sm"
                         >
-                          <ItemIcon className="w-4 h-4 text-amber-200 shrink-0" />
-                          <span className="text-[8px] font-bold leading-none text-slate-100 max-w-[40px] truncate">
+                          <ItemIcon className="w-4 h-4 md:w-6 md:h-6 text-amber-200 shrink-0" />
+                          <span className="text-[8px] md:text-xs font-bold md:font-semibold leading-none text-slate-100 max-w-[40px] md:max-w-[58px] truncate">
                             {item.label}
                           </span>
                           {item.badge > 0 && (
                             <span
                               data-testid={`mobile-hub-rail-badge-${item.id}`}
-                              className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                              className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                             >
                               {item.badge > 99 ? '99+' : item.badge}
                             </span>
@@ -3318,22 +3162,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-xl overflow-hidden'
               }
             >
-              {/* MOBILE (< 768px) DRILLED-IN STAGE SUB-TABS BAR (Ẩn thanh phải để bảng/form rộng 100% màn hình!) */}
+              {/* UNIFIED DRILLED-IN STAGE SUB-TABS BAR (MOBILE & PC — Ẩn thanh phải để bảng/form rộng 100%) */}
               {!isPartner && !isProjectOpenCanvas && activeStage !== 'client_contract' && (
                 <div
                   data-testid="mobile-stage-subtabs-bar"
-                  className="md:hidden bg-white border-b border-slate-200 px-2.5 py-2 space-y-2 no-print"
+                  className="bg-white border-b border-slate-200 px-2.5 md:px-5 py-2 md:py-3 space-y-2 no-print"
                 >
                   <button
                     type="button"
                     onClick={() => navigateToStage('overview')}
-                    className="inline-flex items-center gap-1 text-xs font-extrabold text-blue-700 hover:text-blue-900 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs md:text-sm font-extrabold text-blue-700 hover:text-blue-900 cursor-pointer"
                   >
-                    <ChevronLeft className="w-4 h-4" />
+                    <ChevronLeft className="w-4 h-4 md:w-4.5 md:h-4.5" />
                     <span>Quay lại 3 chặng dự án</span>
                   </button>
                   {leftContextualSubTabs.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pt-1">
+                    <div className="flex items-center gap-1.5 md:gap-2 overflow-x-auto no-scrollbar pb-0.5 pt-1">
                       {leftContextualSubTabs.map((sub) => {
                         const SubIcon = sub.icon;
                         return (
@@ -3342,18 +3186,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             type="button"
                             data-testid={`mobile-subtab-${sub.id}`}
                             onClick={sub.onSelect}
-                            className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                            className={`relative inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 md:py-2 rounded-xl text-xs md:text-sm font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
                               sub.active
                                 ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
                                 : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
                             }`}
                           >
-                            <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                            <SubIcon className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
                             <span>{sub.label}</span>
                             {sub.badge > 0 && (
                               <span
                                 data-testid={`mobile-subtab-badge-${sub.id}`}
-                                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none tabular-nums ring-1 ring-white"
+                                className="inline-flex items-center justify-center min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none tabular-nums ring-1 ring-white"
                               >
                                 {sub.badge > 99 ? '99+' : sub.badge}
                               </span>
@@ -5495,147 +5339,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         )}
       </div>
 
-      {/* INTERNAL STAFF: DESKTOP FIXED RIGHT VERTICAL SQUARE ICON ACTION RAIL (Giữ nguyên Desktop >= 768px; Mobile dùng thanh 4 icon ở màn 3 chặng & ẩn hoàn toàn khi vào chi tiết chặng) */}
-      {!isPartner && activeStage !== 'client_contract' && rightActionRailItems.length > 0 && (
-        <aside
-          aria-label="Cột tác vụ dự án"
-          data-testid="hud-right-action-rail"
-          className="no-print hidden md:flex fixed right-1.5 sm:right-2.5 top-1/2 -translate-y-1/2 z-40 flex-col items-center gap-1.5 sm:gap-2 py-2 px-1 rounded-2xl bg-slate-900/78 backdrop-blur-md border border-blue-200/35 shadow-2xl max-h-[72vh] overflow-y-auto no-scrollbar"
-        >
-          {rightActionRailItems.map((item) => {
-            const ItemIcon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`left-subtab-${item.id}`}
-                onClick={item.onSelect}
-                title={item.label}
-                aria-label={item.label}
-                className={`relative w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-xl border-2 flex items-center justify-center cursor-pointer transition-all shadow-md ${
-                  item.active
-                    ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.05]'
-                    : 'bg-gradient-to-b from-blue-500/90 to-blue-700/95 hover:brightness-110 border-blue-200/70 text-white active:scale-95'
-                }`}
-              >
-                <ItemIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                {item.badge > 0 && (
-                  <span
-                    data-testid={`left-subtab-badge-${item.id}`}
-                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
-                  >
-                    {item.badge > 99 ? '99+' : item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </aside>
-      )}
-
-      {/* DESKTOP BOTTOM ACTION BAR (Giữ nguyên Desktop >= 768px; ẩn trên Mobile để tránh che nội dung) */}
-      {!isPartner && activeStage !== 'client_contract' && (
-        <div
-          data-testid="hud-bottom-action-bar"
-          className="no-print hidden md:flex fixed bottom-3 inset-x-3 z-40 items-center justify-between gap-2 pointer-events-none"
-        >
-          {/* Bottom-Left: Compact + Tạo mới */}
-          <div className="relative shrink-0 pointer-events-auto">
-            <button
-              type="button"
-              data-testid="hud-bottom-propose-btn"
-              onClick={() => setQuickProposalMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 sm:px-4 py-2 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>Tạo mới</span>
-            </button>
-            {quickProposalMenuOpen && (
-              <div className="absolute bottom-full left-0 mb-2 w-64 rounded-2xl bg-white border-2 border-[#cbd5e1] shadow-2xl p-2 space-y-1 z-50">
-                {canManagePurchaseOrders(currentUser, project) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickProposalMenuOpen(false);
-                      navigateToDetailTab('purchaseOrders');
-                      setQuickCreatePoNonce((n) => n + 1);
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
-                  >
-                    <ShoppingCart className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Lập Đơn đặt hàng (PO)</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickProposalMenuOpen(false);
-                    navigateToDetailTab('purchaseOrders');
-                    setQuickCreatePrNonce((n) => n + 1);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
-                >
-                  <ShoppingCart className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Đề xuất đặt hàng PR</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickProposalMenuOpen(false);
-                    navigateToDetailTab('schedule');
-                    setQuickCreateDailyReportNonce((n) => n + 1);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
-                >
-                  <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span>Lập Báo cáo ngày</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickProposalMenuOpen(false);
-                    navigateToDetailTab('expenses');
-                    setQuickCreateExpenseNonce((n) => n + 1);
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
-                >
-                  <Receipt className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Đề nghị hoàn ứng / Chi phí ngoài</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuickProposalMenuOpen(false);
-                    if (onOpenCompanyWarehouse) {
-                      onOpenCompanyWarehouse();
-                    } else {
-                      navigateToDetailTab('materials');
-                    }
-                  }}
-                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
-                >
-                  <Package className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Kho &amp; Xuất vật tư KCT</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Bottom-Right: Compact Tất cả Dự án */}
-          {!hideBackButton && (
-            <button
-              type="button"
-              data-testid="hud-bottom-project-list-btn"
-              onClick={onBack}
-              className="pointer-events-auto inline-flex items-center gap-1.5 min-h-[42px] px-3.5 sm:px-4 py-2 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-transform"
-            >
-              <FolderKanban className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Tất cả Dự án</span>
-              <span className="sm:hidden">Dự án</span>
-            </button>
-          )}
-        </div>
-      )}
+      {/* Đã loại bỏ hoàn toàn thanh dọc PC cũ & thanh bottom bar PC cũ để dùng chung 1 giao diện tối giản cho cả Mobile & PC */}
 
       {/* PROJECT-SCOPED MODAL: QUỸ THƯỞNG CỦA RIÊNG DỰ ÁN NÀY */}
       {showProjectBonusModal && canOpenProjectBonusRail && (
