@@ -11476,313 +11476,167 @@ export default function App() {
 
   return (
     <div className="min-h-screen hud-shell-bg relative overflow-x-hidden">
-      {/* 1. DESKTOP TOP-LEFT FIXED HUD (Giữ nguyên 100% trên Desktop >= 768px) */}
-      <div className="hidden md:block">
-        <HudTopLeftBar
-          currentUser={currentUser}
-          users={state.users}
-          projects={state.projects}
-          selectedProject={selectedProject}
-          globalActionCount={globalPriorityTasks.length}
-          canGoBack={navIndex > 0}
-          canGoForward={navIndex < navHistory.length - 1}
-          isRefreshing={isRefreshingHud}
-          onGoBack={handleNavBack}
-          onGoForward={handleNavForward}
-          onRefresh={() => void handleNavRefresh()}
-          onSelectUserId={handleSelectUserId}
-          onOpenChangePassword={() => setShowChangePasswordModal(true)}
-          onOpenMySignature={() => setShowMySignatureModal(true)}
-          onUpdateMyAvatar={(avatarUrl) => handleUpdateUserAvatar(currentUser.id, avatarUrl)}
-          onLogout={handleLogoutInternalUser}
-        />
-      </div>
-
-      {/* 2. DESKTOP TOP-RIGHT FIXED HUD (Bỏ Chuông thông báo — gắn huy hiệu số đỏ trực tiếp lên từng nút chức năng) */}
-      <div
-        data-testid="desktop-top-right-hud"
-        className="hidden md:flex fixed top-3 right-3 z-40 items-center gap-2 no-print"
-      >
-        {canOpenClientContractHubAction && (
-          <button
-            type="button"
-            data-testid="desktop-top-contract-btn"
-            onClick={handleToggleClientContractHub}
-            className={`relative inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border-2 text-xs font-extrabold shadow-lg transition-all cursor-pointer ${
-              showGlobalContractHub
-                ? 'bg-amber-500 border-amber-200 text-slate-950'
-                : 'bg-slate-900/88 hover:bg-slate-800 border-slate-500/70 text-white backdrop-blur-md'
-            }`}
-          >
-            <FileSignature className="w-4 h-4 shrink-0 text-amber-300" />
-            <span>Hợp đồng</span>
-            {clientContractAlertsCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                {clientContractAlertsCount > 99 ? '99+' : clientContractAlertsCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        {canOpenDocCheckAction && (
-          <button
-            type="button"
-            data-testid="desktop-top-doc-check-btn"
-            onClick={handleOpenStandaloneDocCheck}
-            className={`relative inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border-2 text-xs font-extrabold shadow-lg transition-all cursor-pointer ${
-              showStandaloneDocCheck
-                ? 'bg-indigo-600 border-indigo-200 text-white'
-                : 'bg-slate-900/88 hover:bg-slate-800 border-slate-500/70 text-white backdrop-blur-md'
-            }`}
-          >
-            <SearchCheck className="w-4 h-4 shrink-0 text-indigo-300" />
-            <span>Kiểm tra Hồ sơ</span>
-          </button>
-        )}
-
-        {canOpenPartnersAction && (
-          <button
-            type="button"
-            data-testid="desktop-top-partners-btn"
-            onClick={() => {
-              setShowGlobalContractHub(false);
-              setShowStandaloneDocCheck(false);
-              setShowAiTraining(false);
-              setSelectedProjectId(null);
-              handleOpenGlobalPopup('partners');
-            }}
-            className={`relative inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border-2 text-xs font-extrabold shadow-lg transition-all cursor-pointer ${
-              activeGlobalPopup === 'partners'
-                ? 'bg-cyan-600 border-cyan-200 text-white'
-                : 'bg-slate-900/88 hover:bg-slate-800 border-slate-500/70 text-white backdrop-blur-md'
-            }`}
-          >
-            <BookUser className="w-4 h-4 shrink-0 text-cyan-300" />
-            <span className="hidden lg:inline">Thầu phụ</span>
-            {editedPartnersCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                {editedPartnersCount > 99 ? '99+' : editedPartnersCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        {canOpenWarehouseAction && (
-          <button
-            type="button"
-            data-testid="desktop-top-warehouse-btn"
-            onClick={() => {
-              setShowGlobalContractHub(false);
-              setShowStandaloneDocCheck(false);
-              setShowAiTraining(false);
-              setSelectedProjectId(null);
-              handleOpenGlobalPopup('warehouse');
-            }}
-            className={`relative inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border-2 text-xs font-extrabold shadow-lg transition-all cursor-pointer ${
-              activeGlobalPopup === 'warehouse'
-                ? 'bg-emerald-600 border-emerald-200 text-white'
-                : 'bg-slate-900/88 hover:bg-slate-800 border-slate-500/70 text-white backdrop-blur-md'
-            }`}
-          >
-            <Package className="w-4 h-4 shrink-0 text-emerald-300" />
-            <span className="hidden lg:inline">Kho</span>
-            {openRequisitionsCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                {openRequisitionsCount > 99 ? '99+' : openRequisitionsCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        {canOpenAccountsAction && (
-          <button
-            type="button"
-            data-testid="desktop-top-accounts-btn"
-            onClick={handleOpenAccountsFromTop}
-            className={`relative inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border-2 text-xs font-extrabold shadow-lg transition-all cursor-pointer ${
-              !selectedProject &&
-              !showGlobalContractHub &&
-              !showAiTraining &&
-              !showStandaloneDocCheck &&
-              activeGlobalPopup === 'accounts'
-                ? 'bg-blue-600 border-blue-200 text-white'
-                : 'bg-slate-900/88 hover:bg-slate-800 border-slate-500/70 text-white backdrop-blur-md'
-            }`}
-          >
-            <Users className="w-4 h-4 shrink-0 text-blue-300" />
-            <span className="hidden lg:inline">Nhân sự</span>
-            {pendingApprovalsCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        <div className="hidden xl:flex items-center px-2.5 h-10 rounded-xl bg-slate-900/85 border border-slate-600/60 shadow-lg">
-          <NikkohLogo
-            variant="light"
-            size="xs"
-            layout="inline"
-            customLogoUrl={state.companyLogoUrl}
-          />
-        </div>
-      </div>
-
-      {/* 2B. MOBILE (< 768px) STICKY DARK HEADER — HOME SCREEN */}
+      {/* 1. UNIFIED STICKY DARK HEADER — HOME SCREEN (Dùng chung duy nhất cho cả Mobile & PC) */}
       {isMobileHomeActive && (
         <header
           data-testid="mobile-home-header"
-          className="md:hidden sticky top-0 z-40 h-14 bg-slate-900 text-white px-2.5 flex items-center justify-between gap-2 border-b border-slate-700/80 shadow-md no-print"
+          className="sticky top-0 z-40 h-14 md:h-16 bg-slate-900 text-white px-2.5 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
         >
-          <div className="relative min-w-0 flex-1">
-            <button
-              type="button"
-              data-testid="mobile-account-menu-trigger"
-              onClick={() => setMobileAccountMenuOpen((v) => !v)}
-              className="flex items-center gap-2 min-w-0 max-w-full text-left py-1 pr-1.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              {currentUser.avatarUrl ? (
-                <img
-                  src={currentUser.avatarUrl}
-                  alt={currentUser.name}
-                  className="w-9 h-9 rounded-full object-cover border-2 border-amber-300/80 shrink-0"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-500 to-indigo-700 border-2 border-amber-300/80 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
-                  {currentUser.name.trim().slice(0, 2).toUpperCase()}
-                </div>
-              )}
-              <div className="min-w-0 leading-tight">
-                <div className="flex items-center gap-1">
-                  <span className="text-xs font-extrabold text-white truncate">
-                    {currentUser.name}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-                </div>
-                <p className="text-[10px] font-semibold text-amber-200/90 truncate">
-                  {getRoleLabel(currentUser.role)}
-                </p>
-              </div>
-            </button>
-
-            {mobileAccountMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setMobileAccountMenuOpen(false)}
-                />
-                <div className="absolute left-0 top-full mt-1.5 w-60 rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-2xl p-1.5 z-50 space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileAccountMenuOpen(false);
-                      void handleNavRefresh();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-4 h-4 text-blue-600 ${isRefreshingHud ? 'animate-spin' : ''}`} />
-                    <span>Đồng bộ dữ liệu mới nhất</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileAccountMenuOpen(false);
-                      setShowChangePasswordModal(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4 text-slate-600" />
-                    <span>Đổi mật khẩu</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileAccountMenuOpen(false);
-                      setShowMySignatureModal(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
-                  >
-                    <PenTool className="w-4 h-4 text-indigo-600" />
-                    <span>Chữ ký số cá nhân</span>
-                  </button>
-                  <div className="h-px bg-slate-200 my-1" />
-                  <button
-                    type="button"
-                    onClick={handleLogoutInternalUser}
-                    className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-rose-50 text-xs font-extrabold text-rose-700 cursor-pointer"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Đăng xuất</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {canOpenClientContractHubAction && (
+          <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4">
+            <div className="relative min-w-0 flex-1">
               <button
                 type="button"
-                data-testid="mobile-top-contract-btn"
-                onClick={handleToggleClientContractHub}
-                className="relative inline-flex items-center gap-1 h-9 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap"
+                data-testid="mobile-account-menu-trigger"
+                onClick={() => setMobileAccountMenuOpen((v) => !v)}
+                className="flex items-center gap-2 md:gap-3 min-w-0 max-w-full text-left py-1 pr-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
               >
-                <FileSignature className="w-3.5 h-3.5 shrink-0" />
-                <span>HỢP ĐỒNG</span>
-                {clientContractAlertsCount > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                    {clientContractAlertsCount > 99 ? '99+' : clientContractAlertsCount}
-                  </span>
+                {currentUser.avatarUrl ? (
+                  <img
+                    src={currentUser.avatarUrl}
+                    alt={currentUser.name}
+                    className="w-9 h-9 md:w-10 md:h-10 rounded-full object-cover border-2 border-amber-300/80 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 md:w-10 md:h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-700 border-2 border-amber-300/80 text-white text-xs md:text-sm font-extrabold flex items-center justify-center shrink-0">
+                    {currentUser.name.trim().slice(0, 2).toUpperCase()}
+                  </div>
                 )}
+                <div className="min-w-0 leading-tight">
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs md:text-sm font-extrabold text-white truncate">
+                      {currentUser.name}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 md:w-4 md:h-4 text-slate-300 shrink-0" />
+                  </div>
+                  <p className="text-[10px] md:text-xs font-semibold text-amber-200/90 truncate">
+                    {getRoleLabel(currentUser.role)}
+                  </p>
+                </div>
               </button>
-            )}
-            {canOpenDocCheckAction && (
-              <button
-                type="button"
-                data-testid="mobile-top-doc-check-btn"
-                onClick={handleOpenStandaloneDocCheck}
-                className="relative inline-flex items-center gap-1 h-9 px-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-extrabold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap"
-              >
-                <SearchCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>Hồ sơ</span>
-              </button>
-            )}
+
+              {mobileAccountMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setMobileAccountMenuOpen(false)}
+                  />
+                  <div className="absolute left-0 top-full mt-1.5 w-64 rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-2xl p-1.5 z-50 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileAccountMenuOpen(false);
+                        void handleNavRefresh();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 text-blue-600 ${isRefreshingHud ? 'animate-spin' : ''}`}
+                      />
+                      <span>Đồng bộ dữ liệu mới nhất</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileAccountMenuOpen(false);
+                        setShowChangePasswordModal(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4 text-slate-600" />
+                      <span>Đổi mật khẩu</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileAccountMenuOpen(false);
+                        setShowMySignatureModal(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <PenTool className="w-4 h-4 text-indigo-600" />
+                      <span>Chữ ký số cá nhân</span>
+                    </button>
+                    <div className="h-px bg-slate-200 my-1" />
+                    <button
+                      type="button"
+                      onClick={handleLogoutInternalUser}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-rose-50 text-xs font-extrabold text-rose-700 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 md:gap-3 shrink-0">
+              {canOpenClientContractHubAction && (
+                <button
+                  type="button"
+                  data-testid="mobile-top-contract-btn"
+                  onClick={handleToggleClientContractHub}
+                  className="relative inline-flex items-center gap-1.5 h-9 px-2.5 md:h-11 md:px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold md:text-sm md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap"
+                >
+                  <FileSignature className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                  <span>HỢP ĐỒNG</span>
+                  {clientContractAlertsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
+                      {clientContractAlertsCount > 99 ? '99+' : clientContractAlertsCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              {canOpenDocCheckAction && (
+                <button
+                  type="button"
+                  data-testid="mobile-top-doc-check-btn"
+                  onClick={handleOpenStandaloneDocCheck}
+                  className="relative inline-flex items-center gap-1.5 h-9 px-2.5 md:h-11 md:px-5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-[11px] font-extrabold md:text-sm md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap"
+                >
+                  <SearchCheck className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                  <span className="md:hidden">Hồ sơ</span>
+                  <span className="hidden md:inline">Kiểm tra Hồ sơ</span>
+                </button>
+              )}
+            </div>
           </div>
         </header>
       )}
 
-      {/* 2C. MOBILE (< 768px) STICKY DARK HEADER — SUB-SCREENS (Hợp đồng, Hồ sơ, Nhân sự, Thầu phụ, Kho...) */}
+      {/* 2. UNIFIED STICKY DARK HEADER — SUB-SCREENS (Hợp đồng, Hồ sơ, Nhân sự, Thầu phụ, Kho...) */}
       {isMobileSubScreenActive && (
         <header
           data-testid="mobile-subscreen-header"
-          className="md:hidden sticky top-0 z-40 h-14 bg-slate-900 text-white px-2.5 flex items-center gap-2.5 border-b border-slate-700/80 shadow-md no-print"
+          className="sticky top-0 z-40 h-14 md:h-16 bg-slate-900 text-white px-2.5 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
         >
-          <button
-            type="button"
-            data-testid="mobile-subscreen-back-btn"
-            onClick={handleCloseMobileSubScreen}
-            aria-label="Quay lại"
-            className="w-11 h-11 shrink-0 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 border-2 border-slate-400/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_8px_rgba(0,0,0,0.48)] flex items-center justify-center text-amber-200 active:scale-95 transition-transform cursor-pointer"
-          >
-            <ChevronLeft className="w-6 h-6 stroke-[2.75]" />
-          </button>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-sm font-extrabold text-white truncate leading-tight">
-              {mobileSubScreenTitle}
-            </h1>
-            <p className="text-[10px] font-semibold text-slate-300 truncate">
-              {currentUser.name} · {getRoleLabel(currentUser.role)}
-            </p>
+          <div className="w-full max-w-5xl mx-auto flex items-center gap-2.5 md:gap-4">
+            <button
+              type="button"
+              data-testid="mobile-subscreen-back-btn"
+              onClick={handleCloseMobileSubScreen}
+              aria-label="Quay lại"
+              className="w-11 h-11 md:w-12 md:h-12 shrink-0 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 border-2 border-slate-400/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_8px_rgba(0,0,0,0.48)] flex items-center justify-center text-amber-200 active:scale-95 transition-transform cursor-pointer"
+            >
+              <ChevronLeft className="w-6 h-6 md:w-7 md:h-7 stroke-[2.75]" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-sm md:text-base font-extrabold text-white truncate leading-tight">
+                {mobileSubScreenTitle}
+              </h1>
+              <p className="text-[10px] md:text-xs font-semibold text-slate-300 truncate">
+                {currentUser.name} · {getRoleLabel(currentUser.role)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCloseMobileSubScreen}
+              aria-label="Đóng"
+              className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4 md:w-5 md:h-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleCloseMobileSubScreen}
-            aria-label="Đóng"
-            className="w-9 h-9 shrink-0 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </header>
       )}
 
@@ -11811,10 +11665,12 @@ export default function App() {
         }}
       />
 
-      {/* 3. OPEN CENTER CANVAS */}
+      {/* 3. UNIFIED OPEN CENTER CANVAS (Mobile & PC dùng chung khung gọn gàng) */}
       <main
-        className={`min-h-screen pb-8 md:pb-20 md:pt-20 md:px-6 max-w-[1460px] w-full mx-auto ${
-          selectedProject || isMobileHomeActive ? 'pt-0 px-0' : 'pt-2.5 px-2.5'
+        className={`min-h-screen pb-8 md:pb-12 w-full mx-auto ${
+          selectedProject || isMobileHomeActive
+            ? 'pt-0 px-0'
+            : 'pt-2.5 px-2.5 md:pt-5 md:px-6 max-w-5xl'
         }`}
       >
         {showAiTraining &&
@@ -12168,153 +12024,8 @@ export default function App() {
           />
           </div>
         ) : activeGlobalPopup === null ? (
-          <div className="w-full max-w-[1220px] mx-auto space-y-4">
-            {/* DESKTOP HOME CONTENT (Giữ nguyên 100% giao diện Desktop >= 768px) */}
-            <div className="hidden md:block space-y-4">
-              {canOpenDocCheckAction && (
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    data-testid="main-menu-standalone-doc-check-btn"
-                    onClick={handleOpenStandaloneDocCheck}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl border-2 border-indigo-200 bg-gradient-to-b from-indigo-500 to-indigo-700 hover:brightness-105 text-white text-xs sm:text-sm font-extrabold shadow-lg transition-all cursor-pointer"
-                  >
-                    <SearchCheck className="w-4 h-4 shrink-0" />
-                    <span>🔍 Kiểm tra HĐ &amp; Hồ sơ</span>
-                  </button>
-                </div>
-              )}
-              {(() => {
-                const pendingScheduleProjects = state.projects.filter((p) =>
-                  shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)
-                );
-                if (pendingScheduleProjects.length === 0) return null;
-                return (
-                  <div
-                    className="space-y-2.5 no-print"
-                    data-testid="schedule-change-urgent-banner-stack"
-                  >
-                    {pendingScheduleProjects.map((p) => {
-                      const alert = getProjectScheduleChangeAlert(p);
-                      if (!alert) return null;
-                      return (
-                        <div
-                          key={p.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => openProjectById(p.id, { initialTab: 'overview' })}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              openProjectById(p.id, { initialTab: 'overview' });
-                            }
-                          }}
-                          data-testid={`schedule-change-list-banner-${p.id}`}
-                          className="rounded-2xl border-4 border-rose-500 bg-gradient-to-r from-rose-600 via-red-600 to-orange-600 text-white shadow-xl shadow-rose-500/40 px-4 py-4 cursor-pointer hover:brightness-105 transition-all"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0">
-                              <div className="w-11 h-11 rounded-xl bg-white/20 border-2 border-yellow-300 flex items-center justify-center shrink-0 animate-pulse">
-                                <AlertTriangle className="w-6 h-6 text-yellow-200" />
-                              </div>
-                              <div className="min-w-0 space-y-1">
-                                <div className="text-sm sm:text-base font-black tracking-tight text-yellow-200 animate-pulse leading-snug">
-                                  🚨 DỰ ÁN VỪA ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — BẤM VÀO DỰ ÁN ĐỂ XÁC NHẬN
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-sm sm:text-base font-black text-white">
-                                    {p.name} ({p.code})
-                                  </span>
-                                  <span className="px-2 py-0.5 rounded bg-black/25 text-[11px] font-bold text-rose-100">
-                                    Chưa xác nhận
-                                  </span>
-                                </div>
-                                <p className="text-xs sm:text-sm font-bold text-rose-50">
-                                  Ngày cũ:{' '}
-                                  <span className="line-through opacity-85 font-mono-tabular">
-                                    {formatDateVN(alert.oldStartDate)} – {formatDateVN(alert.oldEndDate)}
-                                  </span>{' '}
-                                  → Ngày mới:{' '}
-                                  <span className="px-1.5 py-0.5 rounded bg-white text-rose-700 font-black font-mono-tabular">
-                                    {formatDateVN(alert.newStartDate)} – {formatDateVN(alert.newEndDate)}
-                                  </span>{' '}
-                                  · Bởi {alert.updatedBy} ({formatDateTimeShortVN(alert.updatedAt)})
-                                </p>
-                              </div>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openProjectById(p.id, { initialTab: 'overview' });
-                                }}
-                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-yellow-300 hover:bg-yellow-200 text-rose-950 text-xs sm:text-sm font-black shadow-lg cursor-pointer whitespace-nowrap transition-all"
-                              >
-                                <FolderOpen className="w-4 h-4" />
-                                <span>Vào dự án để xác nhận</span>
-                                <ArrowRight className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-              <LaunchOrderBanner
-                projects={state.projects}
-                currentUser={currentUser}
-                onAcknowledgeLaunchOrder={handleAcknowledgeLaunchOrder}
-                onOpenProject={(pid) => {
-                  openProjectById(pid, { initialTab: 'overview' });
-                }}
-              />
-              <ProjectListView
-                currentUser={currentUser}
-                users={state.users}
-                projects={state.projects.map((p) => {
-                  if (!shouldUserAcknowledgeScheduleChangeAlert(currentUser, p)) return p;
-                  const alert = getProjectScheduleChangeAlert(p);
-                  if (!alert) return p;
-                  return {
-                    ...p,
-                    recentChangeSummary: `🚨 DỰ ÁN VỪA ĐỔI NGÀY KHỞI CÔNG / TIẾN ĐỘ — BẤM VÀO DỰ ÁN ĐỂ XÁC NHẬN (${formatDateVN(alert.oldStartDate)}–${formatDateVN(alert.oldEndDate)} → ${formatDateVN(alert.newStartDate)}–${formatDateVN(alert.newEndDate)})`,
-                    recentChangeBy: alert.updatedBy,
-                    recentChangeAt: alert.updatedAt,
-                    seenByUserIds: (p.seenByUserIds ?? []).filter((id) => id !== currentUser.id),
-                  };
-                })}
-                acceptanceRecords={state.acceptanceRecords}
-                initialTab={projectInitialTab}
-                tabSwitchNonce={projectTabNonce}
-                onOpenProject={(pid) => {
-                  openProjectById(pid, { initialTab: 'overview' });
-                }}
-                onOpenProjectAction={(pid, item) => {
-                  const deepLink = buildDeepLinkFromRoleAction(pid, item);
-                  openProjectById(pid, {
-                    initialTab: deepLink.targetTab,
-                    deepLink,
-                  });
-                }}
-                onOpenCreateModal={() => setShowCreateProjectModal(true)}
-                onEditProject={(pid) => setEditingProjectId(pid)}
-                onDeleteProject={(pid) => void handleDeleteProject(pid)}
-                onApproveProjectByDirector={handleApproveProjectByDirector}
-                onClaimProjectAsGdda={handleClaimProjectAsGdda}
-                onRejectProjectAsGdda={handleRejectProjectAsGdda}
-                onAssignGddaOverride={handleAssignGddaOverride}
-                onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
-                onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
-                onAssignQuestSlotUser={assignUserToQuestSlot}
-                onCloseProjectQuest={handleCloseProjectQuest}
-                onStartExecution={handleStartExecution}
-              />
-            </div>
-
-            {/* MOBILE (< 768px) HOME SCREEN: 3-Tab Filter + Compact 4-Info Project Cards + Role-Based Right Vertical Action Rail */}
+          <div className="w-full max-w-5xl mx-auto">
+            {/* UNIFIED MINIMAL HOME SCREEN (Dùng chung cho cả Mobile & PC: 3-Tab Filter + Lưới thẻ 4 dòng gọn 2 cột trên PC + Thanh nút dọc phải theo phân quyền) */}
             {(() => {
               const mobilePendingList = visibleProjectsForUser.filter((p) =>
                 shouldShowProjectInQuestTab(p, currentUser)
@@ -12375,16 +12086,16 @@ export default function App() {
               return (
                 <div
                   data-testid="mobile-home-view"
-                  className={`md:hidden px-3 pt-3 pb-6 space-y-3 ${
-                    hasMobileRightRail ? 'pr-16' : 'pr-3'
+                  className={`px-3 pt-3 pb-6 md:px-6 md:pt-5 md:pb-10 space-y-3 md:space-y-4 ${
+                    hasMobileRightRail ? 'pr-16 md:pr-24' : 'pr-3 md:pr-6'
                   }`}
                 >
                   {/* 3-Tab Horizontal Filter Bar + Quick Create (+) */}
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2 md:gap-3">
                     <div
                       role="tablist"
                       aria-label="Lọc dự án theo trạng thái"
-                      className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-200/80 border border-slate-300/70"
+                      className="flex-1 grid grid-cols-3 gap-1 md:gap-1.5 p-1 md:p-1.5 rounded-xl bg-slate-200/80 border border-slate-300/70"
                     >
                       {mobileTabs.map((t) => {
                         const isSelected = mobileProjectTab === t.id;
@@ -12396,7 +12107,7 @@ export default function App() {
                             aria-selected={isSelected}
                             data-testid={`mobile-home-tab-${t.id}`}
                             onClick={() => setMobileProjectTab(t.id)}
-                            className={`relative py-2 px-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            className={`relative py-2 md:py-2.5 px-1 md:px-3 rounded-lg text-[11px] md:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
                               isSelected
                                 ? 'bg-slate-900 text-white shadow-sm'
                                 : 'text-slate-700 hover:bg-white/70'
@@ -12404,14 +12115,14 @@ export default function App() {
                           >
                             <span>{t.label}</span>
                             <span
-                              className={`text-[10px] font-bold tabular-nums ${
+                              className={`text-[10px] md:text-xs font-bold tabular-nums ${
                                 isSelected ? 'text-slate-300' : 'text-slate-500'
                               }`}
                             >
                               ({t.count})
                             </span>
                             {t.alertCount > 0 && (
-                              <span className="absolute -top-1.5 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
+                              <span className="absolute -top-1.5 -right-1 min-w-[16px] h-[16px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[9px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
                                 {t.alertCount > 99 ? '99+' : t.alertCount}
                               </span>
                             )}
@@ -12426,14 +12137,14 @@ export default function App() {
                         onClick={() => setShowCreateProjectModal(true)}
                         title="Tạo dự án mới"
                         aria-label="Tạo dự án mới"
-                        className="w-10 h-10 shrink-0 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md active:scale-95 transition-transform cursor-pointer"
+                        className="w-10 h-10 md:w-12 md:h-12 shrink-0 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md active:scale-95 transition-transform cursor-pointer"
                       >
-                        <Plus className="w-5 h-5 stroke-[2.5]" />
+                        <Plus className="w-5 h-5 md:w-6 md:h-6 stroke-[2.5]" />
                       </button>
                     )}
                   </div>
 
-                  {/* Launch Order Banner (giữ nguyên thông báo Lệnh khởi công trên Mobile) */}
+                  {/* Launch Order Banner */}
                   <LaunchOrderBanner
                     projects={state.projects}
                     currentUser={currentUser}
@@ -12443,18 +12154,18 @@ export default function App() {
                     }}
                   />
 
-                  {/* Compact 4-Info Mobile Project Cards */}
+                  {/* Compact 4-Info Project Cards (1 cột trên Mobile, 2 cột thoáng mắt trên PC) */}
                   {activeMobileProjects.length === 0 ? (
-                    <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
-                      <p className="text-sm font-bold text-slate-700">
+                    <div className="rounded-xl border border-slate-200 bg-white p-8 md:p-12 text-center">
+                      <p className="text-sm md:text-base font-bold text-slate-700">
                         Không có dự án nào ở mục này
                       </p>
-                      <p className="text-xs text-slate-500 mt-1">
+                      <p className="text-xs md:text-sm text-slate-500 mt-1">
                         Chuyển tab phía trên để xem các dự án khác.
                       </p>
                     </div>
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-4">
                       {activeMobileProjects.map((p) => {
                         const roleAlerts = getFlatRoleActionItemsForProject(
                           p,
@@ -12498,7 +12209,7 @@ export default function App() {
                                 openProjectById(p.id, { initialTab: 'overview' });
                               }
                             }}
-                            className={`relative rounded-xl border bg-white p-3.5 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2 ${
+                            className={`relative rounded-xl border bg-white p-3.5 md:p-5 shadow-sm hover:shadow-md hover:border-blue-300 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between space-y-2 md:space-y-2.5 ${
                               hasScheduleAlert
                                 ? 'border-rose-400 ring-1 ring-rose-300'
                                 : 'border-slate-200/90'
@@ -12507,7 +12218,7 @@ export default function App() {
                             {totalCardAlerts > 0 && (
                               <span
                                 data-testid={`mobile-project-card-badge-${p.id}`}
-                                className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                                className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                               >
                                 {totalCardAlerts > 99 ? '99+' : totalCardAlerts}
                               </span>
@@ -12515,17 +12226,17 @@ export default function App() {
 
                             {/* 1. Tên dự án + Mã/CĐT */}
                             <div className="pr-3">
-                              <h2 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2">
+                              <h2 className="text-sm md:text-base font-extrabold text-slate-900 leading-snug line-clamp-2">
                                 {p.name}
                               </h2>
-                              <p className="text-[11px] font-semibold text-slate-500 truncate mt-0.5">
+                              <p className="text-[11px] md:text-xs font-semibold text-slate-500 truncate mt-0.5">
                                 {p.code}
                                 {p.client ? ` · ${p.client}` : ''}
                               </p>
                             </div>
 
                             {/* 2. PIC */}
-                            <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center justify-between gap-2 text-xs md:text-sm">
                               <span className="text-slate-500 font-semibold">PIC:</span>
                               <span className="font-bold text-slate-800 truncate">
                                 {leadPmName}
@@ -12534,7 +12245,7 @@ export default function App() {
 
                             {/* 3. Tiến độ: dd/mm/yy - dd/mm/yy + % */}
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center justify-between gap-2 text-xs md:text-sm">
                                 <span className="text-slate-500 font-semibold">Tiến độ:</span>
                                 <span className="font-semibold text-slate-700 tabular-nums">
                                   {formatDateCompactShortVN(p.startDate)} –{' '}
@@ -12542,7 +12253,7 @@ export default function App() {
                                   <strong className="text-slate-900">{progressPct}%</strong>
                                 </span>
                               </div>
-                              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
                                 <div
                                   className={`h-full rounded-full ${
                                     p.stage === 'COMPLETED' ? 'bg-emerald-500' : 'bg-blue-600'
@@ -12554,7 +12265,7 @@ export default function App() {
 
                             {/* 4. Giá trị Hợp đồng (chỉ hiển thị cho role có quyền xem tổng tài chính) */}
                             {canSeeContractVal && (
-                              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-xs">
+                              <div className="flex items-center justify-between gap-2 pt-1.5 md:pt-2 border-t border-slate-100 text-xs md:text-sm">
                                 <span className="text-slate-500 font-semibold">Giá trị HĐ:</span>
                                 <span className="font-extrabold text-blue-800 tabular-nums">
                                   {formatVND(contractVal)}
@@ -12563,7 +12274,7 @@ export default function App() {
                             )}
 
                             {hasScheduleAlert && (
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-extrabold text-rose-700">
+                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] md:text-xs font-extrabold text-rose-700">
                                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                 <span className="truncate">
                                   Vừa đổi lịch khởi công — chạm để xác nhận
@@ -12576,12 +12287,12 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Role-Based Fixed Right Vertical Action Rail (Ẩn hoàn toàn nếu tài khoản không có nút phụ nào) */}
+                  {/* Role-Based Fixed Right Vertical Action Rail (Phóng to 64x64px trên PC, ẩn hoàn toàn nếu tài khoản không có nút phụ nào) */}
                   {hasMobileRightRail && (
                     <aside
                       aria-label="Chức năng nhanh theo phân quyền"
                       data-testid="mobile-home-right-rail"
-                      className="no-print fixed right-1.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-2 px-1 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+                      className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
                     >
                       {mobileHomeRailItems.map((item) => {
                         const ItemIcon = item.icon;
@@ -12593,16 +12304,16 @@ export default function App() {
                             onClick={item.onClick}
                             title={item.label}
                             aria-label={item.label}
-                            className="relative w-11 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform cursor-pointer shadow-sm"
+                            className="relative w-11 h-11 md:w-16 md:h-16 rounded-xl md:rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 md:gap-1 active:scale-95 transition-transform cursor-pointer shadow-sm"
                           >
-                            <ItemIcon className="w-4 h-4 text-amber-200 shrink-0" />
-                            <span className="text-[8px] font-bold leading-none text-slate-100 max-w-[40px] truncate">
+                            <ItemIcon className="w-4 h-4 md:w-6 md:h-6 text-amber-200 shrink-0" />
+                            <span className="text-[8px] md:text-xs font-bold md:font-semibold leading-none text-slate-100 max-w-[40px] md:max-w-[58px] truncate">
                               {item.label}
                             </span>
                             {item.badge > 0 && (
                               <span
                                 data-testid={`mobile-home-rail-badge-${item.id}`}
-                                className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                                className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                               >
                                 {item.badge > 99 ? '99+' : item.badge}
                               </span>
@@ -12712,18 +12423,7 @@ export default function App() {
         )}
       </main>
 
-      {/* 5. DESKTOP BOTTOM ACTION HUD (Giữ nguyên Desktop >= 768px, ẩn trên Mobile để tránh chật chội) */}
-      {!selectedProject && !showGlobalContractHub && !showAiTraining && !showStandaloneDocCheck && (
-        <div className="hidden md:block">
-          <HudBottomActionBar
-            currentUser={currentUser}
-            priorityTasks={globalPriorityTasks}
-            onOpenCreateProject={() => setShowCreateProjectModal(true)}
-            onOpenWarehouse={() => handleOpenGlobalPopup('warehouse')}
-            onExecuteTask={handleExecuteGlobalTask}
-          />
-        </div>
-      )}
+      {/* Đã loại bỏ HudBottomActionBar cũ của PC để dùng chung 1 giao diện gọn tối giản duy nhất */}
 
       {/* Mandatory First-Login Password Change Pop-up (Internal Staff Only — never force Client PIN change) */}
       {currentUser.isFirstLogin && !isExternalPartner(currentUser) && (
