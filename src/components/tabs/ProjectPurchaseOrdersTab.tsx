@@ -1640,42 +1640,42 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   return (
     <div className="space-y-3" data-testid="project-purchase-orders-tab">
       {/* 1. STICKY DARK HEADER + LARGE EMBOSSED SQUARE BACK BUTTON + 3 HORIZONTAL TABS WITH RED BADGES */}
-      <div className="no-print sticky top-0 z-30 -mx-1 sm:mx-0 rounded-none sm:rounded-2xl overflow-hidden border border-slate-800 shadow-md bg-slate-900">
+      <div className="no-print sticky top-14 md:top-16 z-30 -mx-1 sm:mx-0 rounded-none sm:rounded-2xl overflow-hidden border border-slate-800 shadow-md bg-slate-900">
         {/* Top dark bar */}
-        <div className="px-2.5 sm:px-4 py-2.5 flex items-center justify-between gap-2 text-white">
+        <div className="px-2.5 sm:px-4 md:px-5 py-2.5 md:py-3 flex items-center justify-between gap-2 md:gap-4 text-white">
           <button
             type="button"
             data-testid="po-header-back-btn"
             onClick={handleBackHeaderClick}
             aria-label="Quay lại"
             title="Quay lại"
-            className="w-11 h-11 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 active:scale-95 border border-white/25 shadow-[0_2px_0_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.2)] flex items-center justify-center text-white shrink-0 cursor-pointer transition-all"
+            className="w-11 h-11 md:w-12 md:h-12 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 active:scale-95 border-2 border-slate-400/70 shadow-[0_2px_0_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.25)] flex items-center justify-center text-amber-200 shrink-0 cursor-pointer transition-all"
           >
-            <ChevronLeft className="w-6 h-6 stroke-[2.75]" />
+            <ChevronLeft className="w-6 h-6 md:w-7 md:h-7 stroke-[2.75]" />
           </button>
 
           <div className="flex-1 text-center min-w-0 px-1">
-            <h3 className="text-sm sm:text-base font-extrabold tracking-wide uppercase text-white truncate">
+            <h3 className="text-sm sm:text-base md:text-lg font-extrabold tracking-wide uppercase text-white truncate">
               ĐẶT HÀNG PO
             </h3>
-            <p className="text-[10px] sm:text-[11px] text-slate-300 truncate">
+            <p className="text-[10px] sm:text-xs text-slate-300 truncate">
               {project.name}
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
             <button
               type="button"
               data-testid="po-toggle-list-view-btn"
               onClick={() => setShowFullListView((v) => !v)}
               title={showFullListView ? 'Quay lại Biểu mẫu trực tiếp' : 'Xem bảng danh sách tất cả PO'}
-              className={`inline-flex items-center justify-center gap-1 h-10 px-2.5 sm:px-3 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
+              className={`inline-flex items-center justify-center gap-1.5 h-10 md:h-11 px-2.5 sm:px-3 md:px-4 rounded-xl border text-[11px] md:text-xs font-bold cursor-pointer transition-colors ${
                 showFullListView
                   ? 'bg-blue-600 border-blue-400 text-white'
                   : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
               }`}
             >
-              <ListFilter className="w-3.5 h-3.5" />
+              <ListFilter className="w-3.5 h-3.5 md:w-4 md:h-4" />
               <span className="hidden sm:inline">
                 {showFullListView ? 'Biểu mẫu 3 Tab' : `Danh sách (${activeNonCancelledPos.length})`}
               </span>
@@ -1685,7 +1685,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 type="button"
                 data-testid="jump-to-kt02-btn"
                 onClick={onJumpToExpensesTab}
-                className="hidden md:inline-flex items-center justify-center gap-1 h-10 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center justify-center gap-1 h-11 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 <span>Bảng KT-02</span>
               </button>
@@ -1694,7 +1694,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </div>
 
         {/* 3 Horizontal Navigation Tabs with Red Circular Numeric Badges */}
-        <div className="grid grid-cols-3 bg-slate-950/80 border-t border-slate-800 p-1.5 gap-1.5">
+        <div className="grid grid-cols-3 bg-slate-950/80 border-t border-slate-800 p-1.5 md:p-2 gap-1.5 md:gap-2">
           {(
             [
               { id: 'PO' as const, label: 'ĐẶT HÀNG PO', badge: pendingPoTabCount },
@@ -1712,7 +1712,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   setShowFullListView(false);
                   setThreeTabMode(tab.id);
                 }}
-                className={`relative flex items-center justify-center py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold tracking-wide transition-all cursor-pointer ${
+                className={`relative flex items-center justify-center py-2.5 md:py-3 px-2 md:px-4 rounded-xl text-[11px] sm:text-xs md:text-sm font-extrabold tracking-wide transition-all cursor-pointer ${
                   isActive
                     ? 'bg-white text-slate-950 shadow-sm'
                     : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1722,7 +1722,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 {tab.badge > 0 && (
                   <span
                     data-testid={`po-tab-badge-${tab.id.toLowerCase()}`}
-                    className="absolute -top-1 -right-0.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm"
+                    className="absolute -top-1 -right-0.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm"
                   >
                     {tab.badge}
                   </span>
