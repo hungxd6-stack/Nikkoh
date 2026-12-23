@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   Ban,
+  Calendar,
   Check,
+  CheckCircle2,
   ChevronLeft,
   Circle,
   Clock,
+  FileSignature,
   FileText,
   ListFilter,
   Pencil,
@@ -40,7 +45,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../../types/nikkoh';
-import { formatVND } from '../../utils/formatters';
+import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canApproveSiteAdvance,
   canCreateFieldPoProposal,
@@ -1544,8 +1549,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     );
   };
 
-  // ── 3-TAB DOCUMENT-CENTRIC PO WORKFLOW STATE (ĐẶT HÀNG PO -> HỢP ĐỒNG -> ĐNTT) ──
+  // ── 3-TAB CARD-GRID-FIRST WORKFLOW STATE (Lưới Thẻ Nhiều Màu Sắc -> Bấm vào Thẻ mới mở Form A4 chuẩn) ──
   const [threeTabMode, setThreeTabMode] = useState<'PO' | 'CONTRACT' | 'DNTT'>('PO');
+  const [openedFormMode, setOpenedFormMode] = useState<'NONE' | 'PO' | 'CONTRACT' | 'DNTT'>('NONE');
   const [showFullListView, setShowFullListView] = useState<boolean>(false);
   const [directSelectedPoId, setDirectSelectedPoId] = useState<string | null>(() => {
     const firstActive = (project.purchaseOrders ?? []).find((p) => p.status !== 'CANCELLED');
@@ -1710,7 +1716,28 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [paymentRequests, pos]
   );
 
-  // Payment requests belonging to the currently selected PO (Tab 3 ĐNTT)
+  // All active payment requests across the project for Tab 3 ĐNTT card grid (unpaid/due first)
+  const allActiveDnttCards = useMemo(() => {
+    const poMap = new Map<string, PurchaseOrder>();
+    for (const p of activeNonCancelledPos) {
+      poMap.set(p.id, p);
+    }
+    return paymentRequests
+      .map((pr) => {
+        const linkedPo = poMap.get(pr.poId);
+        if (!linkedPo) return null;
+        return { pr, linkedPo };
+      })
+      .filter((entry): entry is { pr: PaymentRequest; linkedPo: PurchaseOrder } => entry !== null)
+      .sort((a, b) => {
+        const aPaid = a.pr.status === 'PAID' ? 1 : 0;
+        const bPaid = b.pr.status === 'PAID' ? 1 : 0;
+        if (aPaid !== bPaid) return aPaid - bPaid;
+        return (b.pr.requestDate || '').localeCompare(a.pr.requestDate || '');
+      });
+  }, [paymentRequests, activeNonCancelledPos]);
+
+  // Payment requests belonging to the currently selected PO (when ĐNTT A4 Form is opened)
   const directPoDntts = useMemo(() => {
     if (!directActivePo) return [];
     return paymentRequests.filter((pr) => pr.poId === directActivePo.id);
@@ -1728,6 +1755,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const handleAcceptIncomingRequest = (req: (typeof incomingPoRequests)[number]) => {
     setShowFullListView(false);
     setThreeTabMode('PO');
+    setOpenedFormMode('PO');
     if (req.kind === 'CONTRACTOR' && req.contractor) {
       setDirectIsCreatingNew(true);
       setDirectPrefillContractor(req.contractor);
@@ -1747,87 +1775,28 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     setDismissedRequestPopupIds((prev) => (prev.includes(req.key) ? prev : [...prev, req.key]));
   };
 
-  const handleBackHeaderClick = () => {
-    if (showFullListView) {
-      setShowFullListView(false);
-      return;
-    }
-    if (threeTabMode !== 'PO') {
-      setThreeTabMode('PO');
-      return;
-    }
-    if (directIsCreatingNew && activeNonCancelledPos.length > 0) {
-      setDirectIsCreatingNew(false);
-      setDirectPrefillContractor(null);
-      setDirectPrefillProposal(null);
-      setDirectSelectedPoId(activeNonCancelledPos[0].id);
-      return;
-    }
-    if (onJumpToExpensesTab) {
-      onJumpToExpensesTab();
-      return;
-    }
-    window.history.back();
+  const handleCloseOpenedForm = () => {
+    setOpenedFormMode('NONE');
+    setDirectIsCreatingNew(false);
+    setDirectPrefillContractor(null);
+    setDirectPrefillProposal(null);
+  };
+
+  // Visual theme helper for PO / Contract / ĐNTT cards
+  const getPoExecutionProgress = (targetPo: PurchaseOrder, paidPct: number): number => {
+    if (isPoSettledOrCancelled(targetPo, paymentRequests) || paidPct >= 100) return 100;
+    if (paidPct > 0) return Math.min(95, Math.max(40, paidPct));
+    if (targetPo.directorApproval) return 55;
+    if (isPoSubmittedForApproval(targetPo)) return 30;
+    return 15;
   };
 
   return (
     <div className="space-y-3" data-testid="project-purchase-orders-tab">
-      {/* 1. STICKY DARK HEADER + LARGE EMBOSSED SQUARE BACK BUTTON + 3 HORIZONTAL TABS WITH RED BADGES */}
-      <div className="no-print sticky top-14 md:top-16 z-30 -mx-1 sm:mx-0 rounded-none sm:rounded-2xl overflow-hidden border border-slate-800 shadow-md bg-slate-900">
-        {/* Top dark bar */}
-        <div className="px-2.5 sm:px-4 md:px-5 py-2.5 md:py-3 flex items-center justify-between gap-2 md:gap-4 text-white">
-          <button
-            type="button"
-            data-testid="po-header-back-btn"
-            onClick={handleBackHeaderClick}
-            aria-label="Quay lại"
-            title="Quay lại"
-            className="w-11 h-11 md:w-12 md:h-12 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 active:scale-95 border-2 border-slate-400/70 shadow-[0_2px_0_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.25)] flex items-center justify-center text-amber-200 shrink-0 cursor-pointer transition-all"
-          >
-            <ChevronLeft className="w-6 h-6 md:w-7 md:h-7 stroke-[2.75]" />
-          </button>
-
-          <div className="flex-1 text-center min-w-0 px-1">
-            <h3 className="text-sm sm:text-base md:text-lg font-extrabold tracking-wide uppercase text-white truncate">
-              ĐẶT HÀNG PO
-            </h3>
-            <p className="text-[10px] sm:text-xs text-slate-300 truncate">
-              {project.name}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="po-toggle-list-view-btn"
-              onClick={() => setShowFullListView((v) => !v)}
-              title={showFullListView ? 'Quay lại Biểu mẫu trực tiếp' : 'Xem bảng danh sách tất cả PO'}
-              className={`inline-flex items-center justify-center gap-1.5 h-10 md:h-11 px-2.5 sm:px-3 md:px-4 rounded-xl border text-[11px] md:text-xs font-bold cursor-pointer transition-colors ${
-                showFullListView
-                  ? 'bg-blue-600 border-blue-400 text-white'
-                  : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
-              }`}
-            >
-              <ListFilter className="w-3.5 h-3.5 md:w-4 md:h-4" />
-              <span className="hidden sm:inline">
-                {showFullListView ? 'Biểu mẫu 3 Tab' : `Danh sách (${activeNonCancelledPos.length})`}
-              </span>
-            </button>
-            {(roleGroup === 'MANAGEMENT' || roleGroup === 'ACCOUNTANT') && onJumpToExpensesTab && (
-              <button
-                type="button"
-                data-testid="jump-to-kt02-btn"
-                onClick={onJumpToExpensesTab}
-                className="hidden md:inline-flex items-center justify-center gap-1 h-11 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-bold cursor-pointer whitespace-nowrap"
-              >
-                <span>Bảng KT-02</span>
-              </button>
-            )}
-          </div>
-        </div>
-
+      {/* 1. CLEAN STICKY 3-TAB BAR WITH RED BADGES (Dùng chung duy nhất thanh Header tối trên cùng của ProjectDetailWorkspace) */}
+      <div className="no-print sticky top-14 md:top-16 z-30 rounded-2xl overflow-hidden border border-slate-800 shadow-md bg-slate-900">
         {/* 3 Horizontal Navigation Tabs with Red Circular Numeric Badges */}
-        <div className="grid grid-cols-3 bg-slate-950/80 border-t border-slate-800 p-1.5 md:p-2 gap-1.5 md:gap-2">
+        <div className="grid grid-cols-3 bg-slate-950/90 p-1.5 md:p-2 gap-1.5 md:gap-2">
           {(
             [
               { id: 'PO' as const, label: 'ĐẶT HÀNG PO', badge: pendingPoTabCount },
@@ -1844,6 +1813,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 onClick={() => {
                   setShowFullListView(false);
                   setThreeTabMode(tab.id);
+                  setOpenedFormMode('NONE');
+                  setDirectIsCreatingNew(false);
                 }}
                 className={`relative flex items-center justify-center py-2.5 md:py-3 px-2 md:px-4 rounded-xl text-[11px] sm:text-xs md:text-sm font-extrabold tracking-wide transition-all cursor-pointer ${
                   isActive
@@ -1863,6 +1834,55 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               </button>
             );
           })}
+        </div>
+
+        {/* Compact Action Bar: Tổng số hồ sơ + Nút Tạo PO mới + Nút Danh sách tổng hợp */}
+        <div className="px-2.5 sm:px-3.5 py-1.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-2 text-white">
+          <span className="text-[11px] md:text-xs font-semibold text-slate-300 truncate">
+            {threeTabMode === 'PO'
+              ? `${activeNonCancelledPos.length} thẻ PO`
+              : threeTabMode === 'CONTRACT'
+              ? `${activeNonCancelledPos.length} thẻ Hợp đồng`
+              : `${allActiveDnttCards.length} phiếu ĐNTT`}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canStrictEditOrDeletePo && (
+              <button
+                type="button"
+                data-testid="po-direct-new-btn"
+                onClick={() => {
+                  setShowFullListView(false);
+                  setThreeTabMode('PO');
+                  setDirectIsCreatingNew(true);
+                  setDirectPrefillContractor(null);
+                  setDirectPrefillProposal(null);
+                  setDirectSelectedPoId(null);
+                  setOpenedFormMode('PO');
+                }}
+                className="inline-flex items-center justify-center gap-1 h-8 px-2.5 md:px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] md:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Tạo PO mới</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="po-toggle-list-view-btn"
+              onClick={() => {
+                setShowFullListView((v) => !v);
+                setOpenedFormMode('NONE');
+              }}
+              title={showFullListView ? 'Quay lại Lưới thẻ 3 Tab' : 'Xem bảng danh sách tổng hợp'}
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 md:px-3 rounded-lg border text-[11px] md:text-xs font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                showFullListView
+                  ? 'bg-blue-600 border-blue-400 text-white'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5" />
+              <span>{showFullListView ? 'Lưới thẻ' : 'Bảng quản lý'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1887,11 +1907,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </div>
       )}
 
-      {/* 2. ACTIVE 3-TAB DIRECT DOCUMENT WORKSPACE (Default Primary View on Mobile & PC) */}
+      {/* 2. ACTIVE 3-TAB CARD-GRID-FIRST WORKSPACE (Mặc định hiện Lưới Thẻ nhiều màu sắc -> Bấm vào thẻ mới mở Form A4 chuẩn) */}
       {!showFullListView && (
         <div className="space-y-3">
-          {/* Incoming PO Request Pop-up Banner on Tab 1 */}
-          {threeTabMode === 'PO' && activePopupRequest && (
+          {/* Incoming PO Request Pop-up Banner on Tab 1 (chỉ hiện ở màn lưới thẻ) */}
+          {openedFormMode === 'NONE' && threeTabMode === 'PO' && activePopupRequest && (
             <div
               data-testid="po-incoming-request-popup"
               className="no-print rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-50 via-white to-amber-50 p-3.5 sm:p-4 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -1941,463 +1961,882 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           )}
 
           {/* Waiting Queue Compact Strip when user clicked "Chờ" */}
-          {threeTabMode === 'PO' && !activePopupRequest && incomingPoRequests.length > 0 && (
-            <div className="no-print rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-700">
-                Hàng đợi chờ lập PO ({incomingPoRequests.length} yêu cầu):
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {incomingPoRequests.map((req) => (
-                  <button
-                    key={req.key}
-                    type="button"
-                    onClick={() => handleAcceptIncomingRequest(req)}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:border-rose-400 text-[11px] font-bold text-slate-800 cursor-pointer"
-                  >
-                    + {req.partnerName}{' '}
-                    <span className="font-extrabold text-blue-700 tabular-nums">
-                      ({formatVndCard(req.amount)})
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Standardized 3-Tab PO / Contract / ĐNTT Cards Grid */}
-          <div
-            data-testid="po-3tab-cards-grid"
-            className="no-print space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
-                {threeTabMode === 'PO'
-                  ? `Danh sách thẻ PO (${activeNonCancelledPos.length})`
-                  : threeTabMode === 'CONTRACT'
-                  ? `Danh sách thẻ Hợp đồng (${activeNonCancelledPos.length})`
-                  : `Chọn hồ sơ PO / Hợp đồng cho ĐNTT (${activeNonCancelledPos.length})`}
-              </span>
-              {canStrictEditOrDeletePo && (
-                <button
-                  type="button"
-                  data-testid="po-direct-new-btn"
-                  onClick={() => {
-                    setThreeTabMode('PO');
-                    setDirectIsCreatingNew(true);
-                    setDirectPrefillContractor(null);
-                    setDirectPrefillProposal(null);
-                    setDirectSelectedPoId(null);
-                  }}
-                  className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
-                    directIsCreatingNew && threeTabMode === 'PO'
-                      ? 'bg-blue-700 text-white shadow-sm'
-                      : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
-                  }`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Tạo PO mới</span>
-                </button>
-              )}
-            </div>
-
-            {activeNonCancelledPos.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {activeNonCancelledPos.map((item) => {
-                  const isSelected = !directIsCreatingNew && directActivePo?.id === item.id;
-                  const needsContract = pendingContractPos.some((p) => p.id === item.id);
-                  const itemUnpaidDntts = paymentRequests.filter(
-                    (pr) => pr.poId === item.id && pr.status !== 'PAID'
-                  ).length;
-                  const cardFin = getPoCardFinancials(item);
-                  const primaryLabel =
-                    threeTabMode === 'CONTRACT'
-                      ? 'Giá trị Hợp đồng'
-                      : threeTabMode === 'DNTT'
-                      ? 'Tổng giá trị PO / HĐ'
-                      : 'Giá trị PO';
-                  const secondaryCode =
-                    threeTabMode === 'CONTRACT'
-                      ? item.contractNumber || item.poNumber
-                      : item.poNumber;
-
-                  return (
+          {openedFormMode === 'NONE' &&
+            threeTabMode === 'PO' &&
+            !activePopupRequest &&
+            incomingPoRequests.length > 0 && (
+              <div className="no-print rounded-xl border border-rose-200 bg-rose-50/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-rose-800">
+                  Hàng đợi chờ lập PO ({incomingPoRequests.length} yêu cầu):
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {incomingPoRequests.map((req) => (
                     <button
-                      key={item.id}
+                      key={req.key}
                       type="button"
-                      data-testid={`po-tab-card-${item.id}`}
-                      onClick={() => {
-                        setDirectIsCreatingNew(false);
-                        setDirectPrefillContractor(null);
-                        setDirectPrefillProposal(null);
-                        setDirectSelectedPoId(item.id);
-                        setDirectSelectedDnttId(null);
-                      }}
-                      className={`w-full text-left rounded-2xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
-                        isSelected
-                          ? 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-md'
-                          : 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-sm'
-                      }`}
+                      onClick={() => handleAcceptIncomingRequest(req)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:border-rose-400 text-[11px] font-bold text-slate-800 cursor-pointer"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                              {item.partnerName}
-                            </span>
-                            {((threeTabMode === 'CONTRACT' && needsContract) ||
-                              (threeTabMode === 'DNTT' && itemUnpaidDntts > 0)) && (
-                              <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
-                            )}
-                          </div>
-                          <p className="text-[11px] font-semibold text-slate-500 tabular-nums truncate mt-0.5">
-                            {secondaryCode}
-                          </p>
-                        </div>
-                        {isSelected && (
-                          <span className="shrink-0 px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
-                            Đang mở
-                          </span>
-                        )}
-                      </div>
-
-                      <CardMoneySummary
-                        primaryLabel={primaryLabel}
-                        totalAmount={cardFin.totalAmount}
-                        paidAmount={cardFin.paidAmount}
-                        remainingAmount={cardFin.remainingAmount}
-                        isDue={cardFin.isDue}
-                      />
+                      + {req.partnerName}{' '}
+                      <span className="font-extrabold text-blue-700 tabular-nums">
+                        ({formatVndCard(req.amount)})
+                      </span>
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
             )}
-          </div>
 
-          {/* TAB 1 CONTENT: Direct Inline-Editable Official Nikkoh PO A4 Form */}
-          {threeTabMode === 'PO' && (
-            <EditablePoA4Sheet
-              project={project}
-              po={directActivePo}
-              prefillContractor={directPrefillContractor}
-              prefillProposal={directPrefillProposal}
-              currentUser={currentUser}
-              users={users}
-              partnerDirectory={partnerDirectory}
-              companyLogoUrl={companyLogoUrl}
-              canEdit={canStrictEditOrDeletePo || canManage}
-              onSavePo={async (payload) => {
-                if (!onUpsertPurchaseOrder) {
-                  return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
-                }
-                const res = await onUpsertPurchaseOrder(project.id, payload);
-                if (res.ok && res.purchaseOrder) {
-                  setDirectIsCreatingNew(false);
-                  setDirectPrefillContractor(null);
-                  setDirectPrefillProposal(null);
-                  setDirectSelectedPoId(res.purchaseOrder.id);
-                }
-                return res;
-              }}
-              onCompletePo={
-                onCompletePurchaseOrder
-                  ? (poId) => onCompletePurchaseOrder(project.id, poId)
-                  : undefined
-              }
-              onApprovePoTier={
-                onApprovePurchaseOrderTier
-                  ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
-                  : undefined
-              }
-              onGoToContractTab={(poId) => {
-                setDirectIsCreatingNew(false);
-                setDirectSelectedPoId(poId);
-                setThreeTabMode('CONTRACT');
-              }}
-            />
-          )}
+          {/* ==================================================================== */}
+          {/* MODE A: COLORFUL CARD GRIDS (DEFAULT VIEW — CHƯA MỞ FORM GIẤY TRẮNG) */}
+          {/* ==================================================================== */}
+          {openedFormMode === 'NONE' && (
+            <div data-testid="po-3tab-cards-grid" className="no-print space-y-3">
+              {/* TAB 1 GRID: ĐẶT HÀNG PO */}
+              {threeTabMode === 'PO' &&
+                (activeNonCancelledPos.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-3">
+                    <FileText className="w-10 h-10 text-slate-300 mx-auto" />
+                    <p className="text-sm md:text-base font-extrabold text-slate-800">
+                      Chưa có đơn đặt hàng (PO) nào trong dự án
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Bấm nút &ldquo;+ Tạo PO mới&rdquo; để lập đơn đặt hàng chuẩn Nikkoh.
+                    </p>
+                    {canStrictEditOrDeletePo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDirectIsCreatingNew(true);
+                          setDirectSelectedPoId(null);
+                          setOpenedFormMode('PO');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold cursor-pointer shadow-sm"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Tạo PO mới</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {activeNonCancelledPos.map((item) => {
+                      const cardFin = getPoCardFinancials(item);
+                      const paidPct =
+                        cardFin.totalAmount > 0
+                          ? Math.min(
+                              100,
+                              Math.round((cardFin.paidAmount / cardFin.totalAmount) * 100)
+                            )
+                          : 0;
+                      const isAddendum =
+                        Boolean(item.isAddendum) || Boolean(item.parentPoId);
+                      const isCompleted =
+                        isPoSettledOrCancelled(item, paymentRequests) ||
+                        (cardFin.totalAmount > 0 && cardFin.remainingAmount === 0);
+                      const isOverdue =
+                        !isCompleted &&
+                        (cardFin.isDue ||
+                          (Boolean(item.endDate) && item.endDate! < todayIsoStr));
+                      const isPendingApproval =
+                        !isCompleted && !item.directorApproval;
+                      const execPct = getPoExecutionProgress(item, paidPct);
 
-          {/* TAB 2 CONTENT: Contract Template Direct Editor OR Drag & Drop AI Scan -> Auto-Transfer to Tab 3 ĐNTT */}
-          {threeTabMode === 'CONTRACT' && (
-            <ContractTabWorkspace
-              project={project}
-              po={directActivePo}
-              pendingContractPos={pendingContractPos}
-              onSelectPo={(poId) => {
-                setDirectIsCreatingNew(false);
-                setDirectSelectedPoId(poId);
-              }}
-              currentUser={currentUser}
-              canManage={canStrictEditOrDeletePo || canManage}
-              onSaveContract={async (poId, updates) => {
-                if (!onUpdateLinkedContract) {
-                  return { ok: false, error: 'Chưa kết nối thao tác lưu Hợp đồng.' };
-                }
-                return onUpdateLinkedContract(project.id, poId, updates);
-              }}
-              onCompleteContract={async (poId) => {
-                if (!onCompleteLinkedContract) {
-                  return { ok: false, error: 'Chưa kết nối thao tác hoàn tất Hợp đồng.' };
-                }
-                return onCompleteLinkedContract(project.id, poId);
-              }}
-              onSkipContract={
-                onSkipLinkedContract
-                  ? (poId) => onSkipLinkedContract(project.id, poId)
-                  : undefined
-              }
-              onAccountantApprovePrint={
-                onAccountantApproveContractPrint
-                  ? (poId) => onAccountantApproveContractPrint(project.id, poId)
-                  : undefined
-              }
-              onAccountantReturn={
-                onAccountantReturnContract
-                  ? (poId, reason) => onAccountantReturnContract(project.id, poId, reason)
-                  : undefined
-              }
-              onTransferExtractedToDntt={async (targetPo, extracted) => {
-                // 1) Update contract number on PO if available
-                if (onUpdateLinkedContract && extracted.contractNumber) {
-                  await onUpdateLinkedContract(project.id, targetPo.id, {
-                    contractNumber: extracted.contractNumber,
-                  });
-                }
-                // 2) Locate existing unpaid ĐNTT for this PO, or create one via ad-hoc callback
-                const existingDntt =
-                  paymentRequests.find((pr) => pr.poId === targetPo.id && pr.status !== 'PAID') ??
-                  paymentRequests.find((pr) => pr.poId === targetPo.id);
-                if (existingDntt && onUpsertPaymentRequest) {
-                  const res = await onUpsertPaymentRequest(project.id, existingDntt.id, {
-                    contractNumber: extracted.contractNumber || existingDntt.contractNumber,
-                    partnerName: extracted.partnerName || existingDntt.partnerName,
-                    contractTotalAmount:
-                      extracted.contractTotalAmount || existingDntt.contractTotalAmount,
-                    requestedAmount:
-                      extracted.requestedAmount || existingDntt.requestedAmount,
-                    actualPaymentAmount:
-                      extracted.requestedAmount || existingDntt.actualPaymentAmount,
-                    bankAccountNumber:
-                      extracted.bankAccountNumber || existingDntt.bankAccountNumber,
-                    bankName: extracted.bankName || existingDntt.bankName,
-                    beneficiaryName:
-                      extracted.beneficiaryName || existingDntt.beneficiaryName,
-                    note: extracted.note || existingDntt.note,
-                  });
-                  if (res.ok) {
-                    setDirectSelectedDnttId(existingDntt.id);
-                    setFeedback({
-                      type: 'ok',
-                      text: `Đã tự động điền dữ liệu từ bản scan Hợp đồng & Đề nghị TT vào Phiếu ĐNTT của ${targetPo.partnerName}!`,
-                    });
-                  }
-                  return res;
-                }
-                if (onCreateAdHocPaymentRequest) {
-                  const res = await onCreateAdHocPaymentRequest(project.id, targetPo.id, {
-                    label: `ĐNTT theo hồ sơ thầu phụ (${extracted.contractNumber || targetPo.poNumber})`,
-                    amount: extracted.requestedAmount || computePoFinancials(targetPo).totalAmount,
-                    reason: extracted.note,
-                  });
-                  if (res.ok && res.paymentRequest) {
-                    if (onUpsertPaymentRequest) {
-                      await onUpsertPaymentRequest(project.id, res.paymentRequest.id, {
-                        contractNumber: extracted.contractNumber || targetPo.contractNumber,
-                        partnerName: extracted.partnerName || targetPo.partnerName,
-                        contractTotalAmount:
-                          extracted.contractTotalAmount || computePoFinancials(targetPo).totalAmount,
-                        requestedAmount: extracted.requestedAmount,
-                        actualPaymentAmount: extracted.requestedAmount,
-                        bankAccountNumber: extracted.bankAccountNumber,
-                        bankName: extracted.bankName,
-                        beneficiaryName: extracted.beneficiaryName,
-                        note: extracted.note,
-                      });
-                    }
-                    setDirectSelectedDnttId(res.paymentRequest.id);
-                    setFeedback({
-                      type: 'ok',
-                      text: `Đã tạo và điền tự động Phiếu ĐNTT cho ${targetPo.partnerName}!`,
-                    });
-                  }
-                  return res;
-                }
-                return {
-                  ok: false,
-                  error: 'PO này chưa có đợt ĐNTT — hãy lưu PO có đợt thanh toán trước.',
-                };
-              }}
-              onGoToDnttTab={() => setThreeTabMode('DNTT')}
-            />
-          )}
+                      // Color-coded card top border & status badge
+                      const topBorderClass = isAddendum
+                        ? 'border-t-purple-600'
+                        : isOverdue
+                        ? 'border-t-rose-600'
+                        : isCompleted
+                        ? 'border-t-emerald-600'
+                        : isPendingApproval
+                        ? 'border-t-amber-500'
+                        : 'border-t-blue-600';
 
-          {/* TAB 3 CONTENT: Direct Inline-Editable Official Nikkoh A4 ĐNTT Form & Hard-Copy Print */}
-          {threeTabMode === 'DNTT' && (
-            <div className="space-y-3" data-testid="dntt-tab-workspace">
-              {directActivePo && directPoDntts.length > 0 && activeDirectDntt ? (
-                <>
-                  {/* Standardized ĐNTT Installment Cards */}
-                  <div className="no-print space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
-                        Các đợt Đề nghị thanh toán ({directPoDntts.length} đợt)
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        Sửa trực tiếp trên biểu mẫu A4 bên dưới rồi bấm <strong>Lưu</strong> hoặc{' '}
-                        <strong>In bản cứng</strong>
-                      </span>
-                    </div>
+                      const statusBadge = isOverdue
+                        ? {
+                            label: 'Trễ hạn / Đến hạn TT',
+                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
+                            barCls: 'bg-rose-500',
+                          }
+                        : isCompleted
+                        ? {
+                            label: 'Đã hoàn thành',
+                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                            barCls: 'bg-emerald-500',
+                          }
+                        : isPendingApproval
+                        ? {
+                            label: isPurchaseOrderInPrStage(item, paymentRequests)
+                              ? 'Chờ lập PO'
+                              : 'Chờ duyệt PO',
+                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
+                            barCls: 'bg-amber-500',
+                          }
+                        : {
+                            label: 'Đang thực hiện',
+                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
+                            barCls: 'bg-blue-600',
+                          };
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {directPoDntts.map((pr, idx) => {
-                        const isSel = pr.id === activeDirectDntt.id;
-                        const dnttAmount = pr.actualPaymentAmount || pr.requestedAmount || 0;
-                        const dnttPaid = pr.status === 'PAID' ? dnttAmount : 0;
-                        const dnttRemaining = pr.status === 'PAID' ? 0 : dnttAmount;
-                        const dnttIsDue =
-                          pr.status !== 'PAID' &&
-                          (Boolean(pr.directorApproval) ||
-                            Boolean(pr.accountantSentAt) ||
-                            (Boolean(pr.requestDate) && pr.requestDate <= todayIsoStr));
-
-                        return (
-                          <button
-                            key={pr.id}
-                            type="button"
-                            data-testid={`dntt-card-${pr.id}`}
-                            onClick={() => setDirectSelectedDnttId(pr.id)}
-                            className={`w-full text-left rounded-2xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
-                              isSel
-                                ? 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-md'
-                                : 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-sm'
-                            }`}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                                  Đợt {idx + 1} · {pr.installmentLabel || pr.requestNumber}
-                                </p>
-                                <p className="text-[11px] font-semibold text-slate-500 tabular-nums truncate mt-0.5">
-                                  {pr.requestNumber}
-                                </p>
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`po-tab-card-${item.id}`}
+                          onClick={() => {
+                            setDirectIsCreatingNew(false);
+                            setDirectPrefillContractor(null);
+                            setDirectPrefillProposal(null);
+                            setDirectSelectedPoId(item.id);
+                            setDirectSelectedDnttId(null);
+                            setOpenedFormMode('PO');
+                          }}
+                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                        >
+                          <div className="space-y-2.5">
+                            {/* Top Row: PO Code + PO Gốc / ✨ PO PHÁT SINH + Status */}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-[11px] font-extrabold font-mono text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
+                                  {item.poNumber}
+                                </span>
+                                {isAddendum ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold tracking-wide">
+                                    <Sparkles className="w-3 h-3 shrink-0" />
+                                    <span>PO PHÁT SINH</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                    PO Gốc
+                                  </span>
+                                )}
                               </div>
                               <span
-                                className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                  pr.status === 'PAID'
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : dnttIsDue
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
-                                }`}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${statusBadge.cls}`}
                               >
-                                {pr.status === 'PAID'
-                                  ? 'Đã thanh toán'
-                                  : dnttIsDue
-                                  ? 'Đến hạn TT'
-                                  : 'Chờ thanh toán'}
+                                {isOverdue && <AlertTriangle className="w-3 h-3 shrink-0" />}
+                                {isCompleted && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                                <span>{statusBadge.label}</span>
                               </span>
                             </div>
 
+                            {/* Partner Name & Work Scope */}
+                            <div className="space-y-1">
+                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
+                                {item.partnerName}
+                              </h3>
+                              <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                                {item.workScope || 'Hạng mục cung cấp vật tư / thi công'}
+                              </p>
+                            </div>
+
+                            {/* Execution Progress Bar */}
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-semibold text-slate-500">
+                                  Tiến độ thực hiện
+                                </span>
+                                <span className="font-extrabold text-slate-800 tabular-nums">
+                                  {execPct}%
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${statusBadge.barCls}`}
+                                  style={{ width: `${execPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Financial Summary + Expected Delivery Date Footer */}
+                          <div className="space-y-2.5 pt-2 border-t border-slate-100">
                             <CardMoneySummary
-                              primaryLabel="Giá trị Đề nghị thanh toán"
+                              primaryLabel="Giá trị PO"
+                              totalAmount={cardFin.totalAmount}
+                              paidAmount={cardFin.paidAmount}
+                              remainingAmount={cardFin.remainingAmount}
+                              isDue={cardFin.isDue}
+                            />
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
+                              <span className="inline-flex items-center gap-1 font-semibold tabular-nums">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>
+                                  Giao hàng:{' '}
+                                  <strong
+                                    className={
+                                      isOverdue ? 'text-rose-700' : 'text-slate-700'
+                                    }
+                                  >
+                                    {item.endDate ? formatDateVN(item.endDate) : 'Chưa đặt ngày'}
+                                  </strong>
+                                </span>
+                              </span>
+                              <span className="text-[11px] font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
+                                Mở form PO →
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+
+              {/* TAB 2 GRID: HỢP ĐỒNG */}
+              {threeTabMode === 'CONTRACT' &&
+                (activeNonCancelledPos.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-2">
+                    <FileSignature className="w-10 h-10 text-slate-300 mx-auto" />
+                    <p className="text-sm md:text-base font-extrabold text-slate-800">
+                      Chưa có Hợp đồng thầu phụ / nhà cung cấp nào
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Hợp đồng sẽ tự động liên kết ngay khi tạo PO ở tab ĐẶT HÀNG PO.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {activeNonCancelledPos.map((item) => {
+                      const cardFin = getPoCardFinancials(item);
+                      const fin = computePoFinancials(item);
+                      const isAddendum =
+                        Boolean(item.isAddendum) || Boolean(item.parentPoId);
+                      const rev = getEffectiveContractReviewStatus(item);
+                      const hasSignedScan = Boolean(item.contractCustomText);
+                      const isContractCompleted =
+                        item.contractStatus === 'COMPLETED' ||
+                        Boolean(item.skipContract) ||
+                        (!fin.needsContract &&
+                          !doesPoRequirePendingContractAction(item, paymentRequests));
+                      const isReturned = rev === 'RETURNED_TO_PURCHASING';
+                      const isApprovedPrint =
+                        rev === 'APPROVED_FOR_PRINT' || Boolean(item.contractApprovedForPrint);
+
+                      const topBorderClass = isAddendum
+                        ? 'border-t-purple-600'
+                        : isReturned
+                        ? 'border-t-rose-600'
+                        : isContractCompleted
+                        ? 'border-t-emerald-600'
+                        : hasSignedScan || isApprovedPrint
+                        ? 'border-t-blue-600'
+                        : 'border-t-amber-500';
+
+                      const contractStatusBadge = isReturned
+                        ? {
+                            label: 'Trả về bổ sung',
+                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
+                          }
+                        : item.contractStatus === 'COMPLETED'
+                        ? {
+                            label: 'Đã ký · Hoàn tất',
+                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                          }
+                        : !fin.needsContract
+                        ? {
+                            label: 'Miễn lập HĐ (< 20tr)',
+                            cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                          }
+                        : hasSignedScan
+                        ? {
+                            label: 'Bản scan đã tải',
+                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
+                          }
+                        : isApprovedPrint
+                        ? {
+                            label: 'Đã duyệt in · Chờ ký',
+                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
+                          }
+                        : {
+                            label: 'Chờ ký / Chờ KT duyệt',
+                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
+                          };
+
+                      const milestones = item.installments ?? [];
+
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`contract-tab-card-${item.id}`}
+                          onClick={() => {
+                            setDirectIsCreatingNew(false);
+                            setDirectPrefillContractor(null);
+                            setDirectPrefillProposal(null);
+                            setDirectSelectedPoId(item.id);
+                            setDirectSelectedDnttId(null);
+                            setOpenedFormMode('CONTRACT');
+                          }}
+                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                        >
+                          <div className="space-y-2.5">
+                            {/* Top Row: Contract Number + Linked PO + Addendum */}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-[11px] font-extrabold font-mono text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
+                                  {item.contractNumber || `HĐ · ${item.poNumber}`}
+                                </span>
+                                {isAddendum && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold">
+                                    <Sparkles className="w-3 h-3 shrink-0" />
+                                    <span>PO PHÁT SINH</span>
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${contractStatusBadge.cls}`}
+                              >
+                                <span>{contractStatusBadge.label}</span>
+                              </span>
+                            </div>
+
+                            {/* Partner Name & Linked PO code */}
+                            <div className="space-y-1">
+                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
+                                {item.partnerName}
+                              </h3>
+                              <p className="text-[11px] font-semibold text-slate-500 truncate">
+                                Liên kết PO: <span className="font-mono text-slate-700">{item.poNumber}</span>
+                                {item.workScope ? ` · ${item.workScope}` : ''}
+                              </p>
+                            </div>
+
+                            {/* Payment Milestones Summary */}
+                            <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-1">
+                              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                                Mốc đợt thanh toán ({milestones.length} đợt)
+                              </p>
+                              {milestones.length > 0 ? (
+                                <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold text-slate-700">
+                                  {milestones.slice(0, 4).map((m, idx) => (
+                                    <span
+                                      key={m.id || idx}
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border text-[10px] tabular-nums ${
+                                        m.isPaid
+                                          ? 'border-emerald-200 text-emerald-700 font-bold'
+                                          : 'border-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      <span>Đ{idx + 1}:</span>
+                                      <strong>{Math.round(m.percent || 0)}%</strong>
+                                    </span>
+                                  ))}
+                                  {milestones.length > 4 && (
+                                    <span className="text-[10px] text-slate-500 self-center">
+                                      +{milestones.length - 4} đợt
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-slate-500">
+                                  Thanh toán theo tiến độ thực tế
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Financial Summary + Footer */}
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                            <CardMoneySummary
+                              primaryLabel="Giá trị Hợp đồng"
+                              totalAmount={cardFin.totalAmount}
+                              paidAmount={cardFin.paidAmount}
+                              remainingAmount={cardFin.remainingAmount}
+                              isDue={cardFin.isDue}
+                            />
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px]">
+                              <span className="text-slate-500 font-semibold truncate">
+                                {item.contractCompletedAt
+                                  ? `Hoàn tất: ${formatDateVN(item.contractCompletedAt.slice(0, 10))}`
+                                  : hasSignedScan
+                                  ? 'Đã cập nhật nội dung HĐ'
+                                  : 'Chưa hoàn tất ký kết'}
+                              </span>
+                              <span className="font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
+                                Mở Hợp đồng →
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+
+              {/* TAB 3 GRID: ĐNTT (TOÀN BỘ PHIẾU ĐNTT TRONG DỰ ÁN) */}
+              {threeTabMode === 'DNTT' &&
+                (allActiveDnttCards.length === 0 ? (
+                  <div className="rounded-2xl border border-slate-200 bg-white p-8 md:p-12 text-center space-y-3">
+                    <Receipt className="w-10 h-10 text-slate-300 mx-auto" />
+                    <p className="text-sm md:text-base font-extrabold text-slate-800">
+                      Chưa có phiếu Đề nghị thanh toán (ĐNTT) nào
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Phiếu ĐNTT sẽ tự động sinh theo từng đợt thanh toán của PO hoặc Hợp đồng.
+                    </p>
+                    {directActivePo && onCreateAdHocPaymentRequest && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await onCreateAdHocPaymentRequest(
+                            project.id,
+                            directActivePo.id,
+                            {
+                              label: 'Đợt 1 — Thanh toán theo PO / Hợp đồng',
+                              amount: computePoFinancials(directActivePo).totalAmount,
+                            }
+                          );
+                          if (res.ok && res.paymentRequest) {
+                            setDirectSelectedPoId(directActivePo.id);
+                            setDirectSelectedDnttId(res.paymentRequest.id);
+                            setOpenedFormMode('DNTT');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold cursor-pointer shadow-sm"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Tạo nhanh Phiếu ĐNTT</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {allActiveDnttCards.map(({ pr, linkedPo }) => {
+                      const isAddendum =
+                        Boolean(linkedPo.isAddendum) || Boolean(linkedPo.parentPoId);
+                      const dnttAmount = pr.actualPaymentAmount || pr.requestedAmount || 0;
+                      const dnttPaid = pr.status === 'PAID' ? dnttAmount : 0;
+                      const dnttRemaining = pr.status === 'PAID' ? 0 : dnttAmount;
+                      const isPaid = pr.status === 'PAID';
+                      const isReturned = Boolean(pr.returnedReason || pr.returnedAt) && !isPaid;
+                      const isDirectorApproved = Boolean(pr.directorApproval);
+                      const isAccountantApproved =
+                        Boolean(pr.accountantApproval) ||
+                        Boolean(pr.accountantApprovedForPrint);
+                      const isOverdue =
+                        !isPaid &&
+                        (isReturned ||
+                          (Boolean(pr.requestDate) && pr.requestDate < todayIsoStr && !isDirectorApproved));
+
+                      const topBorderClass = isAddendum
+                        ? 'border-t-purple-600'
+                        : isPaid
+                        ? 'border-t-emerald-600'
+                        : isOverdue
+                        ? 'border-t-rose-600'
+                        : isDirectorApproved
+                        ? 'border-t-blue-600'
+                        : 'border-t-amber-500';
+
+                      const dnttStatusBadge = isPaid
+                        ? {
+                            label: 'Đã chi',
+                            cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                          }
+                        : isReturned
+                        ? {
+                            label: 'Kế toán trả về',
+                            cls: 'bg-rose-100 text-rose-800 border-rose-200',
+                          }
+                        : isDirectorApproved
+                        ? {
+                            label: 'GĐ đã duyệt · Chờ chi',
+                            cls: 'bg-blue-100 text-blue-800 border-blue-200',
+                          }
+                        : isAccountantApproved
+                        ? {
+                            label: 'Chờ Giám đốc duyệt',
+                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
+                          }
+                        : {
+                            label: 'Chờ Kế toán kiểm tra',
+                            cls: 'bg-amber-100 text-amber-800 border-amber-200',
+                          };
+
+                      const dnttIsDue =
+                        !isPaid &&
+                        (isDirectorApproved ||
+                          Boolean(pr.accountantSentAt) ||
+                          (Boolean(pr.requestDate) && pr.requestDate <= todayIsoStr));
+
+                      return (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          data-testid={`dntt-card-${pr.id}`}
+                          onClick={() => {
+                            setDirectIsCreatingNew(false);
+                            setDirectSelectedPoId(pr.poId);
+                            setDirectSelectedDnttId(pr.id);
+                            setOpenedFormMode('DNTT');
+                          }}
+                          className={`group w-full text-left rounded-2xl bg-white border border-slate-200 border-t-4 ${topBorderClass} p-4 shadow-sm hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3`}
+                        >
+                          <div className="space-y-2.5">
+                            {/* Top Row: ĐNTT Code + PO Phát sinh + Approval Status */}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-[11px] font-extrabold font-mono text-slate-800 bg-slate-100 px-2 py-0.5 rounded-md tabular-nums">
+                                  {pr.requestNumber}
+                                </span>
+                                {isAddendum && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-extrabold">
+                                    <Sparkles className="w-3 h-3 shrink-0" />
+                                    <span>PO PHÁT SINH</span>
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap ${dnttStatusBadge.cls}`}
+                              >
+                                {isPaid && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                                {isReturned && <AlertTriangle className="w-3 h-3 shrink-0" />}
+                                <span>{dnttStatusBadge.label}</span>
+                              </span>
+                            </div>
+
+                            {/* Beneficiary & Installment Description */}
+                            <div className="space-y-1">
+                              <h3 className="text-sm font-extrabold text-slate-900 leading-snug line-clamp-2 group-hover:text-blue-700 transition-colors">
+                                {pr.beneficiaryName || pr.partnerName || linkedPo.partnerName}
+                              </h3>
+                              <p className="text-xs text-slate-600 line-clamp-2">
+                                {pr.installmentLabel || linkedPo.workScope || 'Đợt thanh toán theo PO'}
+                              </p>
+                              <p className="text-[11px] font-semibold text-slate-400 font-mono truncate">
+                                PO: {linkedPo.poNumber}
+                                {pr.contractNumber ? ` · HĐ: ${pr.contractNumber}` : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Financial Summary + Request Date */}
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                            <CardMoneySummary
+                              primaryLabel="Số tiền đề nghị thanh toán"
                               totalAmount={dnttAmount}
                               paidAmount={dnttPaid}
                               remainingAmount={dnttRemaining}
                               isDue={dnttIsDue}
                             />
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
+                              <span className="inline-flex items-center gap-1 font-semibold tabular-nums">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>
+                                  {isPaid && pr.paidDate
+                                    ? `Đã chi: ${formatDateVN(pr.paidDate)}`
+                                    : pr.requestDate
+                                    ? `Ngày lập: ${formatDateVN(pr.requestDate)}`
+                                    : 'Phiếu ĐNTT'}
+                                </span>
+                              </span>
+                              <span className="font-extrabold text-blue-700 group-hover:underline whitespace-nowrap">
+                                Mở phiếu ĐNTT →
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
+                ))}
+            </div>
+          )}
 
-                  <PaymentRequestPdfModal
-                    project={project}
-                    paymentRequest={activeDirectDntt}
-                    currentUser={currentUser}
-                    users={users}
-                    companyLogoUrl={companyLogoUrl}
-                    canEdit={canEditDntt || canStrictEditOrDeletePo}
-                    embedded
-                    defaultEditMode={canEditDntt || canStrictEditOrDeletePo}
-                    siblingPaymentRequests={directPoDntts}
-                    onSelectSiblingRequest={(reqId) => setDirectSelectedDnttId(reqId)}
-                    onClose={() => undefined}
-                    onSaveDetails={async (requestId, updates) => {
-                      if (!onUpsertPaymentRequest) {
-                        return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT.' };
-                      }
-                      return onUpsertPaymentRequest(project.id, requestId, updates);
-                    }}
-                    onCompleteRequest={async (requestId) => {
-                      if (!onCompletePaymentRequest) {
-                        return { ok: false, error: 'Chưa kết nối thao tác hoàn tất ĐNTT.' };
-                      }
-                      return onCompletePaymentRequest(project.id, requestId);
-                    }}
-                    onAccountantApprovePrint={
-                      onAccountantApprovePaymentRequestPrint
-                        ? (requestId) =>
-                            onAccountantApprovePaymentRequestPrint(project.id, requestId)
-                        : undefined
-                    }
-                    onApproveDnttTier={
-                      onApprovePaymentRequestTier
-                        ? (requestId, tier) =>
-                            onApprovePaymentRequestTier(project.id, requestId, tier)
-                        : undefined
-                    }
-                    onAccountantReturn={
-                      onAccountantReturnPaymentRequest
-                        ? (requestId, reason) =>
-                            onAccountantReturnPaymentRequest(project.id, requestId, reason)
-                        : undefined
-                    }
-                    onConfirmPaid={async (requestId, payload) => {
-                      if (!onConfirmPaymentRequestPaid) {
-                        return { ok: false, error: 'Chưa kết nối thao tác xác nhận đã thanh toán.' };
-                      }
-                      return onConfirmPaymentRequestPaid(project.id, requestId, payload);
-                    }}
-                    onOpenRemainderRequest={(remId) => setDirectSelectedDnttId(remId)}
-                    onOpenPo={() => setThreeTabMode('PO')}
-                    onOpenContract={() => setThreeTabMode('CONTRACT')}
-                    onCreateAdHocPaymentRequest={
-                      onCreateAdHocPaymentRequest
-                        ? (poId, payload) =>
-                            onCreateAdHocPaymentRequest(project.id, poId, payload)
-                        : undefined
-                    }
-                  />
-                </>
-              ) : (
-                <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
-                  <FileText className="w-9 h-9 text-slate-300 mx-auto" />
-                  <p className="text-sm font-bold text-slate-800">
-                    {directActivePo
-                      ? `PO "${directActivePo.partnerName}" chưa có phiếu ĐNTT`
-                      : 'Chưa chọn PO để lập Giấy Đề Nghị Thanh Toán (ĐNTT)'}
+          {/* ==================================================================== */}
+          {/* MODE B: OPENED STANDARD A4 FORM (CHỈ HIỆN KHI BẤM VÀO THẺ / TẠO MỚI) */}
+          {/* ==================================================================== */}
+          {openedFormMode !== 'NONE' && (
+            <div className="space-y-3">
+              {/* Prominent Back-to-Cards Bar */}
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white border border-slate-200 px-3.5 py-2.5 shadow-sm">
+                <button
+                  type="button"
+                  data-testid="po-back-to-cards-btn"
+                  onClick={handleCloseOpenedForm}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs md:text-sm font-extrabold cursor-pointer shadow-sm active:scale-95 transition-all"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>Quay lại danh sách thẻ</span>
+                </button>
+                <div className="text-right min-w-0">
+                  <p className="text-xs md:text-sm font-extrabold text-slate-900 truncate">
+                    {directIsCreatingNew
+                      ? 'Đang tạo Đơn đặt hàng (PO) mới'
+                      : openedFormMode === 'DNTT' && activeDirectDntt
+                      ? `${activeDirectDntt.requestNumber} · ${activeDirectDntt.partnerName || directActivePo?.partnerName || ''}`
+                      : directActivePo
+                      ? `${directActivePo.poNumber} · ${directActivePo.partnerName}`
+                      : 'Biểu mẫu chuẩn Nikkoh'}
                   </p>
-                  <p className="text-xs text-slate-500">
-                    Hãy chọn một PO ở thanh trên hoặc lưu PO kèm tiến độ thanh toán để hệ thống tự sinh mẫu A4 ĐNTT.
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    Sửa trực tiếp trên biểu mẫu chuẩn rồi bấm Lưu hoặc In bản cứng
                   </p>
-                  {directActivePo && onCreateAdHocPaymentRequest && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await onCreateAdHocPaymentRequest(project.id, directActivePo.id, {
-                          label: 'Đợt 1 — Thanh toán theo PO / Hợp đồng',
-                          amount: computePoFinancials(directActivePo).totalAmount,
+                </div>
+              </div>
+
+              {/* TAB 1 FORM: Direct Inline-Editable Official Nikkoh PO A4 Form */}
+              {openedFormMode === 'PO' && (
+                <EditablePoA4Sheet
+                  project={project}
+                  po={directActivePo}
+                  prefillContractor={directPrefillContractor}
+                  prefillProposal={directPrefillProposal}
+                  currentUser={currentUser}
+                  users={users}
+                  partnerDirectory={partnerDirectory}
+                  companyLogoUrl={companyLogoUrl}
+                  canEdit={canStrictEditOrDeletePo || canManage}
+                  onSavePo={async (payload) => {
+                    if (!onUpsertPurchaseOrder) {
+                      return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
+                    }
+                    const res = await onUpsertPurchaseOrder(project.id, payload);
+                    if (res.ok && res.purchaseOrder) {
+                      setDirectIsCreatingNew(false);
+                      setDirectPrefillContractor(null);
+                      setDirectPrefillProposal(null);
+                      setDirectSelectedPoId(res.purchaseOrder.id);
+                    }
+                    return res;
+                  }}
+                  onCompletePo={
+                    onCompletePurchaseOrder
+                      ? (poId) => onCompletePurchaseOrder(project.id, poId)
+                      : undefined
+                  }
+                  onApprovePoTier={
+                    onApprovePurchaseOrderTier
+                      ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
+                      : undefined
+                  }
+                  onGoToContractTab={(poId) => {
+                    setDirectIsCreatingNew(false);
+                    setDirectSelectedPoId(poId);
+                    setThreeTabMode('CONTRACT');
+                    setOpenedFormMode('CONTRACT');
+                  }}
+                />
+              )}
+
+              {/* TAB 2 FORM: Contract Template Direct Editor OR Drag & Drop AI Scan -> Auto-Transfer to Tab 3 ĐNTT */}
+              {openedFormMode === 'CONTRACT' && (
+                <ContractTabWorkspace
+                  project={project}
+                  po={directActivePo}
+                  pendingContractPos={pendingContractPos}
+                  onSelectPo={(poId) => {
+                    setDirectIsCreatingNew(false);
+                    setDirectSelectedPoId(poId);
+                  }}
+                  currentUser={currentUser}
+                  canManage={canStrictEditOrDeletePo || canManage}
+                  onSaveContract={async (poId, updates) => {
+                    if (!onUpdateLinkedContract) {
+                      return { ok: false, error: 'Chưa kết nối thao tác lưu Hợp đồng.' };
+                    }
+                    return onUpdateLinkedContract(project.id, poId, updates);
+                  }}
+                  onCompleteContract={async (poId) => {
+                    if (!onCompleteLinkedContract) {
+                      return { ok: false, error: 'Chưa kết nối thao tác hoàn tất Hợp đồng.' };
+                    }
+                    return onCompleteLinkedContract(project.id, poId);
+                  }}
+                  onSkipContract={
+                    onSkipLinkedContract
+                      ? (poId) => onSkipLinkedContract(project.id, poId)
+                      : undefined
+                  }
+                  onAccountantApprovePrint={
+                    onAccountantApproveContractPrint
+                      ? (poId) => onAccountantApproveContractPrint(project.id, poId)
+                      : undefined
+                  }
+                  onAccountantReturn={
+                    onAccountantReturnContract
+                      ? (poId, reason) => onAccountantReturnContract(project.id, poId, reason)
+                      : undefined
+                  }
+                  onTransferExtractedToDntt={async (targetPo, extracted) => {
+                    // 1) Update contract number on PO if available
+                    if (onUpdateLinkedContract && extracted.contractNumber) {
+                      await onUpdateLinkedContract(project.id, targetPo.id, {
+                        contractNumber: extracted.contractNumber,
+                      });
+                    }
+                    // 2) Locate existing unpaid ĐNTT for this PO, or create one via ad-hoc callback
+                    const existingDntt =
+                      paymentRequests.find((pr) => pr.poId === targetPo.id && pr.status !== 'PAID') ??
+                      paymentRequests.find((pr) => pr.poId === targetPo.id);
+                    if (existingDntt && onUpsertPaymentRequest) {
+                      const res = await onUpsertPaymentRequest(project.id, existingDntt.id, {
+                        contractNumber: extracted.contractNumber || existingDntt.contractNumber,
+                        partnerName: extracted.partnerName || existingDntt.partnerName,
+                        contractTotalAmount:
+                          extracted.contractTotalAmount || existingDntt.contractTotalAmount,
+                        requestedAmount:
+                          extracted.requestedAmount || existingDntt.requestedAmount,
+                        actualPaymentAmount:
+                          extracted.requestedAmount || existingDntt.actualPaymentAmount,
+                        bankAccountNumber:
+                          extracted.bankAccountNumber || existingDntt.bankAccountNumber,
+                        bankName: extracted.bankName || existingDntt.bankName,
+                        beneficiaryName:
+                          extracted.beneficiaryName || existingDntt.beneficiaryName,
+                        note: extracted.note || existingDntt.note,
+                      });
+                      if (res.ok) {
+                        setDirectSelectedDnttId(existingDntt.id);
+                        setFeedback({
+                          type: 'ok',
+                          text: `Đã tự động điền dữ liệu từ bản scan Hợp đồng & Đề nghị TT vào Phiếu ĐNTT của ${targetPo.partnerName}!`,
                         });
-                        if (res.ok && res.paymentRequest) {
-                          setDirectSelectedDnttId(res.paymentRequest.id);
+                      }
+                      return res;
+                    }
+                    if (onCreateAdHocPaymentRequest) {
+                      const res = await onCreateAdHocPaymentRequest(project.id, targetPo.id, {
+                        label: `ĐNTT theo hồ sơ thầu phụ (${extracted.contractNumber || targetPo.poNumber})`,
+                        amount: extracted.requestedAmount || computePoFinancials(targetPo).totalAmount,
+                        reason: extracted.note,
+                      });
+                      if (res.ok && res.paymentRequest) {
+                        if (onUpsertPaymentRequest) {
+                          await onUpsertPaymentRequest(project.id, res.paymentRequest.id, {
+                            contractNumber: extracted.contractNumber || targetPo.contractNumber,
+                            partnerName: extracted.partnerName || targetPo.partnerName,
+                            contractTotalAmount:
+                              extracted.contractTotalAmount || computePoFinancials(targetPo).totalAmount,
+                            requestedAmount: extracted.requestedAmount,
+                            actualPaymentAmount: extracted.requestedAmount,
+                            bankAccountNumber: extracted.bankAccountNumber,
+                            bankName: extracted.bankName,
+                            beneficiaryName: extracted.beneficiaryName,
+                            note: extracted.note,
+                          });
                         }
+                        setDirectSelectedDnttId(res.paymentRequest.id);
+                        setFeedback({
+                          type: 'ok',
+                          text: `Đã tạo và điền tự động Phiếu ĐNTT cho ${targetPo.partnerName}!`,
+                        });
+                      }
+                      return res;
+                    }
+                    return {
+                      ok: false,
+                      error: 'PO này chưa có đợt ĐNTT — hãy lưu PO có đợt thanh toán trước.',
+                    };
+                  }}
+                  onGoToDnttTab={() => {
+                    setThreeTabMode('DNTT');
+                    setOpenedFormMode('DNTT');
+                  }}
+                />
+              )}
+
+              {/* TAB 3 FORM: Direct Inline-Editable Official Nikkoh A4 ĐNTT Form & Hard-Copy Print */}
+              {openedFormMode === 'DNTT' && (
+                <div className="space-y-3" data-testid="dntt-tab-workspace">
+                  {directActivePo && directPoDntts.length > 0 && activeDirectDntt ? (
+                    <PaymentRequestPdfModal
+                      project={project}
+                      paymentRequest={activeDirectDntt}
+                      currentUser={currentUser}
+                      users={users}
+                      companyLogoUrl={companyLogoUrl}
+                      canEdit={canEditDntt || canStrictEditOrDeletePo}
+                      embedded
+                      defaultEditMode={canEditDntt || canStrictEditOrDeletePo}
+                      siblingPaymentRequests={directPoDntts}
+                      onSelectSiblingRequest={(reqId) => setDirectSelectedDnttId(reqId)}
+                      onClose={handleCloseOpenedForm}
+                      onSaveDetails={async (requestId, updates) => {
+                        if (!onUpsertPaymentRequest) {
+                          return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT.' };
+                        }
+                        return onUpsertPaymentRequest(project.id, requestId, updates);
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Tạo nhanh Phiếu ĐNTT từ PO này</span>
-                    </button>
+                      onCompleteRequest={async (requestId) => {
+                        if (!onCompletePaymentRequest) {
+                          return { ok: false, error: 'Chưa kết nối thao tác hoàn tất ĐNTT.' };
+                        }
+                        return onCompletePaymentRequest(project.id, requestId);
+                      }}
+                      onAccountantApprovePrint={
+                        onAccountantApprovePaymentRequestPrint
+                          ? (requestId) =>
+                              onAccountantApprovePaymentRequestPrint(project.id, requestId)
+                          : undefined
+                      }
+                      onApproveDnttTier={
+                        onApprovePaymentRequestTier
+                          ? (requestId, tier) =>
+                              onApprovePaymentRequestTier(project.id, requestId, tier)
+                          : undefined
+                      }
+                      onAccountantReturn={
+                        onAccountantReturnPaymentRequest
+                          ? (requestId, reason) =>
+                              onAccountantReturnPaymentRequest(project.id, requestId, reason)
+                          : undefined
+                      }
+                      onConfirmPaid={async (requestId, payload) => {
+                        if (!onConfirmPaymentRequestPaid) {
+                          return { ok: false, error: 'Chưa kết nối thao tác xác nhận đã thanh toán.' };
+                        }
+                        return onConfirmPaymentRequestPaid(project.id, requestId, payload);
+                      }}
+                      onOpenRemainderRequest={(remId) => setDirectSelectedDnttId(remId)}
+                      onOpenPo={() => {
+                        setThreeTabMode('PO');
+                        setOpenedFormMode('PO');
+                      }}
+                      onOpenContract={() => {
+                        setThreeTabMode('CONTRACT');
+                        setOpenedFormMode('CONTRACT');
+                      }}
+                      onCreateAdHocPaymentRequest={
+                        onCreateAdHocPaymentRequest
+                          ? (poId, payload) =>
+                              onCreateAdHocPaymentRequest(project.id, poId, payload)
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+                      <FileText className="w-9 h-9 text-slate-300 mx-auto" />
+                      <p className="text-sm font-bold text-slate-800">
+                        {directActivePo
+                          ? `PO "${directActivePo.partnerName}" chưa có phiếu ĐNTT`
+                          : 'Chưa chọn phiếu Đề nghị thanh toán (ĐNTT)'}
+                      </p>
+                      {directActivePo && onCreateAdHocPaymentRequest && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await onCreateAdHocPaymentRequest(
+                              project.id,
+                              directActivePo.id,
+                              {
+                                label: 'Đợt 1 — Thanh toán theo PO / Hợp đồng',
+                                amount: computePoFinancials(directActivePo).totalAmount,
+                              }
+                            );
+                            if (res.ok && res.paymentRequest) {
+                              setDirectSelectedDnttId(res.paymentRequest.id);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Tạo nhanh Phiếu ĐNTT từ PO này</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
