@@ -2529,8 +2529,118 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     projectScopedPartners.length,
   ]);
 
+  const canOpenPurchaseOrdersTab = (visibleWorkspaceTabs as readonly string[]).includes(
+    'purchaseOrders'
+  );
+  const canOpenExpensesTab = (visibleWorkspaceTabs as readonly string[]).includes('expenses');
+  const canOpenScheduleOrMaterialsTab =
+    (visibleWorkspaceTabs as readonly string[]).includes('schedule') ||
+    (visibleWorkspaceTabs as readonly string[]).includes('materials');
+
+  const mobileStageHubRailItems = useMemo(() => {
+    if (isPartner) return [];
+    const items: Array<{
+      id: string;
+      label: string;
+      icon: typeof Receipt;
+      badge: number;
+      onSelect: () => void;
+    }> = [];
+    if (canOpenExpensesTab) {
+      items.push({
+        id: 'mobile_expenses',
+        label: 'Chi phí',
+        icon: Receipt,
+        badge: tabPendingCounts.expenses,
+        onSelect: () => navigateToDetailTab('expenses'),
+      });
+    }
+    if (canSeeClientPaymentBlock) {
+      items.push({
+        id: 'mobile_cashflow',
+        label: 'Thu CĐT',
+        icon: Coins,
+        badge: payment70MyActionReason ? 1 : 0,
+        onSelect: () => navigateToDetailTab('expenses', { clientCashflow: true }),
+      });
+    }
+    if (canOpenScheduleOrMaterialsTab) {
+      items.push({
+        id: 'mobile_schedule',
+        label: 'Tiến độ',
+        icon: Calendar,
+        badge: tabPendingCounts.materials + tabPendingCounts.schedule,
+        onSelect: () => navigateToDetailTab('schedule'),
+      });
+    }
+    if (canOpenProjectBonusRail) {
+      items.push({
+        id: 'mobile_bonus',
+        label: 'Thưởng',
+        icon: Award,
+        badge: bonusPayoutMyActionReason ? 1 : 0,
+        onSelect: () => {
+          setShowProjectPartnersModal(false);
+          setShowProjectBonusModal(true);
+        },
+      });
+    }
+    return items;
+  }, [
+    isPartner,
+    canOpenExpensesTab,
+    canSeeClientPaymentBlock,
+    canOpenScheduleOrMaterialsTab,
+    canOpenProjectBonusRail,
+    tabPendingCounts.expenses,
+    tabPendingCounts.materials,
+    tabPendingCounts.schedule,
+    payment70MyActionReason,
+    bonusPayoutMyActionReason,
+  ]);
+
+  const isProjectFinishedForStage1 =
+    project.stage === 'COMPLETED' ||
+    Boolean(project.completedDate) ||
+    Boolean(project.handoverAccepted) ||
+    Boolean(project.settlementCompletedDate);
+  const stage1ContractDone =
+    isProjectFinishedForStage1 ||
+    project.initiationData?.clientContract?.status === 'SIGNED' ||
+    Boolean(project.initiationData?.clientContract?.signedDate);
+  const stage1DrawingsDone =
+    isProjectFinishedForStage1 ||
+    Boolean(project.preliminarySchedule) ||
+    (project.scheduleTasks ?? []).length > 0;
+  const stage1PermitDone =
+    isProjectFinishedForStage1 ||
+    project.initiationData?.buildingPermit?.registrationStatus === 'APPROVED' ||
+    project.initiationData?.buildingPermit?.permitStatus === 'APPROVED';
+  const stage1CompletedPercent = Math.round(
+    (([stage1ContractDone, stage1DrawingsDone, stage1PermitDone].filter(Boolean).length) / 3) * 100
+  );
+  const mobileClientReceivedPct =
+    clientPaymentSummary.effectiveContractValue > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (clientPaymentSummary.totalReceivedFromClient /
+              clientPaymentSummary.effectiveContractValue) *
+              100
+          )
+        )
+      : 0;
+  const mobileStage2ProgressPct =
+    project.stage === 'COMPLETED' ? 100 : supervisorOverviewStats.avgProgress;
+  const mobileActiveDefectCount = defectStats.openOrInProgress + defectStats.pendingReview;
+  const mobileHasWarrantyWarning =
+    warrantyEval.shouldShowExpiryAlert ||
+    (clientPaymentSummary.isBankGuarantee &&
+      (clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRED' ||
+        clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRING_SOON'));
+
   return (
-    <div className="space-y-3.5 pb-4">
+    <div className="space-y-3 md:space-y-3.5 pb-6 md:pb-4">
       {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
       {isPartner && (
         <div className="no-print hud-header-bar rounded-2xl px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2568,11 +2678,121 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER (Luôn hiển thị ở mọi màn hình trong dự án) */}
+      {/* MOBILE (< 768px) STICKY DARK PROJECT HEADER: Nút Back nổi bật + Tên dự án + Nút MUA HÀNG PO */}
+      {!isPartner && (
+        <header
+          data-testid="mobile-project-sticky-header"
+          className="md:hidden sticky top-0 z-40 h-14 bg-slate-900 text-white px-2 flex items-center justify-between gap-2 border-b border-slate-700/80 shadow-md no-print"
+        >
+          <button
+            type="button"
+            data-testid="mobile-project-back-btn"
+            onClick={() => {
+              if (!isProjectOpenCanvas) {
+                navigateToStage('overview');
+              } else {
+                onBack();
+              }
+            }}
+            aria-label={!isProjectOpenCanvas ? 'Quay lại 3 chặng dự án' : 'Quay lại danh sách dự án'}
+            className="w-11 h-11 shrink-0 rounded-xl bg-gradient-to-b from-slate-700 to-slate-800 hover:from-slate-600 hover:to-slate-700 border-2 border-slate-400/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_8px_rgba(0,0,0,0.48)] flex items-center justify-center text-amber-200 active:scale-95 transition-transform cursor-pointer"
+          >
+            <ChevronLeft className="w-6 h-6 stroke-[2.75]" />
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <h1 className="text-sm font-extrabold text-white truncate leading-tight">
+              {isProjectOpenCanvas ? project.name : activeStageHeading}
+            </h1>
+            <p className="text-[10px] font-semibold text-cyan-200 truncate">
+              {isProjectOpenCanvas ? project.code : `${project.code} · ${project.name}`}
+            </p>
+          </div>
+
+          {canOpenPurchaseOrdersTab && (
+            <button
+              type="button"
+              data-testid="mobile-header-po-btn"
+              onClick={() => navigateToDetailTab('purchaseOrders')}
+              className={`relative inline-flex items-center gap-1 h-10 px-2.5 rounded-xl text-[11px] font-extrabold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0 ${
+                !stage2ShowClientCashflow && activeTab === 'purchaseOrders'
+                  ? 'bg-white text-slate-950 ring-2 ring-amber-400'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+              }`}
+            >
+              <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+              <span>MUA HÀNG PO</span>
+              {tabPendingCounts.purchaseOrders > 0 && (
+                <span
+                  data-testid="mobile-header-po-badge"
+                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                >
+                  {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
+                </span>
+              )}
+            </button>
+          )}
+        </header>
+      )}
+
+      {/* MOBILE (< 768px) PROJECT IDENTITY & SỬA / XÓA STRIP (Hiển thị ngay dưới header khi ở màn 3 chặng) */}
+      {!isPartner && isProjectOpenCanvas && (
+        <div
+          data-testid="mobile-project-identity-bar"
+          className="md:hidden mx-3 rounded-xl bg-white border border-slate-200 px-3 py-2.5 shadow-sm flex items-center justify-between gap-2 no-print"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-extrabold text-slate-900 leading-snug line-clamp-2">
+              {project.name}
+            </p>
+            <p className="text-[11px] font-semibold text-slate-500 truncate mt-0.5">
+              {project.code}
+              {project.client ? ` · ${project.client}` : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {currentUser.role === 'SUPER_ADMIN' && project.stage !== 'COMPLETED' && (
+              <button
+                type="button"
+                onClick={() => setShowClosureModal(true)}
+                title="Đóng & Chốt Quyết Toán"
+                className="inline-flex items-center gap-1 h-8 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>Chốt</span>
+              </button>
+            )}
+            {canEditProjectInfo && (
+              <button
+                type="button"
+                data-testid="mobile-edit-project-btn"
+                onClick={() => setShowEditModal(true)}
+                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <Pencil className="w-3 h-3 shrink-0" />
+                <span>Sửa</span>
+              </button>
+            )}
+            {allowDelete && (
+              <button
+                type="button"
+                data-testid="mobile-delete-project-btn"
+                onClick={() => setShowDeleteConfirm(true)}
+                aria-label="Xóa dự án"
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg bg-rose-600 text-white cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* INTERNAL STAFF: DESKTOP STICKY TACTICAL PROJECT HEADER + 4-STAGE QUICK SWITCHER (Giữ nguyên 100% trên Desktop >= 768px) */}
       {!isPartner && (
         <header
           data-testid="workspace-sticky-project-header"
-          className={`no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 ${
+          className={`hidden md:block no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 space-y-2 ${
             activeStage !== 'client_contract' ? 'mr-12 sm:mr-14' : ''
           }`}
         >
@@ -2657,14 +2877,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <span className="hidden md:inline">{stageItem.label}</span>
                     <span className="md:hidden">{stageItem.shortLabel}</span>
                     {stageItem.badge > 0 && (
-                      <span
-                        className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold font-mono-tabular ${
-                          isActive
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-amber-400 text-slate-950'
-                        }`}
-                      >
-                        {stageItem.badge}
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
+                        {stageItem.badge > 99 ? '99+' : stageItem.badge}
                       </span>
                     )}
                   </button>
@@ -2685,8 +2899,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
                   <span>PO</span>
                   {tabPendingCounts.purchaseOrders > 0 && (
-                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-tabular">
-                      {tabPendingCounts.purchaseOrders}
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
+                      {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
                     </span>
                   )}
                 </button>
@@ -2700,8 +2914,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   <Receipt className="w-3.5 h-3.5 shrink-0" />
                   <span>KT-02</span>
                   {tabPendingCounts.expenses > 0 && (
-                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-tabular">
-                      {tabPendingCounts.expenses}
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular ring-1 ring-white/80">
+                      {tabPendingCounts.expenses > 99 ? '99+' : tabPendingCounts.expenses}
                     </span>
                   )}
                 </button>
@@ -2713,7 +2927,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
       {/* BANNER LỆNH KHỞI CÔNG TINH GỌN */}
       {!isPartner && activeStage !== 'client_contract' && onAcknowledgeLaunchOrder && (
-        <div className="mr-12 sm:mr-14">
+        <div className="px-3 md:px-0 md:mr-14">
           <LaunchOrderBanner
             projects={[project]}
             currentUser={currentUser}
@@ -2722,21 +2936,23 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* LEFT-EDGE SLIDE-OUT TACTICAL OVERVIEW DRAWER */}
+      {/* LEFT-EDGE SLIDE-OUT TACTICAL OVERVIEW DRAWER (Desktop >= 768px) */}
       {!isPartner && activeStage !== 'client_contract' && (
-        <TacticalOverviewDrawer
-          project={project}
-          currentUser={currentUser}
-          avgProgress={supervisorOverviewStats.avgProgress}
-          onJumpToClientCashflow={
-            canSeeClientPaymentBlock
-              ? () => navigateToDetailTab('expenses', { clientCashflow: true })
-              : undefined
-          }
-          onJumpToSchedule={() => navigateToDetailTab('schedule')}
-          onJumpToPurchaseOrders={() => navigateToDetailTab('purchaseOrders')}
-          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-        />
+        <div className="hidden md:block">
+          <TacticalOverviewDrawer
+            project={project}
+            currentUser={currentUser}
+            avgProgress={supervisorOverviewStats.avgProgress}
+            onJumpToClientCashflow={
+              canSeeClientPaymentBlock
+                ? () => navigateToDetailTab('expenses', { clientCashflow: true })
+                : undefined
+            }
+            onJumpToSchedule={() => navigateToDetailTab('schedule')}
+            onJumpToPurchaseOrders={() => navigateToDetailTab('purchaseOrders')}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+          />
+        </div>
       )}
 
       {/* OPEN CENTER CANVAS OR STAGE WORKSPACE */}
@@ -2744,7 +2960,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         className={
           isPartner
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
-            : `space-y-4 ${activeStage !== 'client_contract' ? 'pr-12 sm:pr-14' : ''}`
+            : `space-y-4 ${
+                isProjectOpenCanvas && mobileStageHubRailItems.length > 0
+                  ? 'pl-3 pr-16 md:pl-0 md:pr-14'
+                  : activeStage !== 'client_contract'
+                  ? 'px-2.5 md:px-0 md:pr-14'
+                  : 'px-2.5 md:px-0'
+              }`
         }
       >
         <div className={isPartner ? 'flex-1 min-w-0 space-y-4' : 'min-w-0 space-y-4'}>
@@ -2771,30 +2993,318 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               )}
 
-              <ProjectHudSiteSchematic
-                project={project}
-                users={users}
-                acceptanceRecords={acceptanceRecords}
-                canSeeClientPaymentBlock={canSeeClientPaymentBlock}
-                showFinancialTotals={showFinancialTotals}
-                canSeeSensitive={canSeeSensitive}
-                isSupervisor={isSupervisor}
-                isPurchasingOnly={isPurchasingOnly}
-                clientPaymentSummary={clientPaymentSummary}
-                projectFinancials={projectFinancials}
-                avgProgress={supervisorOverviewStats.avgProgress}
-                defectStats={defectStats}
-                stageBadges={stageBadgeCounts}
-                onSelectStage={(stage) => navigateToStage(stage)}
-                onOpenTeamPanel={() => setOverviewSection('team')}
-                onOpenClientCashflow={() =>
-                  navigateToDetailTab('expenses', { clientCashflow: true })
-                }
-                onNavigateTab={(t) => navigateToDetailTab(t)}
-              />
+              {/* DESKTOP (>= 768px): GIỮ NGUYÊN 100% SƠ ĐỒ MẶT BẰNG & DẢI MÀU HỢP ĐỒNG */}
+              <div className="hidden md:block space-y-4">
+                <ProjectHudSiteSchematic
+                  project={project}
+                  users={users}
+                  acceptanceRecords={acceptanceRecords}
+                  canSeeClientPaymentBlock={canSeeClientPaymentBlock}
+                  showFinancialTotals={showFinancialTotals}
+                  canSeeSensitive={canSeeSensitive}
+                  isSupervisor={isSupervisor}
+                  isPurchasingOnly={isPurchasingOnly}
+                  clientPaymentSummary={clientPaymentSummary}
+                  projectFinancials={projectFinancials}
+                  avgProgress={supervisorOverviewStats.avgProgress}
+                  defectStats={defectStats}
+                  stageBadges={stageBadgeCounts}
+                  onSelectStage={(stage) => navigateToStage(stage)}
+                  onOpenTeamPanel={() => setOverviewSection('team')}
+                  onOpenClientCashflow={() =>
+                    navigateToDetailTab('expenses', { clientCashflow: true })
+                  }
+                  onNavigateTab={(t) => navigateToDetailTab(t)}
+                />
 
-              {/* Bảng chỉ-xem Tiến độ & Dải màu Gradient 3 giai đoạn Hợp đồng ngay trên Tab Tổng quan cho PM & GĐDA */}
-              <ReadonlyContractProgressBarCard project={project} currentUser={currentUser} />
+                {/* Bảng chỉ-xem Tiến độ & Dải màu Gradient 3 giai đoạn Hợp đồng ngay trên Tab Tổng quan cho PM & GĐDA */}
+                <ReadonlyContractProgressBarCard project={project} currentUser={currentUser} />
+              </div>
+
+              {/* MOBILE (< 768px): 3 THẺ CHẶNG CHẠM MỞ NHANH + THANH 4 ICON DỌC PHẢI THEO PHÂN QUYỀN */}
+              <div data-testid="mobile-project-3stage-hub" className="md:hidden space-y-3">
+                {/* CHẶNG 1: 01. CHUẨN BỊ */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-testid="mobile-stage-card-stage1"
+                  onClick={() => navigateToStage('stage1_init')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigateToStage('stage1_init');
+                    }
+                  }}
+                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
+                >
+                  {stageBadgeCounts.stage1_init > 0 && (
+                    <span
+                      data-testid="mobile-stage-badge-stage1"
+                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                    >
+                      {stageBadgeCounts.stage1_init > 99 ? '99+' : stageBadgeCounts.stage1_init}
+                    </span>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                        <Rocket className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700 leading-none">
+                          Chặng 01
+                        </p>
+                        <h2 className="text-sm font-extrabold text-slate-900">Chuẩn bị</h2>
+                      </div>
+                    </div>
+                    <span className="text-sm font-extrabold text-blue-700 tabular-nums">
+                      {stage1CompletedPercent}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        stage1CompletedPercent === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                      }`}
+                      style={{ width: `${stage1CompletedPercent}%` }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                      <p className="text-slate-500 font-semibold truncate">Hợp đồng</p>
+                      <p
+                        className={`font-extrabold mt-0.5 ${
+                          stage1ContractDone ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {stage1ContractDone ? '100%' : 'Đang làm'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                      <p className="text-slate-500 font-semibold truncate">Bản vẽ</p>
+                      <p
+                        className={`font-extrabold mt-0.5 ${
+                          stage1DrawingsDone ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {stage1DrawingsDone ? '100%' : 'Đang làm'}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
+                      <p className="text-slate-500 font-semibold truncate">ĐK thi công</p>
+                      <p
+                        className={`font-extrabold mt-0.5 ${
+                          stage1PermitDone ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {stage1PermitDone ? '100%' : 'Đang làm'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* CHẶNG 2: 02. THỰC HIỆN */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-testid="mobile-stage-card-stage2"
+                  onClick={() => navigateToStage('stage2_exec')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigateToStage('stage2_exec');
+                    }
+                  }}
+                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
+                >
+                  {stageBadgeCounts.stage2_exec > 0 && (
+                    <span
+                      data-testid="mobile-stage-badge-stage2"
+                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                    >
+                      {stageBadgeCounts.stage2_exec > 99 ? '99+' : stageBadgeCounts.stage2_exec}
+                    </span>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                        <Hammer className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 leading-none">
+                          Chặng 02
+                        </p>
+                        <h2 className="text-sm font-extrabold text-slate-900">Thực hiện</h2>
+                      </div>
+                    </div>
+                    <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                      {mobileStage2ProgressPct}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-amber-500"
+                      style={{ width: `${Math.min(100, Math.max(0, mobileStage2ProgressPct))}%` }}
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-xs">
+                    {canSeeClientPaymentBlock && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 font-semibold">Thu CĐT / Tạm ứng:</span>
+                        <span className="font-extrabold text-slate-900 tabular-nums">
+                          {mobileClientReceivedPct}% ({formatVND(clientPaymentSummary.totalReceivedFromClient)})
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-semibold">Tiến độ thi công:</span>
+                      <span className="font-bold text-slate-800 tabular-nums">
+                        {mobileStage2ProgressPct}% ({supervisorOverviewStats.scheduleCount} hạng mục)
+                      </span>
+                    </div>
+                  </div>
+                  {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
+                    Boolean(payment70MyActionReason) ||
+                    payment70.isUrgentOpen) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {project.stage !== 'COMPLETED' &&
+                        supervisorOverviewStats.delayedTasksCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
+                          </span>
+                        )}
+                      {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Cần xử lý hồ sơ thanh toán 70%</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* CHẶNG 3: 03. KẾT THÚC */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-testid="mobile-stage-card-stage3"
+                  onClick={() => navigateToStage('stage3_close')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigateToStage('stage3_close');
+                    }
+                  }}
+                  className="relative rounded-2xl border border-slate-200 bg-white p-4 shadow-sm active:scale-[0.99] transition-transform cursor-pointer space-y-2.5"
+                >
+                  {stageBadgeCounts.stage3_close > 0 && (
+                    <span
+                      data-testid="mobile-stage-badge-stage3"
+                      className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                    >
+                      {stageBadgeCounts.stage3_close > 99 ? '99+' : stageBadgeCounts.stage3_close}
+                    </span>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                        <Flag className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 leading-none">
+                          Chặng 03
+                        </p>
+                        <h2 className="text-sm font-extrabold text-slate-900">Kết thúc</h2>
+                      </div>
+                    </div>
+                    <span
+                      className={`text-xs font-extrabold ${
+                        project.settlementCompletedDate ? 'text-emerald-700' : 'text-slate-600'
+                      }`}
+                    >
+                      {project.settlementCompletedDate ? 'Đã quyết toán' : 'Chưa quyết toán'}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-semibold">Defect (Lỗi nghiệm thu):</span>
+                      <span
+                        className={`font-extrabold tabular-nums ${
+                          mobileActiveDefectCount > 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {mobileActiveDefectCount > 0
+                          ? `${mobileActiveDefectCount} lỗi chưa đóng`
+                          : `${defectStats.closedApproved}/${defectStats.total} đã đóng`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 font-semibold">Bảo hành:</span>
+                      <span
+                        className={`font-bold truncate max-w-[60%] text-right ${
+                          mobileHasWarrantyWarning ? 'text-rose-700' : 'text-slate-800'
+                        }`}
+                      >
+                        {warrantyEval.statusLabel}
+                      </span>
+                    </div>
+                  </div>
+                  {(mobileActiveDefectCount > 0 || mobileHasWarrantyWarning) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {mobileActiveDefectCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Cảnh báo Defect: {mobileActiveDefectCount} lỗi</span>
+                        </span>
+                      )}
+                      {mobileHasWarrantyWarning && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                          <ShieldCheck className="w-3 h-3 shrink-0" />
+                          <span>Cảnh báo hạn Bảo hành</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* MOBILE RIGHT VERTICAL 4-ICON SQUARE RAIL (CHỈ HIỆN Ở MÀN 3 CHẶNG & THEO PHÂN QUYỀN — ẨN NẾU RỖNG) */}
+                {mobileStageHubRailItems.length > 0 && (
+                  <aside
+                    aria-label="Lối tắt nhanh dự án trên điện thoại"
+                    data-testid="mobile-project-hub-right-rail"
+                    className="no-print fixed right-1.5 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 py-2 px-1 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+                  >
+                    {mobileStageHubRailItems.map((item) => {
+                      const ItemIcon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`mobile-hub-rail-${item.id}`}
+                          onClick={item.onSelect}
+                          title={item.label}
+                          aria-label={item.label}
+                          className="relative w-11 h-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform cursor-pointer shadow-sm"
+                        >
+                          <ItemIcon className="w-4 h-4 text-amber-200 shrink-0" />
+                          <span className="text-[8px] font-bold leading-none text-slate-100 max-w-[40px] truncate">
+                            {item.label}
+                          </span>
+                          {item.badge > 0 && (
+                            <span
+                              data-testid={`mobile-hub-rail-badge-${item.id}`}
+                              className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                            >
+                              {item.badge > 99 ? '99+' : item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </aside>
+                )}
+              </div>
             </div>
           )}
 
@@ -2808,7 +3318,55 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-xl overflow-hidden'
               }
             >
-              <div className={isPartner ? 'space-y-4' : 'p-3 sm:p-5 space-y-4'}>
+              {/* MOBILE (< 768px) DRILLED-IN STAGE SUB-TABS BAR (Ẩn thanh phải để bảng/form rộng 100% màn hình!) */}
+              {!isPartner && !isProjectOpenCanvas && activeStage !== 'client_contract' && (
+                <div
+                  data-testid="mobile-stage-subtabs-bar"
+                  className="md:hidden bg-white border-b border-slate-200 px-2.5 py-2 space-y-2 no-print"
+                >
+                  <button
+                    type="button"
+                    onClick={() => navigateToStage('overview')}
+                    className="inline-flex items-center gap-1 text-xs font-extrabold text-blue-700 hover:text-blue-900 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Quay lại 3 chặng dự án</span>
+                  </button>
+                  {leftContextualSubTabs.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 pt-1">
+                      {leftContextualSubTabs.map((sub) => {
+                        const SubIcon = sub.icon;
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            data-testid={`mobile-subtab-${sub.id}`}
+                            onClick={sub.onSelect}
+                            className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                              sub.active
+                                ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                            }`}
+                          >
+                            <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span>{sub.label}</span>
+                            {sub.badge > 0 && (
+                              <span
+                                data-testid={`mobile-subtab-badge-${sub.id}`}
+                                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none tabular-nums ring-1 ring-white"
+                              >
+                                {sub.badge > 99 ? '99+' : sub.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className={isPartner ? 'space-y-4' : 'p-2.5 sm:p-5 space-y-4'}>
                 {/* TAB 1: OVERVIEW & TEAM (EXTERNAL CLIENT PORTAL) */}
                 {activeTab === 'overview' && isExternalClient && (
                   <div data-testid="client-portal-overview" className="space-y-4">
@@ -4937,12 +5495,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         )}
       </div>
 
-      {/* INTERNAL STAFF: FIXED RIGHT VERTICAL SQUARE ICON ACTION RAIL (Mobile, Tablet & PC) */}
+      {/* INTERNAL STAFF: DESKTOP FIXED RIGHT VERTICAL SQUARE ICON ACTION RAIL (Giữ nguyên Desktop >= 768px; Mobile dùng thanh 4 icon ở màn 3 chặng & ẩn hoàn toàn khi vào chi tiết chặng) */}
       {!isPartner && activeStage !== 'client_contract' && rightActionRailItems.length > 0 && (
         <aside
           aria-label="Cột tác vụ dự án"
           data-testid="hud-right-action-rail"
-          className="no-print fixed right-1.5 sm:right-2.5 top-1/2 -translate-y-1/2 z-40 flex flex-col items-center gap-1.5 sm:gap-2 py-2 px-1 rounded-2xl bg-slate-900/78 backdrop-blur-md border border-blue-200/35 shadow-2xl max-h-[72vh] overflow-y-auto no-scrollbar"
+          className="no-print hidden md:flex fixed right-1.5 sm:right-2.5 top-1/2 -translate-y-1/2 z-40 flex-col items-center gap-1.5 sm:gap-2 py-2 px-1 rounded-2xl bg-slate-900/78 backdrop-blur-md border border-blue-200/35 shadow-2xl max-h-[72vh] overflow-y-auto no-scrollbar"
         >
           {rightActionRailItems.map((item) => {
             const ItemIcon = item.icon;
@@ -4975,11 +5533,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </aside>
       )}
 
-      {/* BOTTOM ACTION BAR (Clean: + Tạo mới & Tất cả Dự án ONLY — No bottom priority status bar) */}
+      {/* DESKTOP BOTTOM ACTION BAR (Giữ nguyên Desktop >= 768px; ẩn trên Mobile để tránh che nội dung) */}
       {!isPartner && activeStage !== 'client_contract' && (
         <div
           data-testid="hud-bottom-action-bar"
-          className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 pointer-events-none"
+          className="no-print hidden md:flex fixed bottom-3 inset-x-3 z-40 items-center justify-between gap-2 pointer-events-none"
         >
           {/* Bottom-Left: Compact + Tạo mới */}
           <div className="relative shrink-0 pointer-events-auto">
