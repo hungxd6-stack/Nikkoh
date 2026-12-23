@@ -139,6 +139,106 @@ import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { FieldAuditTriangleBadge, collectPoRowAuditLogs } from '../FieldAuditTriangleBadge';
 import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
+function formatVndCard(amount: number): string {
+  return `${Math.round(Number(amount) || 0).toLocaleString('vi-VN')} đ`;
+}
+
+function CardMoneySummary({
+  primaryLabel,
+  totalAmount,
+  paidAmount,
+  remainingAmount,
+  isDue = false,
+  isCancelled = false,
+  auditBadge,
+}: {
+  primaryLabel: string;
+  totalAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  isDue?: boolean;
+  isCancelled?: boolean;
+  auditBadge?: React.ReactNode;
+}) {
+  const safeTotal = Math.max(0, Math.round(Number(totalAmount) || 0));
+  const safePaid = Math.max(0, Math.round(Number(paidAmount) || 0));
+  const safeRemaining = Math.max(0, Math.round(Number(remainingAmount) || 0));
+  const paidPct =
+    safeTotal > 0 ? Math.min(100, Math.max(0, Math.round((safePaid / safeTotal) * 100))) : 0;
+
+  return (
+    <div className="space-y-1.5 w-full">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-semibold text-slate-500 truncate">{primaryLabel}</span>
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            className={`text-base font-extrabold tabular-nums tracking-tight whitespace-nowrap ${
+              isCancelled ? 'text-slate-400 line-through' : 'text-blue-700'
+            }`}
+          >
+            {formatVndCard(safeTotal)}
+          </span>
+          {auditBadge}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+        <div className="min-w-0">
+          <div className="text-[10px] font-medium text-slate-500">Đã thanh toán</div>
+          <div className="text-xs font-bold text-emerald-600 tabular-nums whitespace-nowrap">
+            {formatVndCard(safePaid)}
+          </div>
+        </div>
+        <div className="min-w-0 text-right">
+          <div className="text-[10px] font-medium text-slate-500">
+            {isDue && safeRemaining > 0 ? 'Còn lại (Đến hạn)' : 'Còn lại chưa thanh toán'}
+          </div>
+          <div
+            className={`text-xs font-bold tabular-nums whitespace-nowrap ${
+              safeRemaining === 0
+                ? 'text-emerald-600'
+                : isDue
+                ? 'text-rose-600'
+                : 'text-amber-600'
+            }`}
+          >
+            {formatVndCard(safeRemaining)}
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-1 pt-0.5">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="font-semibold text-slate-500">Tiến độ thanh toán</span>
+          <span
+            className={`tabular-nums font-extrabold ${
+              paidPct >= 100
+                ? 'text-emerald-600'
+                : isDue && safeRemaining > 0
+                ? 'text-rose-600'
+                : 'text-blue-700'
+            }`}
+          >
+            {paidPct}%
+          </span>
+        </div>
+        <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all ${
+              paidPct >= 100
+                ? 'bg-emerald-500'
+                : isDue && safeRemaining > 0
+                ? 'bg-rose-500'
+                : 'bg-blue-600'
+            }`}
+            style={{ width: `${paidPct}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface ProjectPurchaseOrdersTabProps {
   project: Project;
   allProjects?: Project[];
@@ -1464,6 +1564,39 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [pos]
   );
 
+  const poRowById = useMemo(() => {
+    const map = new Map<string, UnifiedPoRow>();
+    for (const r of allRows) {
+      if (r.kind === 'PO' && r.po) {
+        map.set(r.po.id, r);
+      }
+    }
+    return map;
+  }, [allRows]);
+
+  const todayIsoStr = new Date().toISOString().slice(0, 10);
+
+  const getPoCardFinancials = (targetPo: PurchaseOrder) => {
+    const matchedRow = poRowById.get(targetPo.id);
+    const fin = computePoFinancials(targetPo);
+    const totalAmount = matchedRow ? matchedRow.totalAmount : fin.totalAmount;
+    const paidAmount = matchedRow ? matchedRow.paidAmount : 0;
+    const remainingAmount = Math.max(0, totalAmount - paidAmount);
+    const poDntts = paymentRequests.filter((pr) => pr.poId === targetPo.id);
+    const hasDueUnpaidDntt = poDntts.some(
+      (pr) =>
+        pr.status !== 'PAID' &&
+        (Boolean(pr.directorApproval) ||
+          Boolean(pr.accountantSentAt) ||
+          (Boolean(pr.requestDate) && pr.requestDate <= todayIsoStr))
+    );
+    const isEndDatePast = Boolean(targetPo.endDate && targetPo.endDate <= todayIsoStr);
+    const isDue =
+      remainingAmount > 0 &&
+      (hasDueUnpaidDntt || isEndDatePast || (matchedRow?.pendingPayAmount ?? 0) > 0);
+    return { totalAmount, paidAmount, remainingAmount, isDue };
+  };
+
   useEffect(() => {
     if (directIsCreatingNew) return;
     if (
@@ -1774,8 +1907,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 </div>
                 <p className="text-xs font-bold text-slate-900">
                   {activePopupRequest.partnerName} ·{' '}
-                  <span className="font-mono-tabular text-blue-700">
-                    {formatVND(activePopupRequest.amount)}
+                  <span className="text-base font-extrabold text-blue-700 tabular-nums">
+                    {formatVndCard(activePopupRequest.amount)}
                   </span>
                 </p>
                 <p className="text-[11px] text-slate-600 line-clamp-1">
@@ -1821,75 +1954,124 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     onClick={() => handleAcceptIncomingRequest(req)}
                     className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:border-rose-400 text-[11px] font-bold text-slate-800 cursor-pointer"
                   >
-                    + {req.partnerName} ({formatVND(req.amount)})
+                    + {req.partnerName}{' '}
+                    <span className="font-extrabold text-blue-700 tabular-nums">
+                      ({formatVndCard(req.amount)})
+                    </span>
                   </button>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Active PO Switcher Strip (Horizontal Scroll on Mobile & Compact on PC) */}
-          <div className="no-print bg-white border border-slate-200 rounded-xl px-2.5 py-2 flex items-center gap-1.5 overflow-x-auto">
-            {canStrictEditOrDeletePo && (
-              <button
-                type="button"
-                data-testid="po-direct-new-btn"
-                onClick={() => {
-                  setThreeTabMode('PO');
-                  setDirectIsCreatingNew(true);
-                  setDirectPrefillContractor(null);
-                  setDirectPrefillProposal(null);
-                  setDirectSelectedPoId(null);
-                }}
-                className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                  directIsCreatingNew && threeTabMode === 'PO'
-                    ? 'bg-blue-700 text-white'
-                    : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
-                }`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Tạo PO mới</span>
-              </button>
-            )}
-
-            {activeNonCancelledPos.map((item) => {
-              const isSelected = !directIsCreatingNew && directActivePo?.id === item.id;
-              const needsContract = pendingContractPos.some((p) => p.id === item.id);
-              const itemUnpaidDntts = paymentRequests.filter(
-                (pr) => pr.poId === item.id && pr.status !== 'PAID'
-              ).length;
-              return (
+          {/* Standardized 3-Tab PO / Contract / ĐNTT Cards Grid */}
+          <div
+            data-testid="po-3tab-cards-grid"
+            className="no-print space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
+                {threeTabMode === 'PO'
+                  ? `Danh sách thẻ PO (${activeNonCancelledPos.length})`
+                  : threeTabMode === 'CONTRACT'
+                  ? `Danh sách thẻ Hợp đồng (${activeNonCancelledPos.length})`
+                  : `Chọn hồ sơ PO / Hợp đồng cho ĐNTT (${activeNonCancelledPos.length})`}
+              </span>
+              {canStrictEditOrDeletePo && (
                 <button
-                  key={item.id}
                   type="button"
+                  data-testid="po-direct-new-btn"
                   onClick={() => {
-                    setDirectIsCreatingNew(false);
+                    setThreeTabMode('PO');
+                    setDirectIsCreatingNew(true);
                     setDirectPrefillContractor(null);
                     setDirectPrefillProposal(null);
-                    setDirectSelectedPoId(item.id);
-                    setDirectSelectedDnttId(null);
+                    setDirectSelectedPoId(null);
                   }}
-                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors border ${
-                    isSelected
-                      ? 'bg-slate-900 border-slate-900 text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+                    directIsCreatingNew && threeTabMode === 'PO'
+                      ? 'bg-blue-700 text-white shadow-sm'
+                      : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
                   }`}
                 >
-                  <span className="truncate max-w-[160px]">{item.partnerName}</span>
-                  <span
-                    className={`text-[10px] font-mono-tabular ${
-                      isSelected ? 'text-slate-300' : 'text-slate-500'
-                    }`}
-                  >
-                    {item.poNumber.split('-').pop()?.trim() || ''}
-                  </span>
-                  {((threeTabMode === 'CONTRACT' && needsContract) ||
-                    (threeTabMode === 'DNTT' && itemUnpaidDntts > 0)) && (
-                    <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                  )}
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tạo PO mới</span>
                 </button>
-              );
-            })}
+              )}
+            </div>
+
+            {activeNonCancelledPos.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {activeNonCancelledPos.map((item) => {
+                  const isSelected = !directIsCreatingNew && directActivePo?.id === item.id;
+                  const needsContract = pendingContractPos.some((p) => p.id === item.id);
+                  const itemUnpaidDntts = paymentRequests.filter(
+                    (pr) => pr.poId === item.id && pr.status !== 'PAID'
+                  ).length;
+                  const cardFin = getPoCardFinancials(item);
+                  const primaryLabel =
+                    threeTabMode === 'CONTRACT'
+                      ? 'Giá trị Hợp đồng'
+                      : threeTabMode === 'DNTT'
+                      ? 'Tổng giá trị PO / HĐ'
+                      : 'Giá trị PO';
+                  const secondaryCode =
+                    threeTabMode === 'CONTRACT'
+                      ? item.contractNumber || item.poNumber
+                      : item.poNumber;
+
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`po-tab-card-${item.id}`}
+                      onClick={() => {
+                        setDirectIsCreatingNew(false);
+                        setDirectPrefillContractor(null);
+                        setDirectPrefillProposal(null);
+                        setDirectSelectedPoId(item.id);
+                        setDirectSelectedDnttId(null);
+                      }}
+                      className={`w-full text-left rounded-2xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
+                        isSelected
+                          ? 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-md'
+                          : 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-sm'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                              {item.partnerName}
+                            </span>
+                            {((threeTabMode === 'CONTRACT' && needsContract) ||
+                              (threeTabMode === 'DNTT' && itemUnpaidDntts > 0)) && (
+                              <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-500 tabular-nums truncate mt-0.5">
+                            {secondaryCode}
+                          </p>
+                        </div>
+                        {isSelected && (
+                          <span className="shrink-0 px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">
+                            Đang mở
+                          </span>
+                        )}
+                      </div>
+
+                      <CardMoneySummary
+                        primaryLabel={primaryLabel}
+                        totalAmount={cardFin.totalAmount}
+                        paidAmount={cardFin.paidAmount}
+                        remainingAmount={cardFin.remainingAmount}
+                        isDue={cardFin.isDue}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* TAB 1 CONTENT: Direct Inline-Editable Official Nikkoh PO A4 Form */}
@@ -2054,35 +2236,79 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             <div className="space-y-3" data-testid="dntt-tab-workspace">
               {directActivePo && directPoDntts.length > 0 && activeDirectDntt ? (
                 <>
-                  {/* Installment Switcher Bar */}
-                  <div className="no-print bg-white border border-slate-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-bold text-slate-500 uppercase mr-1">
-                        Đợt thanh toán:
+                  {/* Standardized ĐNTT Installment Cards */}
+                  <div className="no-print space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600">
+                        Các đợt Đề nghị thanh toán ({directPoDntts.length} đợt)
                       </span>
+                      <span className="text-[11px] text-slate-500">
+                        Sửa trực tiếp trên biểu mẫu A4 bên dưới rồi bấm <strong>Lưu</strong> hoặc{' '}
+                        <strong>In bản cứng</strong>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {directPoDntts.map((pr, idx) => {
                         const isSel = pr.id === activeDirectDntt.id;
+                        const dnttAmount = pr.actualPaymentAmount || pr.requestedAmount || 0;
+                        const dnttPaid = pr.status === 'PAID' ? dnttAmount : 0;
+                        const dnttRemaining = pr.status === 'PAID' ? 0 : dnttAmount;
+                        const dnttIsDue =
+                          pr.status !== 'PAID' &&
+                          (Boolean(pr.directorApproval) ||
+                            Boolean(pr.accountantSentAt) ||
+                            (Boolean(pr.requestDate) && pr.requestDate <= todayIsoStr));
+
                         return (
                           <button
                             key={pr.id}
                             type="button"
+                            data-testid={`dntt-card-${pr.id}`}
                             onClick={() => setDirectSelectedDnttId(pr.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                            className={`w-full text-left rounded-2xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
                               isSel
-                                ? 'bg-slate-900 text-white'
-                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                ? 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-md'
+                                : 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-sm'
                             }`}
                           >
-                            Đợt {idx + 1} · {formatVND(pr.actualPaymentAmount || pr.requestedAmount)}
-                            {pr.status === 'PAID' ? ' ✓' : ''}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                                  Đợt {idx + 1} · {pr.installmentLabel || pr.requestNumber}
+                                </p>
+                                <p className="text-[11px] font-semibold text-slate-500 tabular-nums truncate mt-0.5">
+                                  {pr.requestNumber}
+                                </p>
+                              </div>
+                              <span
+                                className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                  pr.status === 'PAID'
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : dnttIsDue
+                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                }`}
+                              >
+                                {pr.status === 'PAID'
+                                  ? 'Đã thanh toán'
+                                  : dnttIsDue
+                                  ? 'Đến hạn TT'
+                                  : 'Chờ thanh toán'}
+                              </span>
+                            </div>
+
+                            <CardMoneySummary
+                              primaryLabel="Giá trị Đề nghị thanh toán"
+                              totalAmount={dnttAmount}
+                              paidAmount={dnttPaid}
+                              remainingAmount={dnttRemaining}
+                              isDue={dnttIsDue}
+                            />
                           </button>
                         );
                       })}
                     </div>
-                    <span className="text-[11px] text-slate-500">
-                      Sửa trực tiếp trên biểu mẫu A4 bên dưới rồi bấm <strong>Lưu</strong> hoặc{' '}
-                      <strong>In bản cứng</strong>
-                    </span>
                   </div>
 
                   <PaymentRequestPdfModal
@@ -2317,8 +2543,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           <p className="text-[10px] font-medium text-slate-500">
                             Giá dự kiến (Đã VAT)
                           </p>
-                          <p className="text-xs font-mono-tabular font-bold text-slate-900">
-                            {formatVND(ctr.quotedAmount || 0)}
+                          <p className="text-base font-extrabold text-blue-700 tabular-nums">
+                            {formatVndCard(ctr.quotedAmount || 0)}
                           </p>
                         </div>
 
@@ -2809,26 +3035,36 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
-                            <span className={`font-mono-tabular ${isCancelledRow ? 'line-through' : ''}`}>
-                              {row.codeLine}
-                            </span>
-                            <span>·</span>
-                            <span
-                              className={`inline-flex items-center gap-1 font-mono-tabular font-semibold ${
-                                isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-700'
-                              }`}
-                            >
-                              <span>{formatVND(row.totalAmount)}</span>
-                              {po && (
-                                <FieldAuditTriangleBadge
-                                  logs={collectPoRowAuditLogs(po, paymentRequests)}
-                                  users={users}
-                                  titleHint="Lịch sử điều chỉnh"
-                                  testId={`po-row-audit-pin-${row.id}`}
-                                />
-                              )}
-                            </span>
+                          <div className="mt-1 space-y-1.5 max-w-md">
+                            <div className="text-[11px] text-slate-500 font-mono-tabular">
+                              <span className={isCancelledRow ? 'line-through' : ''}>
+                                {row.codeLine}
+                              </span>
+                            </div>
+                            <CardMoneySummary
+                              primaryLabel={
+                                row.kind === 'PO'
+                                  ? 'Giá trị PO'
+                                  : row.kind === 'OTHER_EXPENSE'
+                                  ? 'Giá trị Đề nghị thanh toán'
+                                  : 'Giá trị dự kiến'
+                              }
+                              totalAmount={row.totalAmount}
+                              paidAmount={row.paidAmount}
+                              remainingAmount={Math.max(0, row.totalAmount - row.paidAmount)}
+                              isDue={row.pendingPayAmount > 0}
+                              isCancelled={isCancelledRow}
+                              auditBadge={
+                                po ? (
+                                  <FieldAuditTriangleBadge
+                                    logs={collectPoRowAuditLogs(po, paymentRequests)}
+                                    users={users}
+                                    titleHint="Lịch sử điều chỉnh"
+                                    testId={`po-row-audit-pin-${row.id}`}
+                                  />
+                                ) : undefined
+                              }
+                            />
                           </div>
                           <div className={`text-xs mt-0.5 line-clamp-1 ${isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-600'}`}>
                             {row.scopeText}
@@ -3392,21 +3628,33 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           {row.categoryLabel} · {row.codeLine}
                         </div>
                       </div>
-                      <div
-                        className={`text-right shrink-0 font-mono-tabular font-bold text-sm inline-flex items-center gap-1 ${
-                          isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-900'
-                        }`}
-                      >
-                        <span>{formatVND(row.totalAmount)}</span>
-                        {po && (
-                          <FieldAuditTriangleBadge
-                            logs={collectPoRowAuditLogs(po, paymentRequests)}
-                            users={users}
-                            titleHint="Lịch sử điều chỉnh"
-                            testId={`po-mobile-audit-pin-${row.id}`}
-                          />
-                        )}
-                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/70 border border-slate-200/80 p-2.5">
+                      <CardMoneySummary
+                        primaryLabel={
+                          row.kind === 'PO'
+                            ? 'Giá trị PO'
+                            : row.kind === 'OTHER_EXPENSE'
+                            ? 'Giá trị Đề nghị thanh toán'
+                            : 'Giá trị dự kiến'
+                        }
+                        totalAmount={row.totalAmount}
+                        paidAmount={row.paidAmount}
+                        remainingAmount={Math.max(0, row.totalAmount - row.paidAmount)}
+                        isDue={row.pendingPayAmount > 0}
+                        isCancelled={isCancelledRow}
+                        auditBadge={
+                          po ? (
+                            <FieldAuditTriangleBadge
+                              logs={collectPoRowAuditLogs(po, paymentRequests)}
+                              users={users}
+                              titleHint="Lịch sử điều chỉnh"
+                              testId={`po-mobile-audit-pin-${row.id}`}
+                            />
+                          ) : undefined
+                        }
+                      />
                     </div>
 
                     {isCancelledRow && row.cancelMeta ? (
