@@ -771,10 +771,10 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               <NikkohLogo variant="dark" size="sm" layout="inline" customLogoUrl={companyLogoUrl} />
               <div className="text-[11px] leading-snug">
                 <p className="font-bold text-[13px] tracking-wide uppercase">
-                  NIKKOH CONSTRUCTION AND TRADING JSC
+                  CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
                 </p>
                 <p>Tầng 4, Số 62 Nguyễn Huy Tưởng, Thanh Xuân, Hà Nội</p>
-                <p>MST: 0108519991 · Hotline: 024.6688.8886</p>
+                <p>MST: 0107745076 · Hotline: 024.6688.8886</p>
               </div>
             </div>
             <div className="text-right shrink-0">

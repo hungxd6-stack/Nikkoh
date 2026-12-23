@@ -141,8 +141,12 @@ import {
   resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
+import { buildUnifiedPoTableRows } from '../utils/poUnifiedTable';
 import type { InlineAddendumUpsertPayload } from '../utils/poInlineAddendums';
-import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
+import {
+  isPurchaseOrderInPrStage,
+  MissingInfoFieldKey,
+} from '../utils/poProposalWorkflow';
 import type { PoSupplementPatch } from './PoMissingInfoModal';
 import { InfoTooltip } from './RowActionMenu';
 import {
@@ -241,6 +245,172 @@ export interface WorkspaceExternalNavCommand {
   stage: WorkspaceStageId;
   tab: DetailTab;
   stage2ShowClientCashflow?: boolean;
+}
+
+export interface ProjectRollupAlertCounts {
+  poTabCount: number;
+  contractTabCount: number;
+  dnttTabCount: number;
+  poTotalAlerts: number;
+  stage1Alerts: number;
+  stage2Alerts: number;
+  stage3Alerts: number;
+  expensesAlerts: number;
+  clientCashflowAlerts: number;
+  materialsAlerts: number;
+  scheduleAlerts: number;
+  handoverAlerts: number;
+  warrantyAlerts: number;
+  bonusPayoutAlerts: number;
+  projectGrandTotalAlerts: number;
+}
+
+/**
+ * Công thức cộng dồn cảnh báo thống nhất 3 tầng (Tầng 1 Ngoài Trang Chủ -> Tầng 2 Trong Dự Án -> Tầng 3 Chi Tiết Từng Tab):
+ * - poTotalAlerts = ĐẶT HÀNG PO + HỢP ĐỒNG + ĐNTT (khớp 100% số đếm 3 tab trong ProjectPurchaseOrdersTab)
+ * - stage1Alerts  = Cảnh báo Chặng 01 (Chuẩn bị)
+ * - stage2Alerts  = Chi phí + Dòng tiền CĐT + Vật tư + Tiến độ (không cộng trùng PO)
+ * - stage3Alerts  = Nghiệm thu/Defect + Bảo hành + Chi trả thưởng
+ * - projectGrandTotalAlerts = poTotalAlerts + stage1Alerts + stage2Alerts + stage3Alerts
+ */
+export function computeProjectRollupAlerts(
+  project: Project,
+  currentUser: UserAccount,
+  acceptanceRecords: AcceptanceRecord[],
+  users?: UserAccount[],
+  options?: { hasScheduleChangeAlert?: boolean }
+): ProjectRollupAlertCounts {
+  if (isExternalPartner(currentUser)) {
+    const defectStats = computeDefectStats(project.defectItems ?? []);
+    return {
+      poTabCount: 0,
+      contractTabCount: 0,
+      dnttTabCount: 0,
+      poTotalAlerts: 0,
+      stage1Alerts: 0,
+      stage2Alerts: 0,
+      stage3Alerts: defectStats.pendingReview,
+      expensesAlerts: 0,
+      clientCashflowAlerts: 0,
+      materialsAlerts: 0,
+      scheduleAlerts: 0,
+      handoverAlerts: defectStats.pendingReview,
+      warrantyAlerts: 0,
+      bonusPayoutAlerts: 0,
+      projectGrandTotalAlerts: defectStats.pendingReview,
+    };
+  }
+
+  const visibleTabs = getVisibleWorkspaceTabsForUser(currentUser, project) as readonly string[];
+  const canAccessPo = visibleTabs.includes('purchaseOrders');
+
+  let poTabCount = 0;
+  let contractTabCount = 0;
+  let dnttTabCount = 0;
+
+  if (canAccessPo) {
+    const pos = project.purchaseOrders ?? [];
+    const paymentRequests = project.paymentRequests ?? [];
+    const activeNonCancelledPos = pos.filter((p) => p.status !== 'CANCELLED');
+    const unifiedRows = buildUnifiedPoTableRows(project, currentUser);
+
+    let incomingRequestsCount = 0;
+    for (const row of unifiedRows) {
+      if (row.isCancelled) continue;
+      if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
+        incomingRequestsCount += 1;
+      } else if (
+        row.kind === 'FIELD_PROPOSAL' &&
+        row.proposal &&
+        row.proposal.status === 'PENDING_PURCHASING'
+      ) {
+        incomingRequestsCount += 1;
+      } else if (
+        row.kind === 'PO' &&
+        row.po &&
+        isPurchaseOrderInPrStage(row.po, paymentRequests)
+      ) {
+        incomingRequestsCount += 1;
+      }
+    }
+
+    const draftNeedAction = activeNonCancelledPos.filter(
+      (p) =>
+        p.status === 'DRAFT' &&
+        !isPurchaseOrderInPrStage(p, paymentRequests) &&
+        !p.directorApproval
+    ).length;
+
+    poTabCount = incomingRequestsCount + draftNeedAction;
+
+    contractTabCount = activeNonCancelledPos.filter((p) => {
+      if (isPoSettledOrCancelled(p, paymentRequests)) return false;
+      const fin = computePoFinancials(p);
+      const rev = getEffectiveContractReviewStatus(p);
+      return (
+        doesPoRequirePendingContractAction(p, paymentRequests) ||
+        (fin.needsContract &&
+          p.contractStatus !== 'COMPLETED' &&
+          rev !== 'APPROVED_FOR_PRINT' &&
+          !p.contractApprovedForPrint)
+      );
+    }).length;
+
+    dnttTabCount = paymentRequests.filter((pr) => {
+      const linkedPo = pos.find((p) => p.id === pr.poId);
+      if (!linkedPo || linkedPo.status === 'CANCELLED') return false;
+      return pr.status !== 'PAID';
+    }).length;
+  }
+
+  const poTotalAlerts = poTabCount + contractTabCount + dnttTabCount;
+
+  const actionMap = evaluateRoleScopedTabActionItems(
+    project,
+    currentUser,
+    acceptanceRecords,
+    undefined,
+    users
+  );
+
+  const stage1Alerts = actionMap.overview.filter(
+    (a) => a.entityKind !== 'PAYMENT_70' && a.entityKind !== 'BONUS_PAYOUT'
+  ).length;
+  const clientCashflowAlerts = actionMap.overview.filter(
+    (a) => a.entityKind === 'PAYMENT_70'
+  ).length;
+  const bonusPayoutAlerts = actionMap.overview.filter(
+    (a) => a.entityKind === 'BONUS_PAYOUT'
+  ).length;
+  const expensesAlerts = actionMap.expenses.length;
+  const materialsAlerts = actionMap.materials.length;
+  const scheduleAlerts = actionMap.schedule.length + (options?.hasScheduleChangeAlert ? 1 : 0);
+  const handoverAlerts = actionMap.handover.length;
+  const warrantyAlerts = actionMap.warranty.length;
+
+  const stage2Alerts =
+    expensesAlerts + clientCashflowAlerts + materialsAlerts + scheduleAlerts;
+  const stage3Alerts = handoverAlerts + warrantyAlerts + bonusPayoutAlerts;
+  const projectGrandTotalAlerts =
+    poTotalAlerts + stage1Alerts + stage2Alerts + stage3Alerts;
+
+  return {
+    poTabCount,
+    contractTabCount,
+    dnttTabCount,
+    poTotalAlerts,
+    stage1Alerts,
+    stage2Alerts,
+    stage3Alerts,
+    expensesAlerts,
+    clientCashflowAlerts,
+    materialsAlerts,
+    scheduleAlerts,
+    handoverAlerts,
+    warrantyAlerts,
+    bonusPayoutAlerts,
+    projectGrandTotalAlerts,
+  };
 }
 
 interface ProjectDetailWorkspaceProps {
@@ -1815,14 +1985,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const currentSupervisor = teamUsers.find((u) => u.role === 'SITE_SUPERVISOR');
 
+  const projectAlertCounts = useMemo(
+    () => computeProjectRollupAlerts(project, currentUser, acceptanceRecords, users),
+    [project, currentUser, acceptanceRecords, users]
+  );
+
   const stageBadgeCounts = {
-    stage1_init: tabPendingCounts.overview,
-    stage2_exec:
-      tabPendingCounts.purchaseOrders +
-      tabPendingCounts.expenses +
-      tabPendingCounts.materials +
-      tabPendingCounts.schedule,
-    stage3_close: tabPendingCounts.handover + tabPendingCounts.warranty,
+    stage1_init: projectAlertCounts.stage1Alerts,
+    stage2_exec: projectAlertCounts.stage2Alerts,
+    stage3_close: projectAlertCounts.stage3Alerts,
   };
 
   const rightStageDockItems: Array<{
@@ -1925,7 +2096,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           id: 'purchaseOrders',
           label: 'Đặt hàng (PO)',
           icon: ShoppingCart,
-          badge: tabPendingCounts.purchaseOrders,
+          badge: projectAlertCounts.poTotalAlerts,
           active: !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
@@ -1938,7 +2109,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             ? 'Tạm ứng & Chi phí'
             : 'Chi phí (KT-02)',
           icon: Receipt,
-          badge: tabPendingCounts.expenses,
+          badge: projectAlertCounts.expensesAlerts,
           active: !stage2ShowClientCashflow && activeTab === 'expenses',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
@@ -1951,7 +2122,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 id: 'clientCashflow',
                 label: 'Dòng tiền CĐT',
                 icon: Coins,
-                badge: payment70MyActionReason ? 1 : 0,
+                badge: projectAlertCounts.clientCashflowAlerts || (payment70MyActionReason ? 1 : 0),
                 active: stage2ShowClientCashflow,
                 onSelect: () => {
                   setStage2ShowClientCashflow(true);
@@ -1964,7 +2135,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           id: 'materials',
           label: 'Vật tư & Mẫu',
           icon: Package,
-          badge: tabPendingCounts.materials,
+          badge: projectAlertCounts.materialsAlerts,
           active: !stage2ShowClientCashflow && activeTab === 'materials',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
@@ -1975,7 +2146,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           id: 'schedule',
           label: 'Tiến độ & Báo cáo',
           icon: Calendar,
-          badge: tabPendingCounts.schedule,
+          badge: projectAlertCounts.scheduleAlerts,
           active: !stage2ShowClientCashflow && activeTab === 'schedule',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
@@ -1990,7 +2161,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'handover_defect',
         label: 'Nghiệm thu & Defect',
         icon: ClipboardCheck,
-        badge: defectStats.pendingReview,
+        badge: Math.max(projectAlertCounts.handoverAlerts, defectStats.pendingReview),
         active: stage3SubTab === 'handover_defect' && activeTab === 'handover',
         onSelect: () => {
           setStage3SubTab('handover_defect');
@@ -2001,7 +2172,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'warranty',
         label: 'Bảo hành & Bảo trì',
         icon: ShieldCheck,
-        badge: tabPendingCounts.warranty,
+        badge: projectAlertCounts.warrantyAlerts,
         active: stage3SubTab === 'warranty' || activeTab === 'warranty',
         onSelect: () => {
           setStage3SubTab('warranty');
@@ -2023,7 +2194,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'handover_profit',
         label: 'Lợi nhuận & Thưởng',
         icon: Award,
-        badge: bonusPayoutMyActionReason ? 1 : 0,
+        badge: projectAlertCounts.bonusPayoutAlerts || (bonusPayoutMyActionReason ? 1 : 0),
         active: stage3SubTab === 'handover_profit' && activeTab === 'handover',
         onSelect: () => {
           setStage3SubTab('handover_profit');
@@ -2038,7 +2209,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     stage2ShowClientCashflow,
     stage3SubTab,
     activeTab,
-    tabPendingCounts,
+    projectAlertCounts,
     currentUser,
     project,
     canSeeClientPaymentBlock,
@@ -2551,7 +2722,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'mobile_expenses',
         label: 'Chi phí',
         icon: Receipt,
-        badge: tabPendingCounts.expenses,
+        badge: projectAlertCounts.expensesAlerts,
         onSelect: () => navigateToDetailTab('expenses'),
       });
     }
@@ -2560,7 +2731,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'mobile_cashflow',
         label: 'Thu CĐT',
         icon: Coins,
-        badge: payment70MyActionReason ? 1 : 0,
+        badge: projectAlertCounts.clientCashflowAlerts || (payment70MyActionReason ? 1 : 0),
         onSelect: () => navigateToDetailTab('expenses', { clientCashflow: true }),
       });
     }
@@ -2569,7 +2740,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'mobile_schedule',
         label: 'Tiến độ',
         icon: Calendar,
-        badge: tabPendingCounts.materials + tabPendingCounts.schedule,
+        badge: projectAlertCounts.materialsAlerts + projectAlertCounts.scheduleAlerts,
         onSelect: () => navigateToDetailTab('schedule'),
       });
     }
@@ -2578,7 +2749,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'mobile_bonus',
         label: 'Thưởng',
         icon: Award,
-        badge: bonusPayoutMyActionReason ? 1 : 0,
+        badge: projectAlertCounts.bonusPayoutAlerts || (bonusPayoutMyActionReason ? 1 : 0),
         onSelect: () => {
           setShowProjectPartnersModal(false);
           setShowProjectBonusModal(true);
@@ -2592,9 +2763,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     canSeeClientPaymentBlock,
     canOpenScheduleOrMaterialsTab,
     canOpenProjectBonusRail,
-    tabPendingCounts.expenses,
-    tabPendingCounts.materials,
-    tabPendingCounts.schedule,
+    projectAlertCounts.expensesAlerts,
+    projectAlertCounts.clientCashflowAlerts,
+    projectAlertCounts.materialsAlerts,
+    projectAlertCounts.scheduleAlerts,
+    projectAlertCounts.bonusPayoutAlerts,
     payment70MyActionReason,
     bonusPayoutMyActionReason,
   ]);
@@ -2639,6 +2812,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       (clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRED' ||
         clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRING_SOON'));
 
+  const isPoDirectScreen =
+    !isPartner && !stage2ShowClientCashflow && activeTab === 'purchaseOrders';
+  const shouldShowRightHubRail =
+    !isPartner && mobileStageHubRailItems.length > 0 && (isProjectOpenCanvas || isPoDirectScreen);
+
   return (
     <div className="space-y-3 md:space-y-3.5 pb-6 md:pb-4">
       {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
@@ -2678,7 +2856,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* UNIFIED STICKY DARK PROJECT HEADER (MOBILE & PC): Nút Back nổi bật + Tên dự án + Nút MUA HÀNG PO */}
+      {/* UNIFIED STICKY DARK PROJECT HEADER (MOBILE & PC): Nút Back nổi bật + Tên dự án + Nút MUA HÀNG PO hoặc Bảng KT-02 */}
       {!isPartner && (
         <header
           data-testid="mobile-project-sticky-header"
@@ -2703,35 +2881,49 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
             <div className="min-w-0 flex-1">
               <h1 className="text-sm md:text-lg font-extrabold text-white truncate leading-tight">
-                {isProjectOpenCanvas ? project.name : activeStageHeading}
+                {isProjectOpenCanvas
+                  ? project.name
+                  : isPoDirectScreen
+                  ? 'ĐẶT HÀNG PO'
+                  : activeStageHeading}
               </h1>
               <p className="text-[10px] md:text-xs font-semibold text-cyan-200 truncate">
                 {isProjectOpenCanvas ? project.code : `${project.code} · ${project.name}`}
               </p>
             </div>
 
-            {canOpenPurchaseOrdersTab && (
-              <button
-                type="button"
-                data-testid="mobile-header-po-btn"
-                onClick={() => navigateToDetailTab('purchaseOrders')}
-                className={`relative inline-flex items-center gap-1 md:gap-2 h-10 md:h-11 px-2.5 md:px-5 rounded-xl text-[11px] md:text-sm font-extrabold md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0 ${
-                  !stage2ShowClientCashflow && activeTab === 'purchaseOrders'
-                    ? 'bg-white text-slate-950 ring-2 ring-amber-400'
-                    : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                }`}
-              >
-                <ShoppingCart className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
-                <span>MUA HÀNG PO</span>
-                {tabPendingCounts.purchaseOrders > 0 && (
-                  <span
-                    data-testid="mobile-header-po-badge"
-                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                  >
-                    {tabPendingCounts.purchaseOrders > 99 ? '99+' : tabPendingCounts.purchaseOrders}
-                  </span>
-                )}
-              </button>
+            {isPoDirectScreen ? (
+              canOpenExpensesTab ? (
+                <button
+                  type="button"
+                  data-testid="mobile-header-kt02-btn"
+                  onClick={() => navigateToDetailTab('expenses')}
+                  className="inline-flex items-center gap-1.5 h-10 md:h-11 px-3 md:px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-500/80 text-white text-[11px] md:text-sm font-extrabold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Receipt className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-300 shrink-0" />
+                  <span>Bảng KT-02</span>
+                </button>
+              ) : null
+            ) : (
+              canOpenPurchaseOrdersTab && (
+                <button
+                  type="button"
+                  data-testid="mobile-header-po-btn"
+                  onClick={() => navigateToDetailTab('purchaseOrders')}
+                  className="relative inline-flex items-center gap-1 md:gap-2 h-10 md:h-11 px-2.5 md:px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] md:text-sm font-extrabold md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                  <span>MUA HÀNG PO</span>
+                  {projectAlertCounts.poTotalAlerts > 0 && (
+                    <span
+                      data-testid="mobile-header-po-badge"
+                      className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                    >
+                      {projectAlertCounts.poTotalAlerts > 99 ? '99+' : projectAlertCounts.poTotalAlerts}
+                    </span>
+                  )}
+                </button>
+              )
             )}
           </div>
         </header>
@@ -2802,7 +2994,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       {!isPartner && activeStage !== 'client_contract' && onAcknowledgeLaunchOrder && (
         <div
           className={`w-full max-w-5xl mx-auto ${
-            isProjectOpenCanvas && mobileStageHubRailItems.length > 0
+            shouldShowRightHubRail
               ? 'pl-3 pr-16 md:pl-6 md:pr-24'
               : 'px-3 md:px-6'
           }`}
@@ -2821,7 +3013,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           isPartner
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
             : `w-full max-w-5xl mx-auto space-y-4 ${
-                isProjectOpenCanvas && mobileStageHubRailItems.length > 0
+                shouldShowRightHubRail
                   ? 'pl-3 pr-16 md:pl-6 md:pr-24'
                   : 'px-2.5 md:px-6'
               }`
@@ -3111,45 +3303,45 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     )}
                   </div>
                 </div>
-
-                {/* UNIFIED RIGHT VERTICAL ACTION RAIL (CHỈ HIỆN Ở MÀN 3 CHẶNG & THEO PHÂN QUYỀN — ẨN NẾU RỖNG) */}
-                {mobileStageHubRailItems.length > 0 && (
-                  <aside
-                    aria-label="Lối tắt nhanh dự án"
-                    data-testid="mobile-project-hub-right-rail"
-                    className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
-                  >
-                    {mobileStageHubRailItems.map((item) => {
-                      const ItemIcon = item.icon;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          data-testid={`mobile-hub-rail-${item.id}`}
-                          onClick={item.onSelect}
-                          title={item.label}
-                          aria-label={item.label}
-                          className="relative w-11 h-11 md:w-16 md:h-16 rounded-xl md:rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 md:gap-1 active:scale-95 transition-transform cursor-pointer shadow-sm"
-                        >
-                          <ItemIcon className="w-4 h-4 md:w-6 md:h-6 text-amber-200 shrink-0" />
-                          <span className="text-[8px] md:text-xs font-bold md:font-semibold leading-none text-slate-100 max-w-[40px] md:max-w-[58px] truncate">
-                            {item.label}
-                          </span>
-                          {item.badge > 0 && (
-                            <span
-                              data-testid={`mobile-hub-rail-badge-${item.id}`}
-                              className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                            >
-                              {item.badge > 99 ? '99+' : item.badge}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </aside>
-                )}
               </div>
             </div>
+          )}
+
+          {/* UNIFIED RIGHT VERTICAL ACTION RAIL (GIỮ HIỂN THỊ Ở CẢ MÀN 3 CHẶNG & MÀN MUA HÀNG PO — ĐÚNG PHÂN QUYỀN) */}
+          {shouldShowRightHubRail && (
+            <aside
+              aria-label="Lối tắt nhanh dự án"
+              data-testid="mobile-project-hub-right-rail"
+              className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+            >
+              {mobileStageHubRailItems.map((item) => {
+                const ItemIcon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`mobile-hub-rail-${item.id}`}
+                    onClick={item.onSelect}
+                    title={item.label}
+                    aria-label={item.label}
+                    className="relative w-11 h-11 md:w-16 md:h-16 rounded-xl md:rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-500/75 text-white flex flex-col items-center justify-center gap-0.5 md:gap-1 active:scale-95 transition-transform cursor-pointer shadow-sm"
+                  >
+                    <ItemIcon className="w-4 h-4 md:w-6 md:h-6 text-amber-200 shrink-0" />
+                    <span className="text-[8px] md:text-xs font-bold md:font-semibold leading-none text-slate-100 max-w-[40px] md:max-w-[58px] truncate">
+                      {item.label}
+                    </span>
+                    {item.badge > 0 && (
+                      <span
+                        data-testid={`mobile-hub-rail-badge-${item.id}`}
+                        className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
+                      >
+                        {item.badge > 99 ? '99+' : item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </aside>
           )}
 
           {/* CLIENT PORTAL OR INTERNAL STAGE / SUB-TAB SHELL */}
@@ -3157,60 +3349,67 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             <section
               aria-label={project.name}
               className={
-                isPartner
-                  ? 'space-y-4'
+                isPartner || isPoDirectScreen
+                  ? 'space-y-3'
                   : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-xl overflow-hidden'
               }
             >
-              {/* UNIFIED DRILLED-IN STAGE SUB-TABS BAR (MOBILE & PC — Ẩn thanh phải để bảng/form rộng 100%) */}
-              {!isPartner && !isProjectOpenCanvas && activeStage !== 'client_contract' && (
-                <div
-                  data-testid="mobile-stage-subtabs-bar"
-                  className="bg-white border-b border-slate-200 px-2.5 md:px-5 py-2 md:py-3 space-y-2 no-print"
-                >
-                  <button
-                    type="button"
-                    onClick={() => navigateToStage('overview')}
-                    className="inline-flex items-center gap-1 text-xs md:text-sm font-extrabold text-blue-700 hover:text-blue-900 cursor-pointer"
+              {/* UNIFIED DRILLED-IN STAGE SUB-TABS BAR (Ẩn hoàn toàn khi đang ở màn hình MUA HÀNG PO) */}
+              {!isPartner &&
+                !isProjectOpenCanvas &&
+                !isPoDirectScreen &&
+                activeStage !== 'client_contract' && (
+                  <div
+                    data-testid="mobile-stage-subtabs-bar"
+                    className="bg-white border-b border-slate-200 px-2.5 md:px-5 py-2 md:py-3 space-y-2 no-print"
                   >
-                    <ChevronLeft className="w-4 h-4 md:w-4.5 md:h-4.5" />
-                    <span>Quay lại 3 chặng dự án</span>
-                  </button>
-                  {leftContextualSubTabs.length > 0 && (
-                    <div className="flex items-center gap-1.5 md:gap-2 overflow-x-auto no-scrollbar pb-0.5 pt-1">
-                      {leftContextualSubTabs.map((sub) => {
-                        const SubIcon = sub.icon;
-                        return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            data-testid={`mobile-subtab-${sub.id}`}
-                            onClick={sub.onSelect}
-                            className={`relative inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 md:py-2 rounded-xl text-xs md:text-sm font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
-                              sub.active
-                                ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                            }`}
-                          >
-                            <SubIcon className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
-                            <span>{sub.label}</span>
-                            {sub.badge > 0 && (
-                              <span
-                                data-testid={`mobile-subtab-badge-${sub.id}`}
-                                className="inline-flex items-center justify-center min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none tabular-nums ring-1 ring-white"
-                              >
-                                {sub.badge > 99 ? '99+' : sub.badge}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => navigateToStage('overview')}
+                      className="inline-flex items-center gap-1 text-xs md:text-sm font-extrabold text-blue-700 hover:text-blue-900 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4 md:w-4.5 md:h-4.5" />
+                      <span>Quay lại 3 chặng dự án</span>
+                    </button>
+                    {leftContextualSubTabs.length > 0 && (
+                      <div className="flex items-center gap-1.5 md:gap-2 overflow-x-auto no-scrollbar pb-0.5 pt-1">
+                        {leftContextualSubTabs.map((sub) => {
+                          const SubIcon = sub.icon;
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              data-testid={`mobile-subtab-${sub.id}`}
+                              onClick={sub.onSelect}
+                              className={`relative inline-flex items-center gap-1.5 px-3 md:px-4 py-1.5 md:py-2 rounded-xl text-xs md:text-sm font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                                sub.active
+                                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                              }`}
+                            >
+                              <SubIcon className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+                              <span>{sub.label}</span>
+                              {sub.badge > 0 && (
+                                <span
+                                  data-testid={`mobile-subtab-badge-${sub.id}`}
+                                  className="inline-flex items-center justify-center min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none tabular-nums ring-1 ring-white"
+                                >
+                                  {sub.badge > 99 ? '99+' : sub.badge}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <div className={isPartner ? 'space-y-4' : 'p-2.5 sm:p-5 space-y-4'}>
+              <div
+                className={
+                  isPartner || isPoDirectScreen ? 'space-y-3' : 'p-2.5 sm:p-5 space-y-4'
+                }
+              >
                 {/* TAB 1: OVERVIEW & TEAM (EXTERNAL CLIENT PORTAL) */}
                 {activeTab === 'overview' && isExternalClient && (
                   <div data-testid="client-portal-overview" className="space-y-4">
