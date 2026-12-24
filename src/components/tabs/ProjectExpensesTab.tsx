@@ -1961,6 +1961,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           onCreateFieldPoProposal={onCreateFieldPoProposal}
           onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
+          onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
           actionReasonByAdvanceId={advanceActionReasonById}
           onlyShowActionable={onlyMyActions}
           onToggleOnlyShowActionable={() => setOnlyMyActions((v) => !v)}
@@ -4322,11 +4323,22 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   ? [{ id: `leg-${exp.id}`, name: exp.attachmentName || 'Chứng từ', url: exp.attachmentUrl }]
                   : [];
               const uncs = exp.uncAttachments ?? [];
+              const isPendingDirectorOtherExp =
+                exp.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
+                (!exp.workflowStatus && exp.approvalStatus === 'Chờ duyệt');
+              const isWaitingPurchasingOtherExp =
+                !isInactive && exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE';
               const canLeaderReview =
                 !isInactive &&
-                canLeaderApproveOtherExpense(currentUser, project, exp) &&
-                (exp.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
-                  (!exp.workflowStatus && exp.approvalStatus === 'Chờ duyệt'));
+                isPendingDirectorOtherExp &&
+                (currentUser.role === 'SUPER_ADMIN' ||
+                  (exp.flowType === 'COMPANY_PREPAID' &&
+                    canLeaderApproveOtherExpense(currentUser, project, exp)));
+              const displayStatusBadge = isPendingDirectorOtherExp
+                ? { label: 'Chờ Giám đốc duyệt', tone: 'amber' as const }
+                : isWaitingPurchasingOtherExp
+                ? { label: 'Chờ Purchasing thực hiện', tone: 'sky' as const }
+                : statusBadge;
               const canAcctProcess = !isInactive && canAccountantProcessOtherExpense(currentUser);
               const canOpenDntt =
                 !hideSensitiveAmount &&
@@ -4455,19 +4467,28 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            statusBadge.tone === 'emerald'
+                            displayStatusBadge.tone === 'emerald'
                               ? 'bg-emerald-100 text-emerald-800'
-                              : statusBadge.tone === 'rose'
+                              : displayStatusBadge.tone === 'rose'
                               ? 'bg-rose-100 text-rose-800'
-                              : statusBadge.tone === 'purple'
+                              : displayStatusBadge.tone === 'purple'
                               ? 'bg-purple-100 text-purple-800'
-                              : statusBadge.tone === 'sky'
+                              : displayStatusBadge.tone === 'sky'
                               ? 'bg-sky-100 text-sky-800'
                               : 'bg-amber-100 text-amber-900'
                           }`}
                         >
-                          {statusBadge.label}
+                          {displayStatusBadge.label}
                         </span>
+                        {isWaitingPurchasingOtherExp && onJumpToPurchaseOrdersTab && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToPurchaseOrdersTab()}
+                            className="px-2 py-0.5 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[10px] font-bold cursor-pointer"
+                          >
+                            → Mở hàng đợi Purchasing
+                          </button>
+                        )}
                       </div>
 
                       <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -4653,7 +4674,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             >
                               {exp.flowType === 'COMPANY_PREPAID'
                                 ? 'Xác nhận vào dự án'
-                                : 'Duyệt xin chi'}
+                                : '✅ Phê duyệt'}
                             </button>
                             <button
                               type="button"
@@ -5063,6 +5084,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onCreateFieldPoProposal={onCreateFieldPoProposal}
         onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
         onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
+        onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
         actionReasonByAdvanceId={advanceActionReasonById}
         onlyShowActionable={onlyMyActions}
       />

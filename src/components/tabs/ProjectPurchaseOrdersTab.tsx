@@ -120,6 +120,7 @@ import {
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
+  isPoAccountantSigned,
   isPoSubmittedForApproval,
   isPoUnlockedForDntt,
 } from '../../utils/documentApprovals';
@@ -1560,13 +1561,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
           };
         }
-        if (fin.needsContract && contractRevStatus === 'PENDING_ACCOUNTANT') {
-          return {
-            label: 'Duyệt in Hợp đồng',
-            tone: 'amber',
-            onClick: () => openEditPo(po, 'CONTRACT'),
-          };
-        }
         if (!canStrictEditOrDeletePo) {
           return null;
         }
@@ -1617,10 +1611,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         }
         if (doesPoRequirePendingContractAction(po, paymentRequests)) {
           return {
-            label:
-              contractRevStatus === 'RETURNED_TO_PURCHASING'
-                ? 'Sửa Hợp đồng'
-                : 'Gửi Hợp đồng',
+            label: 'Soạn / Upload HĐ',
             tone: 'amber',
             onClick: () => openEditPo(po, 'CONTRACT'),
           };
@@ -1761,17 +1752,159 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     return activeNonCancelledPos.find((p) => p.id === directSelectedPoId) ?? null;
   }, [activeNonCancelledPos, directSelectedPoId, directIsCreatingNew]);
 
-  // Incoming unhandled PO requests (for Pop-up: "BẠN CÓ YÊU CẦU THỰC HIỆN PO")
+  // =========================================================================
+  // TRẠNG THÁI XÁC NHẬN YÊU CẦU PO TỪ GIÁM SÁT HIỆN TRƯỜNG (PM -> PURCHASING)
+  // Lưu tại du_an.sample_header._poIntakeMeta + localStorage cache
+  // =========================================================================
+  type PoIntakeStateEntry = {
+    state: 'PENDING_PM_REQUEST_CONFIRM' | 'READY_FOR_PURCHASING';
+    confirmedByName?: string;
+    confirmedAt?: string;
+  };
+  type PoIntakeMetaMap = Record<string, PoIntakeStateEntry>;
+  const poIntakeStorageKey = `nikkoh_po_intake_meta_${project.id}`;
+  const [poIntakeMeta, setPoIntakeMeta] = useState<PoIntakeMetaMap>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem(`nikkoh_po_intake_meta_${project.id}`);
+        if (raw) return JSON.parse(raw) as PoIntakeMetaMap;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [confirmingIntakeKey, setConfirmingIntakeKey] = useState<string | null>(null);
+
+  const persistPoIntakeMeta = async (
+    nextMeta: PoIntakeMetaMap
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setPoIntakeMeta(nextMeta);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(poIntakeStorageKey, JSON.stringify(nextMeta));
+      }
+    } catch {
+      // non-fatal
+    }
+    if (!isSupabaseConfigured || !supabase || !project.id) {
+      return { ok: true };
+    }
+    try {
+      const { data: currentRow, error: readErr } = await supabase
+        .from('du_an')
+        .select('sample_header')
+        .eq('id', project.id)
+        .maybeSingle();
+      if (readErr) {
+        return { ok: false, error: `Không đọc được dữ liệu dự án: ${readErr.message}` };
+      }
+      const existingHeader =
+        currentRow &&
+        typeof (currentRow as { sample_header?: unknown }).sample_header === 'object' &&
+        (currentRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+          ? { ...(currentRow as { sample_header: Record<string, unknown> }).sample_header }
+          : {};
+      const { error: writeErr } = await supabase
+        .from('du_an')
+        .update({
+          sample_header: {
+            ...existingHeader,
+            _poIntakeMeta: nextMeta,
+          },
+        })
+        .eq('id', project.id);
+      if (writeErr) {
+        return { ok: false, error: `Không lưu được trạng thái chuyển Purchasing: ${writeErr.message}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Lỗi kết nối Supabase.',
+      };
+    }
+  };
+
+  const isSubmittedBySiteSupervisor = (submitterId?: string): boolean => {
+    if (!submitterId) return false;
+    const submitter = (users ?? []).find((u) => u.id === submitterId);
+    return submitter?.role === 'SITE_SUPERVISOR';
+  };
+
+  // Pending PO requests from SITE_SUPERVISOR waiting for PM confirmation (HIDDEN from PURCHASING)
+  const pendingPmConfirmRequests = useMemo(() => {
+    const items: Array<{
+      key: string;
+      kind: 'PROPOSAL' | 'PR_PO';
+      partnerName: string;
+      scope: string;
+      amount: number;
+      submittedByName: string;
+      proposal?: FieldPoProposal;
+      po?: PurchaseOrder;
+    }> = [];
+    for (const row of allRows) {
+      if (row.isCancelled) continue;
+      if (
+        row.kind === 'FIELD_PROPOSAL' &&
+        row.proposal &&
+        (row.proposal.status === 'PENDING_PM_APPROVAL' ||
+          row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL')
+      ) {
+        const key = `PROP:${row.proposal.id}`;
+        if (poIntakeMeta[key]?.state === 'READY_FOR_PURCHASING') continue;
+        items.push({
+          key,
+          kind: 'PROPOSAL',
+          partnerName: row.proposal.partnerName,
+          scope: row.proposal.workScope,
+          amount: row.proposal.amount,
+          submittedByName: row.proposal.createdByName || 'Giám sát hiện trường',
+          proposal: row.proposal,
+        });
+      } else if (
+        row.kind === 'PO' &&
+        row.po &&
+        isPurchaseOrderInPrStage(row.po, paymentRequests)
+      ) {
+        const key = `PR:${row.po.id}`;
+        const fromSupervisor =
+          isSubmittedBySiteSupervisor(row.po.proposalSubmittedById) ||
+          poIntakeMeta[key]?.state === 'PENDING_PM_REQUEST_CONFIRM';
+        if (fromSupervisor && poIntakeMeta[key]?.state !== 'READY_FOR_PURCHASING') {
+          items.push({
+            key,
+            kind: 'PR_PO',
+            partnerName: row.po.partnerName,
+            scope: row.po.workScope,
+            amount: row.totalAmount,
+            submittedByName: row.po.proposalSubmittedByName || 'Giám sát hiện trường',
+            po: row.po,
+          });
+        }
+      }
+    }
+    return items;
+  }, [allRows, paymentRequests, poIntakeMeta, users]);
+
+  const pendingPmConfirmKeySet = useMemo(
+    () => new Set(pendingPmConfirmRequests.map((x) => x.key)),
+    [pendingPmConfirmRequests]
+  );
+
+  // Incoming unhandled PO requests READY_FOR_PURCHASING (for Pop-up: "BẠN CÓ YÊU CẦU THỰC HIỆN PO")
   const incomingPoRequests = useMemo(() => {
     const items: Array<{
       key: string;
-      kind: 'CONTRACTOR' | 'PROPOSAL' | 'PR_PO';
+      kind: 'CONTRACTOR' | 'PROPOSAL' | 'PR_PO' | 'OTHER_EXPENSE';
       partnerName: string;
       scope: string;
       amount: number;
       contractor?: ProjectContractor;
       proposal?: FieldPoProposal;
       po?: PurchaseOrder;
+      expense?: ExpenseItem;
     }> = [];
     for (const row of allRows) {
       if (row.isCancelled) continue;
@@ -1787,7 +1920,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       } else if (
         row.kind === 'FIELD_PROPOSAL' &&
         row.proposal &&
-        row.proposal.status === 'PENDING_PURCHASING'
+        (row.proposal.status === 'PENDING_PURCHASING' ||
+          poIntakeMeta[`PROP:${row.proposal.id}`]?.state === 'READY_FOR_PURCHASING')
       ) {
         items.push({
           key: `PROP:${row.proposal.id}`,
@@ -1802,8 +1936,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         row.po &&
         isPurchaseOrderInPrStage(row.po, paymentRequests)
       ) {
+        const key = `PR:${row.po.id}`;
+        // Khóa: Yêu cầu từ Giám sát hiện trường CHƯA được PM xác nhận KHÔNG được hiện bên Purchasing
+        if (pendingPmConfirmKeySet.has(key)) continue;
         items.push({
-          key: `PR:${row.po.id}`,
+          key,
           kind: 'PR_PO',
           partnerName: row.po.partnerName,
           scope: row.po.workScope,
@@ -1812,8 +1949,26 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         });
       }
     }
+    // Chi phí khác đã được Giám đốc phê duyệt -> Chờ Purchasing thực hiện PO / ĐNTT
+    for (const exp of project.expenses ?? []) {
+      if (exp.recordState === 'DELETED' || exp.recordState === 'TRANSFERRED_OUT') continue;
+      if (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE') {
+        const amt = Math.round(
+          (Number(exp.preTaxAmount) || 0) *
+            (1 + (Number(exp.vatPercent) || 0) / 100 - (Number(exp.tncnPercent) || 0) / 100)
+        );
+        items.push({
+          key: `EXP:${exp.id}`,
+          kind: 'OTHER_EXPENSE',
+          partnerName: exp.recipientName || exp.enteredBy || 'Chi phí khác đã duyệt',
+          scope: `[Chi phí khác - Đã duyệt GĐ] ${exp.description}`,
+          amount: Math.max(0, amt),
+          expense: exp,
+        });
+      }
+    }
     return items;
-  }, [allRows, paymentRequests]);
+  }, [allRows, paymentRequests, pendingPmConfirmKeySet, poIntakeMeta, project.expenses]);
 
   const activePopupRequest = useMemo(
     () => incomingPoRequests.find((req) => !dismissedRequestPopupIds.includes(req.key)) ?? null,
@@ -1981,6 +2136,15 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             setContractDocVault(remoteVault);
             try {
               window.localStorage.setItem(vaultStorageKey, JSON.stringify(remoteVault));
+            } catch {
+              // ignore storage quota warning
+            }
+          }
+          const remoteIntake = header?._poIntakeMeta as PoIntakeMetaMap | undefined;
+          if (remoteIntake && typeof remoteIntake === 'object') {
+            setPoIntakeMeta(remoteIntake);
+            try {
+              window.localStorage.setItem(poIntakeStorageKey, JSON.stringify(remoteIntake));
             } catch {
               // ignore storage quota warning
             }
@@ -2245,6 +2409,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       return '⚠️ Chờ lập PO';
     }
     if (!targetPo.directorApproval && isPoSubmittedForApproval(targetPo)) {
+      if (!isPoAccountantSigned(targetPo)) {
+        return '🔎 Chờ KT xác nhận PO';
+      }
       return '✍️ Chờ GĐ duyệt PO';
     }
     return null;
@@ -2254,10 +2421,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     const debt = getPoContractDocDebtInfo(targetPo);
     if (debt.hasDebt && debt.badgeText) return debt.badgeText;
     if (!pendingContractPoIdSet.has(targetPo.id)) return null;
-    const rev = getEffectiveContractReviewStatus(targetPo);
-    if (rev === 'RETURNED_TO_PURCHASING') return '↩️ Trả về bổ sung HĐ';
-    if (rev === 'PENDING_ACCOUNTANT') return '📄 Chờ KT duyệt HĐ';
-    return '📄 Chờ lập HĐ';
+    return '📄 Chờ lập / upload HĐ';
   };
 
   const getDnttCardAlertLabel = (pr: PaymentRequest): string | null => {
@@ -2349,7 +2513,58 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     );
   }, [directPoDntts, directSelectedDnttId]);
 
+  const handleConfirmPmRequestToPurchasing = async (
+    item: (typeof pendingPmConfirmRequests)[number]
+  ) => {
+    setConfirmingIntakeKey(item.key);
+    try {
+      if (item.kind === 'PROPOSAL' && item.proposal) {
+        if (item.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' && onReviewFieldPoProposalAdvance) {
+          const res = await onReviewFieldPoProposalAdvance(
+            project.id,
+            item.proposal.id,
+            'REDIRECT_TO_NEW_FUND'
+          );
+          if (!res.ok) {
+            setFeedback({ type: 'err', text: res.error || 'Không thể chuyển yêu cầu sang Purchasing.' });
+            return;
+          }
+        } else if (onReviewFieldPoProposalByPm) {
+          const res = await onReviewFieldPoProposalByPm(
+            project.id,
+            item.proposal.id,
+            'APPROVE'
+          );
+          if (!res.ok) {
+            setFeedback({ type: 'err', text: res.error || 'Không thể xác nhận chuyển Purchasing.' });
+            return;
+          }
+        }
+      }
+      const nextMeta: PoIntakeMetaMap = {
+        ...poIntakeMeta,
+        [item.key]: {
+          state: 'READY_FOR_PURCHASING',
+          confirmedByName: currentUser.name,
+          confirmedAt: new Date().toISOString(),
+        },
+      };
+      await persistPoIntakeMeta(nextMeta);
+      setFeedback({
+        type: 'ok',
+        text: `Đã xác nhận yêu cầu "${item.partnerName}" và chuyển sang hàng đợi Purchasing lập PO.`,
+      });
+    } finally {
+      setConfirmingIntakeKey(null);
+    }
+  };
+
   const handleAcceptIncomingRequest = (req: (typeof incomingPoRequests)[number]) => {
+    if (req.kind === 'OTHER_EXPENSE' && req.expense) {
+      setActiveOtherExpenseId(req.expense.id);
+      setDismissedRequestPopupIds((prev) => (prev.includes(req.key) ? prev : [...prev, req.key]));
+      return;
+    }
     setShowFullListView(false);
     setThreeTabMode('PO');
     setOpenedFormMode('PO');
@@ -3154,6 +3369,62 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               </div>
             )}
 
+          {/* PM Red Alert Banner: Yêu cầu đặt hàng từ Giám sát hiện trường CHỜ PM XÁC NHẬN trước khi chuyển Purchasing */}
+          {(currentUser.role === 'PM' ||
+            currentUser.role === 'PROJECT_DIRECTOR' ||
+            currentUser.role === 'SUPER_ADMIN') &&
+            openedFormMode === 'NONE' &&
+            threeTabMode === 'PO' &&
+            pendingPmConfirmRequests.length > 0 && (
+              <div
+                data-testid="pm-pending-request-confirm-banner"
+                className="no-print rounded-2xl border-2 border-rose-500 bg-gradient-to-r from-rose-50 via-white to-amber-50 p-3.5 sm:p-4 shadow-md space-y-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-rose-600 text-white text-xs font-extrabold tabular-nums shrink-0 animate-pulse">
+                    {pendingPmConfirmRequests.length}
+                  </span>
+                  <h4 className="text-xs sm:text-sm font-black uppercase tracking-wide text-rose-700">
+                    ⏳ Chờ PM xác nhận yêu cầu đặt hàng từ công trường (Chưa gửi sang Purchasing)
+                  </h4>
+                </div>
+                <div className="space-y-2">
+                  {pendingPmConfirmRequests.map((item) => (
+                    <div
+                      key={item.key}
+                      className="rounded-xl border border-rose-200 bg-white px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-bold text-slate-900">
+                          {item.partnerName} ·{' '}
+                          <span className="font-extrabold text-blue-700 tabular-nums">
+                            {formatVndCard(item.amount)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 truncate">
+                          {item.scope || 'Theo đề xuất hiện trường'} · Người gửi: {item.submittedByName}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`pm-confirm-to-purchasing-${item.key}`}
+                        disabled={confirmingIntakeKey === item.key}
+                        onClick={() => void handleConfirmPmRequestToPurchasing(item)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>
+                          {confirmingIntakeKey === item.key
+                            ? 'Đang chuyển...'
+                            : '✅ Xác nhận chuyển Purchasing'}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
           {/* ==================================================================== */}
           {/* MODE A: GAME UI GRADIENT BANNER CARDS (DEFAULT VIEW — ẨN FORM GIẤY)  */}
           {/* ==================================================================== */}
@@ -3893,17 +4164,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         ? 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70'
                         : 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70';
 
-                      const contractStatusText = isReturned
-                        ? 'Trả về bổ sung'
-                        : item.contractStatus === 'COMPLETED'
-                        ? 'Đã ký · Hoàn tất'
-                        : !fin.needsContract
-                        ? 'Miễn lập HĐ'
-                        : hasSignedScan
-                        ? 'Bản scan đã tải'
-                        : isApprovedPrint
-                        ? 'Đã duyệt in · Chờ ký'
-                        : 'Chờ ký / KT duyệt';
+                      const contractStatusText =
+                        item.contractStatus === 'COMPLETED'
+                          ? 'Đã ký · Hoàn tất'
+                          : !fin.needsContract
+                          ? 'Miễn lập HĐ'
+                          : hasSignedScan
+                          ? 'Bản scan đã tải'
+                          : 'Chờ soạn & upload bản ký';
 
                       const contractDateDisplay = item.contractCompletedAt
                         ? formatShortDayMonth(item.contractCompletedAt.slice(0, 10))
@@ -4276,6 +4544,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
               {/* TAB 1 FORM: Direct Inline-Editable Official Nikkoh PO A4 Form */}
               {openedFormMode === 'PO' && (
+                <div className="space-y-2.5">
+                  {currentUser.role === 'SUPER_ADMIN' &&
+                    directActivePo &&
+                    !directActivePo.directorApproval &&
+                    directActivePo.status !== 'CANCELLED' &&
+                    !canDirectorApprovePoNow(directActivePo, currentUser) && (
+                      <div
+                        data-testid="po-director-waiting-prior-lock"
+                        className="no-print rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-950 flex items-center gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>
+                          {!isPoSubmittedForApproval(directActivePo)
+                            ? '🔒 Khóa quy trình 4 bước: PO đang là Bản nháp — Chờ Purchasing ký chốt & Kế toán xác nhận hồ sơ trước khi Giám đốc phê duyệt.'
+                            : '🔒 Khóa quy trình 4 bước: Chờ Kế toán kiểm tra & xác nhận hồ sơ PO trước khi hiện nút Phê duyệt / Trả lại của Giám đốc.'}
+                        </span>
+                      </div>
+                    )}
                 <EditablePoA4Sheet
                   project={project}
                   po={directActivePo}
@@ -4305,7 +4591,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       : undefined
                   }
                   onApprovePoTier={
-                    onApprovePurchaseOrderTier
+                    onApprovePurchaseOrderTier &&
+                    (currentUser.role !== 'SUPER_ADMIN' ||
+                      (directActivePo !== null &&
+                        canDirectorApprovePoNow(directActivePo, currentUser)))
                       ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
                       : undefined
                   }
@@ -4327,6 +4616,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setOpenedFormMode('CONTRACT');
                   }}
                 />
+                </div>
               )}
 
               {/* TAB 2 FORM: Kéo thả chứng từ 4 nhóm + Bỏ qua sang ĐNTT + Thanh lý HĐ + Contract Template Editor */}
@@ -4648,6 +4938,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                 return (
                 <div className="space-y-3" data-testid="contract-tab-enhanced-wrapper">
+                  <div className="no-print rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-[11px] font-semibold text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      📝 <strong>Hợp đồng &amp; Thanh lý Hợp đồng ký ngoài</strong> — Không duyệt qua app. Chỉ hỗ trợ: Lập/Chỉnh sửa, Lưu, In PDF, Upload bản đã ký (Scan/Ảnh) và Bỏ qua sang ĐNTT.
+                    </span>
+                  </div>
                   {/* 1. KHU VỰC KÉO THẢ / UPLOAD 4 NHÓM CHỨNG TỪ GỐC THẦU PHỤ (ĐẶT TRƯỚC FORM SOẠN MẪU) */}
                   {targetPoForVault && vaultDebtInfo && (
                     <div className="rounded-2xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
@@ -5058,16 +5353,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   onSkipContract={
                     onSkipLinkedContract
                       ? (poId) => onSkipLinkedContract(project.id, poId)
-                      : undefined
-                  }
-                  onAccountantApprovePrint={
-                    onAccountantApproveContractPrint
-                      ? (poId) => onAccountantApproveContractPrint(project.id, poId)
-                      : undefined
-                  }
-                  onAccountantReturn={
-                    onAccountantReturnContract
-                      ? (poId, reason) => onAccountantReturnContract(project.id, poId, reason)
                       : undefined
                   }
                   onTransferExtractedToDntt={async (targetPo, extracted) => {
@@ -5833,8 +6118,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 </span>
                               )}
                             {!isCancelledRow && isPropWaitingPm && (
-                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                Chờ PM phê duyệt
+                              <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                                ⏳ Chờ PM xác nhận yêu cầu
                               </span>
                             )}
                             {!isCancelledRow && isPropPmRevision && (
@@ -6378,8 +6663,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             </span>
                           )}
                           {!isCancelledRow && isPropWaitingPm && (
-                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                              Chờ PM phê duyệt
+                            <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                              ⏳ Chờ PM xác nhận yêu cầu
                             </span>
                           )}
                           {!isCancelledRow && isPropPmRevision && (
@@ -6829,7 +7114,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onApprovePoTier={
-            onApprovePurchaseOrderTier
+            onApprovePurchaseOrderTier &&
+            (currentUser.role !== 'SUPER_ADMIN' ||
+              (workspacePo !== null && canDirectorApprovePoNow(workspacePo, currentUser)))
               ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
               : undefined
           }
@@ -7000,17 +7287,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onCancelInlineAddendum
               ? (rootPoId, addendumId) =>
                   onCancelInlineAddendum(project.id, rootPoId, addendumId)
-              : undefined
-          }
-          onAccountantApproveContractPrint={
-            onAccountantApproveContractPrint
-              ? (poId) => onAccountantApproveContractPrint(project.id, poId)
-              : undefined
-          }
-          onAccountantReturnContract={
-            onAccountantReturnContract
-              ? (poId, reason) =>
-                  onAccountantReturnContract(project.id, poId, reason)
               : undefined
           }
           onCreateAdHocPaymentRequest={
