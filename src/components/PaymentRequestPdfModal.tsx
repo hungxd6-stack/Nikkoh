@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
+  Image as ImageIcon,
   Lock,
-  Pencil,
   Plus,
   Printer,
   RotateCcw,
@@ -12,9 +13,11 @@ import {
   ShieldAlert,
   ShieldCheck,
   Split,
+  Upload,
   X,
 } from 'lucide-react';
 import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
+import { uploadFileToNikkohStorage } from '../services/storageService';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   buildPaymentRequestPdfFilename,
@@ -173,6 +176,26 @@ function saveDnttCustomLabels(requestId: string, labels: DnttCustomLabels): void
   } catch {
     // ignore storage quota errors
   }
+}
+
+const BANK_RECEIPT_TAG_REGEX = /\[BIEN_LAI:(https?:\/\/[^\]]+|data:[^\]]+)\]/i;
+
+function extractBankReceiptUrl(noteText?: string | null): string {
+  if (!noteText) return '';
+  const match = noteText.match(BANK_RECEIPT_TAG_REGEX);
+  return match ? match[1].trim() : '';
+}
+
+function stripBankReceiptTag(noteText?: string | null): string {
+  if (!noteText) return '';
+  return noteText.replace(BANK_RECEIPT_TAG_REGEX, '').replace(/\s*\|\s*$/, '').trim();
+}
+
+function composeAdjustmentNoteWithReceipt(plainNote: string, receiptUrl: string): string {
+  const cleanNote = stripBankReceiptTag(plainNote);
+  const cleanUrl = receiptUrl.trim();
+  if (!cleanUrl) return cleanNote;
+  return cleanNote ? `${cleanNote} | [BIEN_LAI:${cleanUrl}]` : `[BIEN_LAI:${cleanUrl}]`;
 }
 
 export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
@@ -361,15 +384,27 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const [paidDate, setPaidDate] = useState(paymentRequest.paidDate || '');
   const [voucherNumber, setVoucherNumber] = useState(paymentRequest.voucherNumber || '');
 
-  // Accountant payment confirmation inputs
+  // Accountant payment confirmation inputs (Bank reconciliation ready)
   const todayIso = new Date().toISOString().slice(0, 10);
   const [acctPayAmount, setAcctPayAmount] = useState<number>(
     paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount
   );
   const [acctPayDate, setAcctPayDate] = useState<string>(todayIso);
-  const [acctVoucherNo, setAcctVoucherNo] = useState<string>('');
-  const [acctAdjNote, setAcctAdjNote] = useState<string>('');
+  const [acctVoucherNo, setAcctVoucherNo] = useState<string>(paymentRequest.voucherNumber || '');
+  const [acctAdjNote, setAcctAdjNote] = useState<string>(
+    stripBankReceiptTag(paymentRequest.accountantAdjustmentNote)
+  );
+  const [acctReceiptUrl, setAcctReceiptUrl] = useState<string>(
+    extractBankReceiptUrl(paymentRequest.accountantAdjustmentNote) ||
+      extractBankReceiptUrl(paymentRequest.note)
+  );
+  const [acctReceiptName, setAcctReceiptName] = useState<string>('');
+  const [uploadingReceipt, setUploadingReceipt] = useState<boolean>(false);
   const [showPayConfirmModal, setShowPayConfirmModal] = useState<boolean>(false);
+
+  const hasVatOnLinkedPo = linkedPoForLock
+    ? Number(linkedPoForLock.vatPercent || 0) > 0
+    : true;
 
   useEffect(() => {
     setProjectTitleHeader(paymentRequest.projectTitleHeader);
@@ -389,6 +424,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setPaidDate(paymentRequest.paidDate || '');
     setVoucherNumber(paymentRequest.voucherNumber || '');
     setAcctPayAmount(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount);
+    setAcctVoucherNo(paymentRequest.voucherNumber || '');
+    setAcctAdjNote(stripBankReceiptTag(paymentRequest.accountantAdjustmentNote));
+    setAcctReceiptUrl(
+      extractBankReceiptUrl(paymentRequest.accountantAdjustmentNote) ||
+        extractBankReceiptUrl(paymentRequest.note)
+    );
+    setAcctReceiptName('');
     setInlineDirty(false);
     setDirectorReturnOpen(false);
     setDirectorReturnReason('');
@@ -864,13 +906,31 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     );
   };
 
+  const handleUploadBankReceipt = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingReceipt(true);
+    setErrorMsg(null);
+    const up = await uploadFileToNikkohStorage(file, 'expenses', project.id);
+    setUploadingReceipt(false);
+    if (!up.ok || !up.publicUrl) {
+      setErrorMsg(up.error || 'Không thể tải ảnh biên lai chuyển khoản lên hệ thống.');
+      return;
+    }
+    setAcctReceiptUrl(up.publicUrl);
+    setAcctReceiptName(up.fileName || file.name);
+  };
+
   const handleConfirmAccountantPaid = async (override?: {
     paidDate: string;
     voucherNumber: string;
   }) => {
     const finalDate = override?.paidDate || acctPayDate || todayIso;
-    const finalVoucher =
-      override?.voucherNumber !== undefined ? override.voucherNumber : acctVoucherNo;
+    const finalVoucher = (
+      override?.voucherNumber !== undefined ? override.voucherNumber : acctVoucherNo
+    ).trim();
+    const combinedAdjNote = composeAdjustmentNoteWithReceipt(acctAdjNote, acctReceiptUrl);
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -878,20 +938,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       paidAmount: canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount,
       paidDate: finalDate,
       voucherNumber: finalVoucher,
-      adjustmentNote: acctAdjNote,
+      adjustmentNote: combinedAdjNote,
     });
     setSaving(false);
     if (!res.ok) {
       setErrorMsg(res.error || 'Không thể xác nhận đã thanh toán ĐNTT.');
       return;
     }
+    setAcctVoucherNo(finalVoucher);
     setShowPayConfirmModal(false);
     if (res.remainderPaymentRequest) {
       setCreatedRemainderReq(res.remainderPaymentRequest);
       setSuccessMsg(
         `Đã xác nhận thanh toán ${formatVND(
           canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount
-        )}. Hệ thống đã tự động tách dòng phần còn lại (${formatVND(
+        )}${finalVoucher ? ` (Mã GD: ${finalVoucher})` : ''}. Hệ thống đã tự động tách dòng phần còn lại (${formatVND(
           res.remainderPaymentRequest.requestedAmount
         )}) trên PO & đồng bộ KT-02.`
       );
@@ -899,7 +960,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       setSuccessMsg(
         `Đã xác nhận thanh toán hoàn tất ${formatVND(
           canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount
-        )} và đồng bộ sang Form KT-02.`
+        )}${finalVoucher ? ` (Mã GD: ${finalVoucher})` : ''} và đồng bộ sang Form KT-02.`
       );
     }
   };
@@ -967,21 +1028,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <span>{saving ? 'Đang lưu...' : '💾 Lưu'}</span>
                 </button>
               )}
-              {canMutateDntt && !isUnsavedDraft && (
-                <button
-                  type="button"
-                  data-testid="dntt-edit-btn"
-                  onClick={() => setEditMode((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                    editMode
-                      ? 'border-amber-500 bg-amber-500 text-slate-950'
-                      : 'border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950'
-                  }`}
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>{editMode ? 'Đóng khung sửa nhanh' : 'Bảng sửa nhanh'}</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={handlePrintCleanPdf}
@@ -990,18 +1036,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 <Printer className="w-3.5 h-3.5" />
                 <span>In PDF</span>
               </button>
-              {canAccountantApprove && !isPaid && !isDirectorApproved && onAccountantReturn && !isUnsavedDraft && (
-                <button
-                  type="button"
-                  data-testid="dntt-accountant-return-toggle-btn"
-                  disabled={saving}
-                  onClick={() => setShowReturnBox((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Trả lại</span>
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -1096,30 +1130,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {canMutateDntt && (
-                <>
-                  {editMode ? (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleSave()}
-                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>Lưu thay đổi</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="dntt-edit-btn"
-                      onClick={() => setEditMode(true)}
-                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 text-xs font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Điều chỉnh</span>
-                    </button>
-                  )}
-                </>
+              {canMutateDntt && !isUnsavedDraft && (
+                <button
+                  type="button"
+                  data-testid="dntt-save-btn"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Đang lưu...' : '💾 Lưu thay đổi'}</span>
+                </button>
               )}
 
               {canSubmitDntt && (
@@ -1132,19 +1153,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>✓ Purchasing Ký &amp; Gửi Kế toán</span>
-                </button>
-              )}
-
-              {canAccountantApprove && !isPaid && !isDirectorApproved && onAccountantReturn && (
-                <button
-                  type="button"
-                  data-testid="dntt-accountant-return-toggle-btn"
-                  disabled={saving}
-                  onClick={() => setShowReturnBox((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Trả lại</span>
                 </button>
               )}
 
@@ -1590,26 +1598,77 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Số UNC / Phiếu chi
+                    Số tham chiếu giao dịch ngân hàng (UNC / FT...)
                   </label>
                   <input
                     type="text"
+                    data-testid="dntt-bank-ref-input"
                     value={acctVoucherNo}
                     onChange={(e) => setAcctVoucherNo(e.target.value)}
-                    placeholder="UNC-2026-..."
+                    placeholder="VD: FT26356308338020"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
                   />
                 </div>
 
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Ghi chú điều chỉnh thực chi (tùy chọn)
+                    Ảnh biên lai chuyển khoản (UNC / Bill ngân hàng)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-emerald-400 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-900 font-semibold cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {uploadingReceipt
+                          ? 'Đang tải ảnh biên lai...'
+                          : acctReceiptUrl
+                          ? 'Đổi ảnh biên lai'
+                          : 'Tải lên ảnh biên lai CK'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*,.pdf"
+                        disabled={uploadingReceipt || saving}
+                        onChange={(e) => void handleUploadBankReceipt(e)}
+                        className="hidden"
+                      />
+                    </label>
+                    {acctReceiptUrl && (
+                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-emerald-200 bg-white">
+                        <ImageIcon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <a
+                          href={acctReceiptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-bold text-blue-700 hover:underline inline-flex items-center gap-1 max-w-[160px] truncate"
+                        >
+                          <span className="truncate">{acctReceiptName || 'Xem ảnh biên lai'}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAcctReceiptUrl('');
+                            setAcctReceiptName('');
+                          }}
+                          aria-label="Xóa ảnh biên lai"
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-1">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ghi chú thực chi (tùy chọn)
                   </label>
                   <input
                     type="text"
                     value={acctAdjNote}
                     onChange={(e) => setAcctAdjNote(e.target.value)}
-                    placeholder="VD: Kế toán chi đợt 1 theo cân đối ngân sách công ty, phần còn lại bổ sung sau..."
+                    placeholder="Ghi chú chi đợt..."
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                   />
                 </div>
@@ -1617,7 +1676,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 <div className="flex items-end">
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || uploadingReceipt}
                     data-testid="dntt-confirm-paid-btn"
                     onClick={() => {
                       setErrorMsg(null);
@@ -1652,27 +1711,54 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {isPaid && (
-            <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>
-                  Đã xác nhận thanh toán thực tế{' '}
-                  <strong className="font-mono-tabular">
-                    {formatVND(paymentRequest.actualPaymentAmount)}
-                  </strong>{' '}
-                  ngày <strong>{formatDateVN(paymentRequest.paidDate || '')}</strong>
-                  {paymentRequest.voucherNumber ? ` · UNC/CT: ${paymentRequest.voucherNumber}` : ''}
-                  {paymentRequest.paidByName ? ` · Người xác nhận: ${paymentRequest.paidByName}` : ''}
-                </span>
+          {isPaid && (() => {
+            const paidReceiptUrl =
+              extractBankReceiptUrl(paymentRequest.accountantAdjustmentNote) ||
+              extractBankReceiptUrl(paymentRequest.note);
+            const cleanPaidAdjNote = stripBankReceiptTag(paymentRequest.accountantAdjustmentNote);
+            return (
+              <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    Đã xác nhận thanh toán thực tế{' '}
+                    <strong className="font-mono-tabular">
+                      {formatVND(paymentRequest.actualPaymentAmount)}
+                    </strong>{' '}
+                    ngày <strong>{formatDateVN(paymentRequest.paidDate || '')}</strong>
+                    {paymentRequest.voucherNumber ? (
+                      <>
+                        {' · Mã GD ngân hàng: '}
+                        <strong className="font-mono-tabular px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-950">
+                          {paymentRequest.voucherNumber}
+                        </strong>
+                      </>
+                    ) : null}
+                    {paymentRequest.paidByName ? ` · Người xác nhận: ${paymentRequest.paidByName}` : ''}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {paidReceiptUrl && (
+                    <a
+                      href={paidReceiptUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold shadow-2xs"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Xem biên lai CK</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {cleanPaidAdjNote && (
+                    <span className="text-[11px] italic text-emerald-800">
+                      Ghi chú: {cleanPaidAdjNote}
+                    </span>
+                  )}
+                </div>
               </div>
-              {paymentRequest.accountantAdjustmentNote && (
-                <span className="text-[11px] italic text-emerald-800">
-                  Ghi chú: {paymentRequest.accountantAdjustmentNote}
-                </span>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {/* Trường hợp A — Nhập Giá trị Nghiệm thu Quyết toán Thực tế (Không cần Phụ lục HĐ / PO mới) */}
           {canEditFinalSettlement && (
@@ -2167,12 +2253,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </th>
                     <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
                       <div>
-                        {isLaborContract ? 'Amount (Gross)' : 'Amount (included VAT)'}
+                        {isLaborContract
+                          ? 'Amount (Net after PIT)'
+                          : hasVatOnLinkedPo
+                          ? 'Amount (Included VAT)'
+                          : 'Amount (VND)'}
                       </div>
                       <div className="font-normal text-[11px]">
                         {isLaborContract
-                          ? 'Giá trị (VNĐ)'
-                          : 'Giá trị (bao gồm VAT)'}
+                          ? 'Giá trị thanh toán (Thực nhận sau TNCN)'
+                          : hasVatOnLinkedPo
+                          ? 'Giá trị thanh toán (Đã gồm VAT)'
+                          : 'Giá trị thanh toán (Không VAT)'}
                       </div>
                     </th>
                     <th className="border border-slate-800 px-2 py-2 w-[8%]">Đơn vị</th>
@@ -2417,7 +2509,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           />
                         ) : (
                           <span>
-                            {paymentRequest.accountantAdjustmentNote ||
+                            {stripBankReceiptTag(paymentRequest.accountantAdjustmentNote) ||
                               paymentRequest.adHocReason ||
                               note ||
                               (isLaborContract
@@ -2465,8 +2557,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </th>
                     <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
                     <th className="border border-slate-800 px-2.5 py-2 text-right w-[23%]">
-                      <div>Amount</div>
-                      <div className="font-normal text-[11px]">Giá trị (VNĐ)</div>
+                      <div>Amount (Net after PIT)</div>
+                      <div className="font-normal text-[11px]">
+                        Giá trị thanh toán (Thực nhận sau TNCN)
+                      </div>
                     </th>
                     <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
                     <th className="border border-slate-800 px-2.5 py-2 text-left w-[20%]">
@@ -2625,7 +2719,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
-                      {paymentRequest.accountantAdjustmentNote || ''}
+                      {stripBankReceiptTag(paymentRequest.accountantAdjustmentNote)}
                     </td>
                   </tr>
                 </tbody>
@@ -2639,8 +2733,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </th>
                     <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
                     <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
-                      <div>Amount (included VAT)</div>
-                      <div className="font-normal text-[11px]">Giá trị (bao gồm VAT)</div>
+                      <div>
+                        {hasVatOnLinkedPo ? 'Amount (Included VAT)' : 'Amount (VND)'}
+                      </div>
+                      <div className="font-normal text-[11px]">
+                        {hasVatOnLinkedPo
+                          ? 'Giá trị thanh toán (Đã gồm VAT)'
+                          : 'Giá trị thanh toán (Không VAT)'}
+                      </div>
                     </th>
                     <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
                     <th className="border border-slate-800 px-2.5 py-2 text-left w-[23%]">
@@ -2787,7 +2887,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
-                      {paymentRequest.accountantAdjustmentNote || ''}
+                      {stripBankReceiptTag(paymentRequest.accountantAdjustmentNote)}
                     </td>
                   </tr>
                 </tbody>
@@ -2990,25 +3090,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   !isUnsavedDraft &&
                   !isPaid &&
                   !isRequesterSigned &&
-                  currentUser.role === 'PURCHASING';
+                  canSubmitDntt;
                 const canPmSignBox =
                   !isUnsavedDraft &&
                   !isPaid &&
+                  isRequesterSigned &&
                   !isPmSigned &&
                   (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') &&
                   Boolean(onApproveDnttTier);
-                const canAccountantSignBox =
-                  !isUnsavedDraft &&
-                  !isPaid &&
-                  !isAcctSigned &&
-                  currentUser.role === 'ACCOUNTANT' &&
-                  Boolean(onApproveDnttTier);
-                const canDirectorSignBox =
-                  !isUnsavedDraft &&
-                  !isPaid &&
-                  !isDirSigned &&
-                  currentUser.role === 'SUPER_ADMIN' &&
-                  Boolean(onApproveDnttTier);
+                // Khóa chặt quy trình 4 bước tuần tự: Kế toán chỉ ký sau khi Purchasing đã ký
+                const canAccountantSignBox = canAccountantSignNow;
+                // Khóa chặt quy trình 4 bước tuần tự: Giám đốc CHỈ duyệt sau khi KHÔNG phải DRAFT và Purchasing + Kế toán đã xác nhận
+                const canDirectorSignBox = canDirectorApproveNow;
 
                 return (
                   <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -3156,30 +3249,46 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                               </span>
                             )
                           ) : canAccountantSignBox && onApproveDnttTier ? (
-                            <button
-                              type="button"
-                              data-testid="dntt-sig-accountant-confirm-btn"
-                              disabled={saving || sigActionBusy !== null}
-                              onClick={async () => {
-                                setSigActionBusy('ACCOUNTANT');
-                                setErrorMsg(null);
-                                const res = await onApproveDnttTier(paymentRequest.id, 'ACCOUNTANT');
-                                setSigActionBusy(null);
-                                if (res && res.ok === false) {
-                                  setErrorMsg(res.error || 'Không thể xác nhận hồ sơ ĐNTT.');
-                                } else {
-                                  setSuccessMsg('Kế toán đã xác nhận hồ sơ ĐNTT thành công!');
-                                }
-                              }}
-                              className="no-print px-2.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
-                            >
-                              {sigActionBusy === 'ACCOUNTANT'
-                                ? 'Đang xác nhận...'
-                                : '✅ Xác nhận hồ sơ'}
-                            </button>
+                            <div className="no-print flex flex-col gap-1.5 w-full">
+                              <button
+                                type="button"
+                                data-testid="dntt-sig-accountant-confirm-btn"
+                                disabled={saving || sigActionBusy !== null}
+                                onClick={async () => {
+                                  setSigActionBusy('ACCOUNTANT');
+                                  setErrorMsg(null);
+                                  const res = await onApproveDnttTier(paymentRequest.id, 'ACCOUNTANT');
+                                  setSigActionBusy(null);
+                                  if (res && res.ok === false) {
+                                    setErrorMsg(res.error || 'Không thể xác nhận hồ sơ ĐNTT.');
+                                  } else {
+                                    setShowReturnBox(false);
+                                    setSuccessMsg('Kế toán đã xác nhận hồ sơ ĐNTT thành công!');
+                                  }
+                                }}
+                                className="w-full px-2.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                              >
+                                {sigActionBusy === 'ACCOUNTANT'
+                                  ? 'Đang xác nhận...'
+                                  : '✅ Xác nhận hồ sơ'}
+                              </button>
+                              {onAccountantReturn && (
+                                <button
+                                  type="button"
+                                  data-testid="dntt-sig-accountant-return-btn"
+                                  disabled={saving || sigActionBusy !== null}
+                                  onClick={() => setShowReturnBox((v) => !v)}
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-sans text-[11px] font-bold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                                >
+                                  ↩️ Trả lại
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <span className="no-print text-[10.5px] italic text-slate-400">
-                              Chờ Kế toán xác nhận
+                              {!isRequesterSigned
+                                ? 'Chờ Purchasing ký lập phiếu'
+                                : 'Chờ Kế toán xác nhận'}
                             </span>
                           )}
                         </div>
@@ -3266,7 +3375,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                             </div>
                           ) : (
                             <span className="no-print text-[10.5px] italic text-slate-400">
-                              Chờ Giám đốc duyệt
+                              {!isRequesterSigned
+                                ? 'Chờ Purchasing & Kế toán xác nhận'
+                                : !isAcctSigned
+                                ? 'Chờ Kế toán xác nhận hồ sơ'
+                                : 'Chờ Giám đốc duyệt'}
                             </span>
                           )}
                         </div>
@@ -3354,9 +3467,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           beneficiaryName: beneficiaryName || paymentRequest.beneficiaryName,
           initialPaidDate: acctPayDate || todayIso,
           initialVoucherNumber: acctVoucherNo,
+          allowEditDateAndVoucher: true,
           extraNotice:
             canAdjustAmount && acctRemainderPreview > 0 && acctPayAmount > 0
               ? `Chi một phần theo thực tế: phần còn lại ${formatVND(acctRemainderPreview)} sẽ tự động tách thành đợt bổ sung trên PO & ĐNTT.`
+              : acctReceiptUrl
+              ? 'Đã đính kèm ảnh biên lai chuyển khoản — sẽ tự động lưu vào chứng từ ĐNTT & KT-02.'
               : undefined,
         }}
         onCancel={() => setShowPayConfirmModal(false)}

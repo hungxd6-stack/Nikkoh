@@ -12,8 +12,10 @@ import {
 import { Project, UserAccount } from '../types/nikkoh';
 import { canEditClientPaymentTerms } from '../utils/clientPayments';
 import { formatVND } from '../utils/formatters';
-import { ProjectFinancialsSummary } from '../utils/projectFinancials';
-import { computePoFinancials } from '../utils/purchaseOrders';
+import {
+  ProjectCostBreakdownItem,
+  ProjectFinancialsSummary,
+} from '../utils/projectFinancials';
 
 type CostDrilldownBucket = 'DIRECT' | 'FINANCIAL' | 'MGMT';
 
@@ -29,42 +31,11 @@ interface CostDrilldownLineItem {
   taxNote?: string;
 }
 
-function classifyAccountingBucket(text: string, explicitGroup?: string): CostDrilldownBucket {
-  const grp = (explicitGroup || '').toUpperCase();
-  if (
-    grp.includes('FINANC') ||
-    grp.includes('BANK') ||
-    grp.includes('LOAN') ||
-    grp.includes('INTEREST')
-  ) {
-    return 'FINANCIAL';
-  }
-  if (
-    grp.includes('MGMT') ||
-    grp.includes('MANAGE') ||
-    grp.includes('SALES') ||
-    grp.includes('ADMIN') ||
-    grp.includes('OVERHEAD') ||
-    grp.includes('INTERNAL') ||
-    grp.includes('TAX_FEE')
-  ) {
-    return 'MGMT';
-  }
-  const lower = (text || '').toLowerCase();
-  if (
-    /lãi\s*vay|phí\s*(?:ngân\s*hàng|chuyển\s*khoản|bảo\s*lãnh)|bảo\s*lãnh\s*ngân\s*hàng|tài\s*chính|bank\s*fee|interest|loan/i.test(
-      lower
-    )
-  ) {
-    return 'FINANCIAL';
-  }
-  if (
-    /quản\s*lý|bán\s*hàng|tiếp\s*khách|hoa\s*hồng|công\s*tác\s*phí|văn\s*phòng|hành\s*chính|đối\s*ngoại|quà\s*tặng|phí\s*hóa\s*đơn|xuất\s*hóa\s*đơn|marketing|commission|hospitality|management|admin/i.test(
-      lower
-    )
-  ) {
-    return 'MGMT';
-  }
+function mapAccountingBucketToDrilldown(
+  bucket: ProjectCostBreakdownItem['bucket']
+): CostDrilldownBucket {
+  if (bucket === 'FINANCIAL') return 'FINANCIAL';
+  if (bucket === 'MANAGEMENT_AND_SALES') return 'MGMT';
   return 'DIRECT';
 }
 
@@ -114,327 +85,29 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
     setCitDraft(String(financials.corporateTaxRate));
   }, [financials.corporateTaxRate, project.id]);
 
-  // Xây dựng bảng kê chi tiết từng gói PO / dòng chi phí KT-02 / Tạm ứng / Chi phí khác theo 3 nhóm kế toán
+  // Lấy trực tiếp bảng kê chi tiết chuẩn từ calculateProjectFinancials (Single Source of Truth — khớp 100% từng đồng, không có dòng Đối khớp KT giả)
   const drilldownByBucket = useMemo<Record<CostDrilldownBucket, CostDrilldownLineItem[]>>(() => {
     const grouped: Record<CostDrilldownBucket, CostDrilldownLineItem[]> = {
       DIRECT: [],
       FINANCIAL: [],
       MGMT: [],
     };
-    const isCompleted = financials.isCompleted;
-    const emittedPoIds = new Set<string>();
-
-    const pickNum = (obj: Record<string, unknown>, keys: string[]): number => {
-      for (const k of keys) {
-        const val = obj[k];
-        if (typeof val === 'number' && Number.isFinite(val) && val > 0) return val;
-      }
-      return 0;
-    };
-
-    const pickStr = (obj: Record<string, unknown>, keys: string[]): string => {
-      for (const k of keys) {
-        const val = obj[k];
-        if (typeof val === 'string' && val.trim()) return val.trim();
-      }
-      return '';
-    };
-
-    // Tổng thực chi từ ĐNTT (paymentRequests) theo từng PO để đối chiếu khớp chính xác với thực chi PO
-    const paidByPoIdFromPr = new Map<string, number>();
-    for (const pr of project.paymentRequests ?? []) {
-      const prAny = pr as unknown as Record<string, unknown>;
-      const status = String(pr.status || '').toUpperCase();
-      if (status !== 'PAID' && status !== 'COMPLETED') continue;
-      const linkedPo = pickStr(prAny, ['poId', 'purchaseOrderId']);
-      if (!linkedPo) continue;
-      const prAmt = Math.max(
-        0,
-        Math.round(pickNum(prAny, ['paidAmount', 'approvedAmount', 'amount', 'requestedAmount']))
-      );
-      if (prAmt > 0) {
-        paidByPoIdFromPr.set(linkedPo, (paidByPoIdFromPr.get(linkedPo) ?? 0) + prAmt);
-      }
-    }
-
-    // Tổng thực chi từ KT-02 gắn link PO (nếu PO chưa ghi nhận paidAmount trực tiếp)
-    const paidByPoIdFromKt02 = new Map<string, number>();
-    for (const kt of project.kt02Entries ?? []) {
-      if (kt.recordState === 'DELETED') continue;
-      const ktAny = kt as unknown as Record<string, unknown>;
-      const linkedPo = pickStr(ktAny, ['linkedPoId', 'poId']);
-      if (!linkedPo) continue;
-      const ktPaid = Math.max(
-        0,
-        Math.round(
-          (kt.installments ?? []).reduce((s, ins) => s + (Number(ins.amount) || 0), 0) ||
-            pickNum(ktAny, ['paidAmount', 'totalPaid'])
-        )
-      );
-      if (ktPaid > 0) {
-        paidByPoIdFromKt02.set(linkedPo, (paidByPoIdFromKt02.get(linkedPo) ?? 0) + ktPaid);
-      }
-    }
-
-    // 1. Các gói PO đang hiệu lực (không tính PO đã hủy)
-    for (const po of project.purchaseOrders ?? []) {
-      if (po.status === 'CANCELLED') continue;
-      const poFinAny = computePoFinancials(po) as unknown as Record<string, unknown>;
-      const poAny = po as unknown as Record<string, unknown>;
-      const directPaidAmt = Math.max(
-        0,
-        Math.round(
-          pickNum(poFinAny, ['totalPaid', 'paidAmount', 'paid', 'disbursedAmount']) ||
-            pickNum(poAny, ['paidAmount', 'totalPaid'])
-        )
-      );
-      const prPaidAmt = paidByPoIdFromPr.get(po.id) ?? 0;
-      const ktPaidAmt = paidByPoIdFromKt02.get(po.id) ?? 0;
-      const paidAmt = Math.max(directPaidAmt, prPaidAmt, ktPaidAmt);
-      const committedAmt = Math.max(
-        0,
-        Math.round(
-          pickNum(poFinAny, [
-            'effectiveTotal',
-            'effectiveContractTotal',
-            'finalTotal',
-            'grandTotal',
-            'totalWithVat',
-            'totalAmount',
-            'contractValue',
-          ]) ||
-            pickNum(poAny, [
-              'finalSettledAmount',
-              'settledAmount',
-              'totalAmount',
-              'contractAmount',
-              'amount',
-            ]) ||
-            paidAmt
-        )
-      );
-      const gross = isCompleted ? (paidAmt > 0 ? paidAmt : po.status === 'COMPLETED' ? committedAmt : 0) : committedAmt;
-      if (gross <= 0) continue;
-
-      emittedPoIds.add(po.id);
-      const vatRate =
-        pickNum(poAny, ['vatRate', 'vatPercent', 'taxRate']) ||
-        pickNum(poFinAny, ['vatRate', 'vatPercent']);
-      const isNoVatOrLabor =
-        poAny.taxMode === 'TNCN_10' ||
-        poAny.taxMode === 'NO_INVOICE' ||
-        poAny.taxType === 'TNCN_10' ||
-        poAny.hasVatInvoice === false ||
-        vatRate <= 0;
-      const vatDeducted = isNoVatOrLabor
-        ? 0
-        : Math.round(gross - gross / (1 + vatRate / 100));
-      const netAmount = Math.max(0, gross - vatDeducted);
-      const poDesc = pickStr(poAny, [
-        'scopeDescription',
-        'scope',
-        'description',
-        'title',
-        'itemDescription',
-        'note',
-      ]);
-      const bucket = classifyAccountingBucket(
-        `${po.partnerName || ''} ${poDesc}`,
-        pickStr(poAny, ['accountingCategory', 'costGroup', 'category'])
-      );
-      grouped[bucket].push({
-        id: `po-${po.id}`,
-        bucket,
-        sourceBadge: po.poNumber || 'PO',
-        title: po.partnerName || 'Nhà cung cấp / Thầu phụ',
-        subtitle: poDesc || (isCompleted ? 'Thực chi PO' : 'Cam kết PO'),
-        grossAmount: gross,
-        vatDeducted,
-        netAmount,
-        taxNote: isNoVatOrLabor ? 'Không khấu trừ VAT' : `VAT ${vatRate}%`,
+    for (const item of financials.costBreakdownItems ?? []) {
+      const targetBucket = mapAccountingBucketToDrilldown(item.bucket);
+      grouped[targetBucket].push({
+        id: item.id,
+        bucket: targetBucket,
+        sourceBadge: item.sourceBadge,
+        title: item.title,
+        subtitle: item.subtitle,
+        grossAmount: item.grossAmount,
+        vatDeducted: item.vatDeducted,
+        netAmount: item.netAmount,
+        taxNote: item.taxNote,
       });
     }
-
-    // 2. Các dòng chi phí KT-02 độc lập (chỉ bỏ qua nếu PO liên kết đã được liệt kê ở trên)
-    for (const kt of project.kt02Entries ?? []) {
-      if (kt.recordState === 'DELETED') continue;
-      const ktAny = kt as unknown as Record<string, unknown>;
-      const linkedPoId = pickStr(ktAny, ['linkedPoId', 'poId']);
-      if (linkedPoId && emittedPoIds.has(linkedPoId)) continue;
-
-      const paidAmt = Math.max(
-        0,
-        Math.round(
-          (kt.installments ?? []).reduce((s, ins) => s + (Number(ins.amount) || 0), 0) ||
-            pickNum(ktAny, ['paidAmount', 'totalPaid'])
-        )
-      );
-      const settledOrContract = Math.max(
-        0,
-        Math.round(
-          pickNum(ktAny, ['settledAmount', 'contractAmount', 'totalAmount', 'amount']) ||
-            paidAmt
-        )
-      );
-      const gross = isCompleted ? paidAmt : Math.max(paidAmt, settledOrContract);
-      if (gross <= 0) continue;
-
-      const vatRate = pickNum(ktAny, ['vatPercent', 'vatRate', 'taxRate']);
-      const hasVat = vatRate > 0 && ktAny.hasVatInvoice !== false && ktAny.taxType !== 'TNCN_10';
-      const vatDeducted = hasVat ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
-      const netAmount = Math.max(0, gross - vatDeducted);
-      const ktDesc = pickStr(ktAny, ['description', 'scope', 'note', 'category']);
-      const bucket = classifyAccountingBucket(
-        `${kt.vendorName || ''} ${ktDesc}`,
-        pickStr(ktAny, ['accountingCategory', 'costCategory', 'costGroup'])
-      );
-      grouped[bucket].push({
-        id: `kt02-${kt.id}`,
-        bucket,
-        sourceBadge: 'KT-02',
-        title: kt.vendorName || ktDesc || 'Khoản chi KT-02',
-        subtitle: ktDesc || 'Bảng chi phí KT-02',
-        grossAmount: gross,
-        vatDeducted,
-        netAmount,
-        taxNote: hasVat ? `VAT ${vatRate}%` : 'TNCN / Không VAT',
-      });
-    }
-
-    // 3. Các khoản Chi phí khác / Nội bộ / Tài chính / Thuế-HĐ (project.expenses)
-    for (const exp of project.expenses ?? []) {
-      const expAny = exp as unknown as Record<string, unknown>;
-      const expStatus = pickStr(expAny, ['status', 'approvalStatus']).toUpperCase();
-      const threeFlowStatus = pickStr(expAny, ['threeFlowStatus']).toUpperCase();
-      if (
-        expAny.recordState === 'DELETED' ||
-        expStatus === 'REJECTED' ||
-        threeFlowStatus === 'REJECTED'
-      ) {
-        continue;
-      }
-      const isPaidOrApproved =
-        expStatus === 'APPROVED' ||
-        expStatus === 'PAID' ||
-        threeFlowStatus === 'COMPLETED' ||
-        threeFlowStatus === 'DIRECTOR_APPROVED' ||
-        Boolean(expAny.completedDate) ||
-        Boolean(expAny.paidDate);
-      if (isCompleted && !isPaidOrApproved) continue;
-
-      const gross = Math.max(
-        0,
-        Math.round(
-          pickNum(expAny, ['actualAmount', 'amount', 'totalAmount', 'paidAmount', 'plannedAmount'])
-        )
-      );
-      if (gross <= 0) continue;
-
-      const vatRate = pickNum(expAny, ['vatRate', 'vatPercent', 'taxRate']);
-      const hasVat = vatRate > 0 && expAny.hasVatInvoice !== false && expAny.taxType !== 'TNCN_10';
-      const vatDeducted = hasVat ? Math.round(gross - gross / (1 + vatRate / 100)) : 0;
-      const netAmount = Math.max(0, gross - vatDeducted);
-      const expVendor = pickStr(expAny, ['vendorName', 'partnerName']);
-      const bucket = classifyAccountingBucket(
-        `${exp.description || ''} ${String(exp.category || '')} ${expVendor}`,
-        pickStr(expAny, ['accountingBucket', 'costGroup', 'accountingCategory']) ||
-          String(exp.category || '')
-      );
-      grouped[bucket].push({
-        id: `exp-${exp.id}`,
-        bucket,
-        sourceBadge: 'Chi phí ngoài',
-        title: exp.description || expVendor || 'Khoản chi dự án',
-        subtitle: String(exp.category || pickStr(expAny, ['note']) || 'Chi phí phát sinh / nội bộ'),
-        grossAmount: gross,
-        vatDeducted,
-        netAmount,
-        taxNote: hasVat ? `VAT ${vatRate}%` : 'Không VAT',
-      });
-    }
-
-    // 4. Tạm ứng công trường (project.siteAdvances)
-    for (const adv of project.siteAdvances ?? []) {
-      const advAny = adv as unknown as Record<string, unknown>;
-      const status = String(adv.status || '').toUpperCase();
-      if (status === 'REJECTED' || status === 'PENDING' || status === 'CANCELLED') continue;
-      const settled = Math.max(
-        0,
-        Math.round(
-          pickNum(advAny, [
-            'totalSettledAmount',
-            'settledAmount',
-            'clearedAmount',
-            'actualSpent',
-            'spentAmount',
-          ])
-        )
-      );
-      const disbursed = Math.max(
-        0,
-        Math.round(pickNum(advAny, ['disbursedAmount', 'approvedAmount', 'requestedAmount', 'amount']))
-      );
-      const gross = settled > 0 ? settled : isCompleted ? (status === 'SETTLED' || status === 'COMPLETED' ? disbursed : 0) : disbursed;
-      if (gross <= 0) continue;
-
-      const advPurpose = pickStr(advAny, ['purpose', 'reason', 'description', 'title', 'note']);
-      const advRequester = pickStr(advAny, ['requesterName', 'requestedByName', 'employeeName', 'createdByName']);
-      const bucket = classifyAccountingBucket(`${advPurpose} ${pickStr(advAny, ['note'])}`, 'DIRECT');
-      grouped[bucket].push({
-        id: `adv-${adv.id}`,
-        bucket,
-        sourceBadge: 'Tạm ứng CT',
-        title: advPurpose || 'Tạm ứng chi công trường',
-        subtitle: advRequester ? `Người đề nghị: ${advRequester}` : 'Tạm ứng hiện trường',
-        grossAmount: gross,
-        vatDeducted: 0,
-        netAmount: gross,
-        taxNote: 'Không khấu trừ VAT',
-      });
-    }
-
-    // 5. Đối khớp tuyệt đối từng đồng với con số tổng chính thức của từng nhóm trong projectFinancials
-    const officialTotals: Record<CostDrilldownBucket, number> = {
-      DIRECT: Math.round(financials.netDirectConstructionCost),
-      FINANCIAL: Math.round(financials.netFinancialCost),
-      MGMT: Math.round(financials.netManagementAndSalesCost),
-    };
-
-    for (const bucketKey of ['DIRECT', 'FINANCIAL', 'MGMT'] as const) {
-      const items = grouped[bucketKey];
-      const targetNet = officialTotals[bucketKey];
-      const currentNet = items.reduce((s, i) => s + i.netAmount, 0);
-      const diff = targetNet - currentNet;
-      if (diff !== 0) {
-        const isTinyRounding = Math.abs(diff) <= 50;
-        items.push({
-          id: `reconcile-${bucketKey}`,
-          bucket: bucketKey,
-          sourceBadge: isTinyRounding ? 'Làm tròn' : 'Đối khớp KT',
-          title: isTinyRounding
-            ? 'Chênh lệch làm tròn thuế VAT đầu vào giữa các chứng từ'
-            : diff > 0
-            ? isCompleted
-              ? 'Khoản chi phân bổ / bổ sung hạch toán trong nhóm'
-              : 'Dự chi còn phải trả & khoản phân bổ theo công thức hạch toán'
-            : 'Điều chỉnh khấu trừ VAT đầu vào & loại trừ chi trùng hạch toán',
-          subtitle: 'Tự động đối khớp chính xác từng đồng với tổng nhóm trên báo cáo',
-          grossAmount: diff > 0 ? diff : 0,
-          vatDeducted: diff < 0 ? Math.abs(diff) : 0,
-          netAmount: diff,
-          taxNote: 'Đối khớp chuẩn hạch toán',
-        });
-      }
-    }
-
     return grouped;
-  }, [
-    project,
-    financials.isCompleted,
-    financials.netDirectConstructionCost,
-    financials.netFinancialCost,
-    financials.netManagementAndSalesCost,
-  ]);
+  }, [financials.costBreakdownItems]);
 
   const handleSelectVat = async (rate: number) => {
     if (!canEditVat || !onUpdateProjectTaxConfig || rate === financials.clientVatRatePercent) {
@@ -541,14 +214,41 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
         <div className="flex items-center gap-2 min-w-0">
           <Calculator className="w-4 h-4 text-emerald-400 shrink-0" />
           <div className="min-w-0">
-            <h5 className="text-xs font-bold uppercase tracking-wider text-white">
-              Chiết tính Lợi nhuận Ròng (Chưa VAT &amp; Sau Thuế TNDN)
-            </h5>
+            <div className="flex flex-wrap items-center gap-2">
+              <h5 className="text-xs font-bold uppercase tracking-wider text-white">
+                Chiết tính Lợi nhuận Ròng (Chưa VAT &amp; Sau Thuế TNDN)
+              </h5>
+              {financials.isProfitFinalized ? (
+                <span
+                  data-testid={`${testIdPrefix}-status-finalized`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 text-[10px] font-extrabold uppercase tracking-wide"
+                >
+                  ✅ LỢI NHUẬN THỰC TẾ
+                </span>
+              ) : (
+                <span
+                  data-testid={`${testIdPrefix}-status-provisional`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-amber-200 text-[10px] font-extrabold uppercase tracking-wide"
+                >
+                  ⚠️ LỢI NHUẬN TẠM TÍNH
+                </span>
+              )}
+            </div>
             {!compact && (
               <p className="text-[11px] text-slate-300 mt-0.5">
-                {financials.isCompleted
-                  ? 'Đã hoàn thành / chốt quyết toán · Loại trừ toàn bộ VAT đầu ra/đầu vào & tính trên Thực chi 4 nhóm'
-                  : 'Đang thi công · Loại trừ toàn bộ VAT đầu ra/đầu vào & tính trên Thực chi 4 nhóm + Dự chi còn phải trả'}
+                {financials.isProfitFinalized
+                  ? 'Đã tất toán 100% công nợ PO & hoàn ứng công trường · Loại trừ toàn bộ VAT đầu ra/đầu vào'
+                  : [
+                      'Đang tính đủ 100% chi phí cam kết (Thực chi + Công nợ PO + Tạm ứng CT)',
+                      financials.hasPendingPoPayables
+                        ? `Còn công nợ PO: ${formatVND(financials.group1PoProjectedPayable)}`
+                        : null,
+                      financials.hasOpenSiteAdvances
+                        ? `Còn tạm ứng CT chưa hoàn ứng: ${formatVND(financials.group2SiteAdvancesOpenPaid)}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
               </p>
             )}
           </div>
@@ -730,9 +430,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
                     Bảng kê chi tiết: {activeBucketConfig.title} ({activeBucketItems.length} khoản)
                   </p>
                   <p className="text-[10px] text-blue-800/80">
-                    {financials.isCompleted
-                      ? 'Đang đối chiếu theo số liệu Thực chi đã chốt quyết toán.'
-                      : 'Đang đối chiếu theo Tổng cam kết (Thực chi + Dự chi còn phải trả).'}
+                    Đang đối chiếu chính xác 100% từng khoản chi hợp lệ (Thực chi + Công nợ PO còn phải trả + Tạm ứng công trường).
                   </p>
                 </div>
                 <button
@@ -805,16 +503,6 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
                           {formatVND(activeBucketSumNet)}
                         </td>
                       </tr>
-                      {Math.abs(activeBucketSumNet - activeBucketConfig.officialNetTotal) > 100 && (
-                        <tr className="bg-amber-50/70 text-[10px] text-amber-900 font-semibold">
-                          <td colSpan={4} className="py-1.5 px-2.5">
-                            Tổng thuần chuẩn hạch toán trên báo cáo (bao gồm các khoản phân bổ / điều chỉnh thuế VAT theo công thức gốc)
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono-tabular font-extrabold whitespace-nowrap">
-                            {formatVND(activeBucketConfig.officialNetTotal)}
-                          </td>
-                        </tr>
-                      )}
                     </tfoot>
                   </table>
                 </div>
@@ -976,19 +664,38 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
               5
             </span>
             <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <p
+                  className={`text-xs font-extrabold uppercase tracking-wide ${
+                    isPositiveNet ? 'text-emerald-950' : 'text-rose-950'
+                  }`}
+                >
+                  Lợi nhuận Ròng Sau Thuế (Net Profit)
+                </p>
+                {financials.isProfitFinalized ? (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-extrabold uppercase">
+                    ✅ LỢI NHUẬN THỰC TẾ
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold uppercase">
+                    ⚠️ LỢI NHUẬN TẠM TÍNH
+                  </span>
+                )}
+              </div>
               <p
-                className={`text-xs font-extrabold uppercase tracking-wide ${
-                  isPositiveNet ? 'text-emerald-950' : 'text-rose-950'
-                }`}
-              >
-                Lợi nhuận Ròng Sau Thuế (Net Profit)
-              </p>
-              <p
-                className={`text-[11px] ${
+                className={`text-[11px] mt-0.5 ${
                   isPositiveNet ? 'text-emerald-800' : 'text-rose-800'
                 }`}
               >
-                = EBT − Thuế TNDN · Cơ sở duy nhất tính Quỹ thưởng dự án (Đồng bộ 4 màn hình)
+                {financials.isProfitFinalized
+                  ? '= EBT − Thuế TNDN · Đã tất toán 100% công nợ PO & hoàn ứng công trường'
+                  : `= EBT − Thuế TNDN · Tạm tính do ${
+                      financials.hasPendingPoPayables && financials.hasOpenSiteAdvances
+                        ? `còn công nợ PO (${formatVND(financials.group1PoProjectedPayable)}) & tạm ứng CT chưa hoàn ứng (${formatVND(financials.group2SiteAdvancesOpenPaid)})`
+                        : financials.hasPendingPoPayables
+                        ? `còn công nợ PO chưa thanh toán (${formatVND(financials.group1PoProjectedPayable)})`
+                        : `còn tạm ứng công trường chưa hoàn ứng (${formatVND(financials.group2SiteAdvancesOpenPaid)})`
+                    }`}
               </p>
             </div>
           </div>
