@@ -721,9 +721,6 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
       !isPoSubmittedForApproval(po) &&
       canSubmitDocumentForApproval(currentUser, project, users)
   );
-  const canDirectorApproveNow = Boolean(
-    po && onApprovePoTier && canDirectorApprovePoNow(po, currentUser)
-  );
 
   const inputBase =
     'bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1.5 py-0.5 transition-colors print:border-0 print:p-0 print:bg-transparent';
@@ -792,28 +789,6 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             >
               <Send className="w-3.5 h-3.5" />
               <span>Gửi duyệt PO</span>
-            </button>
-          )}
-
-          {canDirectorApproveNow && po && onApprovePoTier && (
-            <button
-              type="button"
-              data-testid="po-direct-director-approve-btn"
-              disabled={saving}
-              onClick={async () => {
-                setSaving(true);
-                const res = await onApprovePoTier(po.id, 'DIRECTOR');
-                setSaving(false);
-                if (!res.ok) {
-                  setStatusMsg({ type: 'err', text: res.error || 'Không thể duyệt PO.' });
-                } else {
-                  setStatusMsg({ type: 'ok', text: 'Giám đốc đã ký duyệt PO (APPROVED)!' });
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Giám đốc Duyệt PO</span>
             </button>
           )}
 

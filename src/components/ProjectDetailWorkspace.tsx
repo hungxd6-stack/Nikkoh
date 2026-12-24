@@ -117,6 +117,7 @@ import {
   getPartnerVisibleTabs,
   getProjectTabStatus,
   getVisibleWorkspaceTabsForUser,
+  isAccountantPoDelegated,
   isExternalClientRole,
   isExternalPartner,
   isQuestSlot24hExpired,
@@ -144,9 +145,11 @@ import {
 import { buildUnifiedPoTableRows } from '../utils/poUnifiedTable';
 import type { InlineAddendumUpsertPayload } from '../utils/poInlineAddendums';
 import {
+  isPoNeedsSupplement,
   isPurchaseOrderInPrStage,
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
+import { isPoSubmittedForApproval } from '../utils/documentApprovals';
 import type { PoSupplementPatch } from './PoMissingInfoModal';
 import { InfoTooltip } from './RowActionMenu';
 import {
@@ -265,9 +268,234 @@ export interface ProjectRollupAlertCounts {
   projectGrandTotalAlerts: number;
 }
 
+export interface RoleAwarePoAlertSummary {
+  poAlertIds: Set<string>;
+  incomingPoRequestCount: number;
+  poTabCount: number;
+  contractAlertPoIds: Set<string>;
+  contractTabCount: number;
+  dnttAlertIds: Set<string>;
+  dnttTabCount: number;
+  poTotalAlerts: number;
+}
+
+/**
+ * Tính chính xác bộ đếm huy hiệu số đỏ cho 3 Tab (ĐẶT HÀNG PO / HỢP ĐỒNG / ĐNTT)
+ * theo đúng vai trò tài khoản đăng nhập (SUPER_ADMIN / PURCHASING / ACCOUNTANT / PM / SITE_SUPERVISOR).
+ * Dùng chung duy nhất cho cả 3 tầng: Trang chủ -> Trong Dự án -> Chi tiết 3 Tab PO.
+ */
+export function computeRoleAwarePoAlerts(
+  project: Project,
+  currentUser: UserAccount,
+  users?: UserAccount[]
+): RoleAwarePoAlertSummary {
+  const poAlertIds = new Set<string>();
+  const contractAlertPoIds = new Set<string>();
+  const dnttAlertIds = new Set<string>();
+  let incomingPoRequestCount = 0;
+
+  const visibleTabs = getVisibleWorkspaceTabsForUser(currentUser, project) as readonly string[];
+  if (isExternalPartner(currentUser) || !visibleTabs.includes('purchaseOrders')) {
+    return {
+      poAlertIds,
+      incomingPoRequestCount: 0,
+      poTabCount: 0,
+      contractAlertPoIds,
+      contractTabCount: 0,
+      dnttAlertIds,
+      dnttTabCount: 0,
+      poTotalAlerts: 0,
+    };
+  }
+
+  const role = currentUser.role;
+  const pos = project.purchaseOrders ?? [];
+  const paymentRequests = project.paymentRequests ?? [];
+  const activeNonCancelledPos = pos.filter((p) => p.status !== 'CANCELLED');
+  const activePoById = new Map(activeNonCancelledPos.map((p) => [p.id, p]));
+  const isDelegatedAcct = role === 'ACCOUNTANT' && isAccountantPoDelegated(project, users);
+
+  if (role === 'SUPER_ADMIN') {
+    // GIÁM ĐỐC:
+    // 1. Tab ĐẶT HÀNG PO: CHỈ đếm PO đã hoàn thiện / gửi duyệt & đang Chờ Giám đốc duyệt
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      if (p.status === 'DRAFT' || isPurchaseOrderInPrStage(p, paymentRequests)) continue;
+      if (!p.directorApproval && isPoSubmittedForApproval(p)) {
+        poAlertIds.add(p.id);
+      }
+    }
+    // 2. Tab HỢP ĐỒNG: Chỉ đếm HĐ cần Giám đốc duyệt (hiện quy trình HĐ do Purchasing lập & Kế toán kiểm tra -> 0)
+    // 3. Tab ĐNTT: CHỈ đếm phiếu ĐNTT đã hoàn thiện và đang ở trạng thái Chờ Giám đốc duyệt chi
+    for (const pr of paymentRequests) {
+      const linkedPo = activePoById.get(pr.poId);
+      if (!linkedPo) continue;
+      if (pr.status === 'PAID' || pr.status === 'DRAFT') continue;
+      if (pr.directorApproval) continue;
+      if (pr.returnedReason || pr.returnedAt) continue;
+      if (Boolean(pr.accountantApproval) || Boolean(pr.accountantApprovedForPrint)) {
+        dnttAlertIds.add(pr.id);
+      }
+    }
+  } else if (role === 'PURCHASING' || isDelegatedAcct) {
+    // THU MUA (hoặc Kế toán được ủy quyền lập PO):
+    const unifiedRows = buildUnifiedPoTableRows(project, currentUser);
+    for (const row of unifiedRows) {
+      if (row.isCancelled) continue;
+      if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
+        incomingPoRequestCount += 1;
+      } else if (
+        row.kind === 'FIELD_PROPOSAL' &&
+        row.proposal &&
+        row.proposal.status === 'PENDING_PURCHASING'
+      ) {
+        incomingPoRequestCount += 1;
+      } else if (
+        row.kind === 'PO' &&
+        row.po &&
+        isPurchaseOrderInPrStage(row.po, paymentRequests)
+      ) {
+        poAlertIds.add(row.po.id);
+      }
+    }
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      if (
+        (p.status === 'DRAFT' && !p.directorApproval) ||
+        (isPoNeedsSupplement(p) && !p.directorApproval)
+      ) {
+        poAlertIds.add(p.id);
+      }
+    }
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      const fin = computePoFinancials(p);
+      const rev = getEffectiveContractReviewStatus(p);
+      const needsPurchasingContract =
+        rev === 'RETURNED_TO_PURCHASING' ||
+        ((doesPoRequirePendingContractAction(p, paymentRequests) || fin.needsContract) &&
+          !p.skipContract &&
+          p.contractStatus !== 'COMPLETED' &&
+          rev !== 'PENDING_ACCOUNTANT' &&
+          rev !== 'APPROVED_FOR_PRINT' &&
+          !p.contractApprovedForPrint);
+      if (needsPurchasingContract) {
+        contractAlertPoIds.add(p.id);
+      }
+    }
+    for (const pr of paymentRequests) {
+      const linkedPo = activePoById.get(pr.poId);
+      if (!linkedPo || pr.status === 'PAID') continue;
+      if (pr.status === 'DRAFT' || Boolean(pr.returnedReason || pr.returnedAt)) {
+        dnttAlertIds.add(pr.id);
+      }
+    }
+    // Nếu là Kế toán kiêm ủy quyền lập PO, cộng thêm việc của Kế toán ở Hợp đồng & ĐNTT
+    if (isDelegatedAcct) {
+      for (const p of activeNonCancelledPos) {
+        if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+        const rev = getEffectiveContractReviewStatus(p);
+        if (rev === 'PENDING_ACCOUNTANT' && !p.contractApprovedForPrint) {
+          contractAlertPoIds.add(p.id);
+        }
+      }
+      for (const pr of paymentRequests) {
+        const linkedPo = activePoById.get(pr.poId);
+        if (!linkedPo || pr.status === 'PAID' || pr.status === 'DRAFT') continue;
+        if (pr.returnedReason || pr.returnedAt) continue;
+        const waitingAcctCheck =
+          !pr.directorApproval &&
+          !pr.accountantApproval &&
+          !pr.accountantApprovedForPrint;
+        const waitingAcctPay = Boolean(pr.directorApproval);
+        if (waitingAcctCheck || waitingAcctPay) {
+          dnttAlertIds.add(pr.id);
+        }
+      }
+    }
+  } else if (role === 'ACCOUNTANT') {
+    // KẾ TOÁN:
+    // 1. Tab ĐẶT HÀNG PO: PO đã hoàn thiện chờ Kế toán kiểm tra / xác nhận hồ sơ
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      if (p.status === 'DRAFT' || isPurchaseOrderInPrStage(p, paymentRequests)) continue;
+      if (!p.contractApprovedForPrint && !p.contractApprovedByName) {
+        poAlertIds.add(p.id);
+      }
+    }
+    // 2. Tab HỢP ĐỒNG: Hợp đồng đã gửi sang chờ Kế toán kiểm tra
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      const rev = getEffectiveContractReviewStatus(p);
+      if (rev === 'PENDING_ACCOUNTANT' && !p.contractApprovedForPrint) {
+        contractAlertPoIds.add(p.id);
+      }
+    }
+    // 3. Tab ĐNTT: Phiếu ĐNTT chờ Kế toán kiểm tra HOẶC Giám đốc đã duyệt chờ Kế toán xác nhận thanh toán
+    for (const pr of paymentRequests) {
+      const linkedPo = activePoById.get(pr.poId);
+      if (!linkedPo || pr.status === 'PAID' || pr.status === 'DRAFT') continue;
+      if (pr.returnedReason || pr.returnedAt) continue;
+      const waitingAcctCheck =
+        !pr.directorApproval &&
+        !pr.accountantApproval &&
+        !pr.accountantApprovedForPrint;
+      const waitingAcctPay = Boolean(pr.directorApproval);
+      if (waitingAcctCheck || waitingAcctPay) {
+        dnttAlertIds.add(pr.id);
+      }
+    }
+  } else if (role === 'PM' || role === 'PROJECT_DIRECTOR') {
+    // PM / GĐDA:
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      if (isPoNeedsSupplement(p) && !p.directorApproval) {
+        poAlertIds.add(p.id);
+      } else if (
+        p.status !== 'DRAFT' &&
+        !isPurchaseOrderInPrStage(p, paymentRequests) &&
+        !p.pmApproval &&
+        !p.directorApproval
+      ) {
+        poAlertIds.add(p.id);
+      }
+    }
+    for (const pr of paymentRequests) {
+      const linkedPo = activePoById.get(pr.poId);
+      if (!linkedPo || pr.status === 'PAID' || pr.status === 'DRAFT') continue;
+      if (!pr.technicalApproval && !pr.directorApproval && !(pr.returnedReason || pr.returnedAt)) {
+        dnttAlertIds.add(pr.id);
+      }
+    }
+  } else if (role === 'SITE_SUPERVISOR') {
+    for (const p of activeNonCancelledPos) {
+      if (isPoSettledOrCancelled(p, paymentRequests)) continue;
+      if (p.partnerType === 'SUBCONTRACTOR') continue;
+      if (isPoNeedsSupplement(p) && !p.directorApproval) {
+        poAlertIds.add(p.id);
+      }
+    }
+  }
+
+  const poTabCount = incomingPoRequestCount + poAlertIds.size;
+  const contractTabCount = contractAlertPoIds.size;
+  const dnttTabCount = dnttAlertIds.size;
+
+  return {
+    poAlertIds,
+    incomingPoRequestCount,
+    poTabCount,
+    contractAlertPoIds,
+    contractTabCount,
+    dnttAlertIds,
+    dnttTabCount,
+    poTotalAlerts: poTabCount + contractTabCount + dnttTabCount,
+  };
+}
+
 /**
  * Công thức cộng dồn cảnh báo thống nhất 3 tầng (Tầng 1 Ngoài Trang Chủ -> Tầng 2 Trong Dự Án -> Tầng 3 Chi Tiết Từng Tab):
- * - poTotalAlerts = ĐẶT HÀNG PO + HỢP ĐỒNG + ĐNTT (khớp 100% số đếm 3 tab trong ProjectPurchaseOrdersTab)
+ * - poTotalAlerts = ĐẶT HÀNG PO + HỢP ĐỒNG + ĐNTT (khớp 100% số đếm 3 tab theo vai trò trong ProjectPurchaseOrdersTab)
  * - stage1Alerts  = Cảnh báo Chặng 01 (Chuẩn bị)
  * - stage2Alerts  = Chi phí + Dòng tiền CĐT + Vật tư + Tiến độ (không cộng trùng PO)
  * - stage3Alerts  = Nghiệm thu/Defect + Bảo hành + Chi trả thưởng
@@ -301,69 +529,8 @@ export function computeProjectRollupAlerts(
     };
   }
 
-  const visibleTabs = getVisibleWorkspaceTabsForUser(currentUser, project) as readonly string[];
-  const canAccessPo = visibleTabs.includes('purchaseOrders');
-
-  let poTabCount = 0;
-  let contractTabCount = 0;
-  let dnttTabCount = 0;
-
-  if (canAccessPo) {
-    const pos = project.purchaseOrders ?? [];
-    const paymentRequests = project.paymentRequests ?? [];
-    const activeNonCancelledPos = pos.filter((p) => p.status !== 'CANCELLED');
-    const unifiedRows = buildUnifiedPoTableRows(project, currentUser);
-
-    let incomingRequestsCount = 0;
-    for (const row of unifiedRows) {
-      if (row.isCancelled) continue;
-      if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
-        incomingRequestsCount += 1;
-      } else if (
-        row.kind === 'FIELD_PROPOSAL' &&
-        row.proposal &&
-        row.proposal.status === 'PENDING_PURCHASING'
-      ) {
-        incomingRequestsCount += 1;
-      } else if (
-        row.kind === 'PO' &&
-        row.po &&
-        isPurchaseOrderInPrStage(row.po, paymentRequests)
-      ) {
-        incomingRequestsCount += 1;
-      }
-    }
-
-    const draftNeedAction = activeNonCancelledPos.filter(
-      (p) =>
-        p.status === 'DRAFT' &&
-        !isPurchaseOrderInPrStage(p, paymentRequests) &&
-        !p.directorApproval
-    ).length;
-
-    poTabCount = incomingRequestsCount + draftNeedAction;
-
-    contractTabCount = activeNonCancelledPos.filter((p) => {
-      if (isPoSettledOrCancelled(p, paymentRequests)) return false;
-      const fin = computePoFinancials(p);
-      const rev = getEffectiveContractReviewStatus(p);
-      return (
-        doesPoRequirePendingContractAction(p, paymentRequests) ||
-        (fin.needsContract &&
-          p.contractStatus !== 'COMPLETED' &&
-          rev !== 'APPROVED_FOR_PRINT' &&
-          !p.contractApprovedForPrint)
-      );
-    }).length;
-
-    dnttTabCount = paymentRequests.filter((pr) => {
-      const linkedPo = pos.find((p) => p.id === pr.poId);
-      if (!linkedPo || linkedPo.status === 'CANCELLED') return false;
-      return pr.status !== 'PAID';
-    }).length;
-  }
-
-  const poTotalAlerts = poTabCount + contractTabCount + dnttTabCount;
+  const rolePoAlerts = computeRoleAwarePoAlerts(project, currentUser, users);
+  const { poTabCount, contractTabCount, dnttTabCount, poTotalAlerts } = rolePoAlerts;
 
   const actionMap = evaluateRoleScopedTabActionItems(
     project,

@@ -253,9 +253,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   );
   const isPostPayAdjUnlocked = canUnlockPostPaymentAdjustment(currentUser);
   const canMutateDntt = Boolean(
-    (canEdit || isPostPayAdjUnlocked) &&
-      poApprovedForDntt &&
-      (isPostPayAdjUnlocked || (!isPaid && !isDirectorApproved))
+    currentUser.role === 'SUPER_ADMIN' ||
+      ((canEdit || isPostPayAdjUnlocked) &&
+        poApprovedForDntt &&
+        (isPostPayAdjUnlocked || (!isPaid && !isDirectorApproved)))
   );
   const isApprovedForPrint =
     Boolean(paymentRequest.accountantApprovedForPrint) ||
@@ -3245,7 +3246,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                                     setSuccessMsg('Ban Giám đốc đã phê duyệt ĐNTT (APPROVED)!');
                                   }
                                 }}
-                                className="w-full px-2 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                                className="w-full py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-sans text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60 transition-colors"
                               >
                                 {sigActionBusy === 'DIRECTOR_APPROVE'
                                   ? 'Đang duyệt...'
@@ -3257,7 +3258,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                                   data-testid="dntt-sig-director-return-btn"
                                   disabled={saving || sigActionBusy !== null}
                                   onClick={() => setDirectorReturnOpen((v) => !v)}
-                                  className="w-full px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                                  className="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-sans text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60 transition-colors"
                                 >
                                   ↩️ Trả lại
                                 </button>
