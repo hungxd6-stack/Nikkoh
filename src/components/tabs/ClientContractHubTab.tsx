@@ -86,6 +86,7 @@ import { formatDateVN } from '../../utils/formatters';
 import { ContractStage1PrepPanel } from '../contracts/ContractStage1PrepPanel';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
+import { AeonContractBuilderModal } from '../../features/aeon-contract-builder/AeonContractBuilderModal';
 
 export type ContractHubTileId = 'stage1' | 'stage2' | 'stage3';
 type ProjectHubSubView = 'WORKFLOW_3_STEP' | 'DATA' | 'CHECK';
@@ -5560,6 +5561,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   const [showNewClientForm, setShowNewClientForm] = useState(false);
   const [newClientName, setNewClientName] = useState('');
   const [draftNewClientId, setDraftNewClientId] = useState<string | null>(null);
+  const [showAeonBuilderModal, setShowAeonBuilderModal] = useState(false);
   const isCreatingNewClient = Boolean(draftNewClientId);
 
   const syncKbProfilesState = (savedProfile?: PartnerKnowledgeProfileWithBranches) => {
@@ -6346,38 +6348,48 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
             </div>
           </div>
 
-          {/* Đúng 2 nút chức năng tập trung: DATA | CHECK */}
-          <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 p-1 border border-slate-200 shrink-0">
+          {/* Nút Tạo Bộ HĐ Chuẩn AEON + 2 nút DATA | CHECK */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="standalone-mode-data-btn"
-              onClick={() => setMode('DATA')}
-              className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-extrabold transition-all cursor-pointer ${
-                mode === 'DATA'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white'
-              }`}
+              data-testid="standalone-open-aeon-builder-btn"
+              onClick={() => setShowAeonBuilderModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs sm:text-sm font-extrabold shadow-xs transition-all cursor-pointer"
             >
-              <Database className="w-4 h-4" />
-              <span>🗄️ DATA</span>
+              <span>📑 Tạo Bộ HĐ Chuẩn AEON</span>
             </button>
-            <button
-              type="button"
-              data-testid="standalone-mode-check-btn"
-              onClick={() => {
-                setMode('CHECK');
-                setShowNewClientForm(false);
-                setDraftNewClientId(null);
-              }}
-              className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-extrabold transition-all cursor-pointer ${
-                mode === 'CHECK'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white'
-              }`}
-            >
-              <SearchCheck className="w-4 h-4" />
-              <span>🔍 CHECK</span>
-            </button>
+            <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 p-1 border border-slate-200">
+              <button
+                type="button"
+                data-testid="standalone-mode-data-btn"
+                onClick={() => setMode('DATA')}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-extrabold transition-all cursor-pointer ${
+                  mode === 'DATA'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+                <span>🗄️ DATA</span>
+              </button>
+              <button
+                type="button"
+                data-testid="standalone-mode-check-btn"
+                onClick={() => {
+                  setMode('CHECK');
+                  setShowNewClientForm(false);
+                  setDraftNewClientId(null);
+                }}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-extrabold transition-all cursor-pointer ${
+                  mode === 'CHECK'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <SearchCheck className="w-4 h-4" />
+                <span>🔍 CHECK</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -6732,6 +6744,12 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           onQueueChanged={() => setPkgCountsTick((t) => t + 1)}
         />
       )}
+
+      <AeonContractBuilderModal
+        open={showAeonBuilderModal}
+        onClose={() => setShowAeonBuilderModal(false)}
+        defaultClientName={selectedClientName}
+      />
     </div>
   );
 };
@@ -6783,6 +6801,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
     () => loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
   );
   const [syncingBannerMsg, setSyncingBannerMsg] = useState<string | null>(null);
+  const [showAeonBuilderModal, setShowAeonBuilderModal] = useState(false);
 
   const lastProjectIdRef = useRef(project.id);
 
@@ -7119,46 +7138,56 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
             </h1>
           </div>
 
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              data-testid="contract-mode-workflow-btn"
-              onClick={() => setSubView('WORKFLOW_3_STEP')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                subView === 'WORKFLOW_3_STEP'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white'
-              }`}
+              data-testid="contract-open-aeon-builder-btn"
+              onClick={() => setShowAeonBuilderModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-xs transition-all cursor-pointer"
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Quy trình 3 bước</span>
+              <span>📑 Tạo Bộ HĐ Chuẩn AEON</span>
             </button>
-            <button
-              type="button"
-              data-testid="contract-mode-data-btn"
-              onClick={() => setSubView('DATA')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                subView === 'DATA'
-                  ? 'bg-slate-900 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>🗄️ DATA CĐT</span>
-            </button>
-            <button
-              type="button"
-              data-testid="contract-mode-check-btn"
-              onClick={() => setSubView('CHECK')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                subView === 'CHECK'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-700 hover:bg-white'
-              }`}
-            >
-              <SearchCheck className="w-3.5 h-3.5" />
-              <span>🔍 CHECK 4 lớp</span>
-            </button>
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200">
+              <button
+                type="button"
+                data-testid="contract-mode-workflow-btn"
+                onClick={() => setSubView('WORKFLOW_3_STEP')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                  subView === 'WORKFLOW_3_STEP'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Quy trình 3 bước</span>
+              </button>
+              <button
+                type="button"
+                data-testid="contract-mode-data-btn"
+                onClick={() => setSubView('DATA')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                  subView === 'DATA'
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>🗄️ DATA CĐT</span>
+              </button>
+              <button
+                type="button"
+                data-testid="contract-mode-check-btn"
+                onClick={() => setSubView('CHECK')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                  subView === 'CHECK'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <SearchCheck className="w-3.5 h-3.5" />
+                <span>🔍 CHECK 4 lớp</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -7404,6 +7433,12 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           onBatchCompleted={handleProjectBatchCompleted}
         />
       )}
+
+      <AeonContractBuilderModal
+        open={showAeonBuilderModal}
+        onClose={() => setShowAeonBuilderModal(false)}
+        defaultClientName={project.client}
+      />
     </div>
   );
 };
