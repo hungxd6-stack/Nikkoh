@@ -22,6 +22,8 @@ import {
   UserAccount,
 } from '../../types/nikkoh';
 import {
+  buildClientReferenceKnowledge,
+  ClientHistoricalFormSample,
   deletePartnerKnowledgeProfile,
   loadPartnerKnowledgeBase,
   PARTNER_KB_UPDATED_EVENT,
@@ -49,6 +51,7 @@ interface GroupedPartnerCard {
   allIds: string[];
   duplicateCount: number;
   visibleTemplates: PartnerKnowledgeTemplate[];
+  visibleSamples: ClientHistoricalFormSample[];
 }
 
 function isAllowedPartnerProfileId(id?: string): boolean {
@@ -150,16 +153,82 @@ function filterVisibleTemplates(
   const hiddenSet = new Set(hiddenKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
   return templates.filter((t) => {
     const idKey = (t.id || '').trim().toLowerCase();
+    const kbIdKey = idKey ? `ref-kb-${idKey}` : '';
     const titleKey = (t.title || '').trim().toLowerCase();
     const fileKey = (t.fileName || '').trim().toLowerCase();
     if (idKey && hiddenSet.has(idKey)) return false;
+    if (kbIdKey && hiddenSet.has(kbIdKey)) return false;
     if (titleKey && hiddenSet.has(titleKey)) return false;
     if (fileKey && hiddenSet.has(fileKey)) return false;
     return true;
   });
 }
 
-function groupAndMergeProfiles(rawProfiles: PartnerProfileWithMeta[]): GroupedPartnerCard[] {
+function filterVisibleReferenceSamples(
+  samples: ClientHistoricalFormSample[],
+  hiddenKeys: string[]
+): ClientHistoricalFormSample[] {
+  if (hiddenKeys.length === 0) return samples;
+  const hiddenSet = new Set(hiddenKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
+  return samples.filter((doc) => {
+    const idKey = (doc.id || '').trim().toLowerCase();
+    const strippedKbId = idKey.replace(/^ref-kb-/, '');
+    const titleKey = (doc.title || '').trim().toLowerCase();
+    const fileKey = (doc.fileName || '').trim().toLowerCase();
+    if (idKey && hiddenSet.has(idKey)) return false;
+    if (strippedKbId && hiddenSet.has(strippedKbId)) return false;
+    if (titleKey && hiddenSet.has(titleKey)) return false;
+    if (fileKey && hiddenSet.has(fileKey)) return false;
+    return true;
+  });
+}
+
+async function fetchProjectContractSummariesForRef(): Promise<Project[]> {
+  if (!isChuDauTuSupabaseConfigured() || !supabase) return [];
+  try {
+    const res = await supabase
+      .from('du_an')
+      .select(
+        'id, ma_du_an, ten_du_an, chu_dau_tu, contract_management:sample_header->_contractManagement'
+      );
+    let rows: Array<Record<string, unknown>> = [];
+    if (!res.error && Array.isArray(res.data)) {
+      rows = res.data as Array<Record<string, unknown>>;
+    } else {
+      const fallback = await supabase
+        .from('du_an')
+        .select('id, ma_du_an, ten_du_an, chu_dau_tu, sample_header');
+      if (fallback.error || !Array.isArray(fallback.data)) return [];
+      rows = (fallback.data as Array<Record<string, unknown>>).map((r) => {
+        const header = r.sample_header as Record<string, unknown> | null | undefined;
+        return {
+          ...r,
+          contract_management: header?._contractManagement ?? null,
+        };
+      });
+    }
+    return rows.map(
+      (r) =>
+        ({
+          id: String(r.id || ''),
+          code: String(r.ma_du_an || ''),
+          name: String(r.ten_du_an || ''),
+          client: String(r.chu_dau_tu || ''),
+          contractManagement:
+            r.contract_management && typeof r.contract_management === 'object'
+              ? r.contract_management
+              : undefined,
+        }) as unknown as Project
+    );
+  } catch {
+    return [];
+  }
+}
+
+function groupAndMergeProfiles(
+  rawProfiles: PartnerProfileWithMeta[],
+  allProjects: Project[]
+): GroupedPartnerCard[] {
   const valid = rawProfiles.filter((p) => p && isAllowedPartnerProfileId(p.id));
   const clusters: PartnerProfileWithMeta[][] = [];
 
@@ -272,9 +341,15 @@ function groupAndMergeProfiles(rawProfiles: PartnerProfileWithMeta[]): GroupedPa
     const allTemplates = Array.from(tplMap.values());
     const visibleTemplates = filterVisibleTemplates(allTemplates, mergedHidden);
 
+    const resolvedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+      newest.partnerType === 'GENERAL_CONTRACTOR' || primary.partnerType === 'GENERAL_CONTRACTOR'
+        ? 'GENERAL_CONTRACTOR'
+        : 'CLIENT';
+
     const mergedProfile: PartnerProfileWithMeta = {
       ...primary,
       partnerName: primary.partnerName || newest.partnerName,
+      partnerType: resolvedPartnerType,
       partnerLegal: {
         ...primary.partnerLegal,
         companyName:
@@ -303,12 +378,21 @@ function groupAndMergeProfiles(rawProfiles: PartnerProfileWithMeta[]): GroupedPa
       updatedByName: newest.updatedByName || primary.updatedByName,
     };
 
+    const refKnowledge = buildClientReferenceKnowledge({
+      clientName: mergedProfile.partnerLegal?.companyName || mergedProfile.partnerName,
+      taxCode: mergedProfile.partnerLegal?.taxCode,
+      allProjects,
+      partnerProfile: mergedProfile,
+    });
+    const visibleSamples = filterVisibleReferenceSamples(refKnowledge.samples, mergedHidden);
+
     return {
       groupKey: primary.id,
       profile: mergedProfile,
       allIds,
       duplicateCount: allIds.length,
       visibleTemplates,
+      visibleSamples,
     };
   });
 }
@@ -346,11 +430,19 @@ async function fetchValidChuDauTuProfilesFromSupabase(): Promise<{
           detailObj = {};
         }
       }
+      const rawPartnerType = String(
+        detailObj.partnerType ?? detailObj.partner_type ?? ''
+      )
+        .trim()
+        .toUpperCase();
+      const resolvedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+        rawPartnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT';
       const hiddenTemplateKeys = normalizeHiddenKeys(
         detailObj.hiddenTemplateKeys ?? detailObj.hidden_template_keys
       );
       profiles.push({
         ...converted,
+        partnerType: resolvedPartnerType,
         hiddenTemplateKeys,
       });
     }
@@ -362,6 +454,7 @@ async function fetchValidChuDauTuProfilesFromSupabase(): Promise<{
 
 interface PartnerKnowledgeBasePanelProps {
   project?: Project;
+  allProjects?: Project[];
   currentUser: UserAccount;
   onSaveContractManagement?: (
     projectId: string,
@@ -373,6 +466,7 @@ interface PartnerKnowledgeBasePanelProps {
 type PartnerTypeFilter = 'ALL' | 'CLIENT' | 'GENERAL_CONTRACTOR';
 
 export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps> = ({
+  allProjects: allProjectsProp,
   currentUser,
   onKnowledgeUpdated,
 }) => {
@@ -381,6 +475,7 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
       isAllowedPartnerProfileId(p.id)
     )
   );
+  const [fetchedProjects, setFetchedProjects] = useState<Project[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<PartnerTypeFilter>('ALL');
 
@@ -389,6 +484,11 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
   const [editingExtraDeleteIds, setEditingExtraDeleteIds] = useState<string[]>([]);
   const [deletingGroupKey, setDeletingGroupKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const effectiveProjects = useMemo(
+    () => (allProjectsProp && allProjectsProp.length > 0 ? allProjectsProp : fetchedProjects),
+    [allProjectsProp, fetchedProjects]
+  );
 
   const reloadFromSupabaseOrLocal = useCallback(async () => {
     const remote = await fetchValidChuDauTuProfilesFromSupabase();
@@ -423,6 +523,13 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
 
     void reloadFromSupabaseOrLocal();
 
+    let cancelled = false;
+    if (!allProjectsProp || allProjectsProp.length === 0) {
+      void fetchProjectContractSummariesForRef().then((list) => {
+        if (!cancelled && list.length > 0) setFetchedProjects(list);
+      });
+    }
+
     const unsubscribe = subscribeChuDauTuChanges({
       onChange: () => {
         void reloadFromSupabaseOrLocal();
@@ -433,12 +540,16 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
     });
 
     return () => {
+      cancelled = true;
       window.removeEventListener(PARTNER_KB_UPDATED_EVENT, syncLocal);
       unsubscribe();
     };
-  }, [reloadFromSupabaseOrLocal]);
+  }, [reloadFromSupabaseOrLocal, allProjectsProp]);
 
-  const groupedCards = useMemo(() => groupAndMergeProfiles(profiles), [profiles]);
+  const groupedCards = useMemo(
+    () => groupAndMergeProfiles(profiles, effectiveProjects),
+    [profiles, effectiveProjects]
+  );
 
   const counts = useMemo(() => {
     let clientCount = 0;
@@ -626,8 +737,11 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
           {filteredCards.map((card) => {
             const profile = card.profile;
             const templates = card.visibleTemplates;
-            const contractTemplates = templates.filter(
-              (t) => t.category === 'CONTRACT' || /hợp đồng|hop dong|contract/i.test(t.title)
+            const allSamples = card.visibleSamples;
+            const contractTemplates = allSamples.filter(
+              (t) =>
+                t.id.startsWith('ref-contract-') ||
+                /hợp đồng|hop dong|contract/i.test(`${t.title} ${t.stageLabel || ''}`)
             );
             const workCategories = Array.from(
               new Set(
@@ -742,7 +856,7 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
                   <div className="flex items-center gap-3 font-semibold text-slate-700">
                     <span className="inline-flex items-center gap-1">
                       <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                      {contractTemplates.length} mẫu HĐ / {templates.length} tệp
+                      {contractTemplates.length} mẫu HĐ / {allSamples.length} tệp
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Users className="w-3.5 h-3.5 text-emerald-600" />
@@ -764,6 +878,7 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
         isOpen={modalOpen}
         initialProfile={editingProfile}
         extraDeleteIds={editingExtraDeleteIds}
+        allProjects={effectiveProjects}
         currentUser={currentUser}
         onClose={() => setModalOpen(false)}
         onSaved={handleAfterSaveOrDelete}

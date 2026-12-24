@@ -696,7 +696,13 @@ function isAllowedChuDauTuProfileId(id?: string): boolean {
 function isPollutedInputPartnerProfile(profile: PartnerKnowledgeProfileWithBranches): boolean {
   if (!profile || !profile.id) return true;
   if (!isAllowedChuDauTuProfileId(profile.id)) return true;
-  if (profile.partnerType && profile.partnerType !== 'CLIENT') return true;
+  if (
+    profile.partnerType &&
+    profile.partnerType !== 'CLIENT' &&
+    profile.partnerType !== 'GENERAL_CONTRACTOR'
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -1415,7 +1421,7 @@ function enrichProfileWithLocalBranches(
   ]);
   return {
     ...profile,
-    partnerType: 'CLIENT',
+    partnerType: profile.partnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT',
     legalBranches: mergedBranches.length > 0 ? mergedBranches : profile.legalBranches,
     updatedAt: profile.updatedAt || new Date().toISOString(),
     updatedByName: profile.updatedByName || actorName,
@@ -1445,10 +1451,12 @@ async function pushSharedClientDataToSupabase(options?: {
         p.hiddenTemplateKeys !== undefined
           ? normalizeHiddenTemplateKeys(p.hiddenTemplateKeys)
           : normalizeHiddenTemplateKeys(existingCached?.hiddenTemplateKeys);
+      const normalizedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+        p.partnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT';
       const enriched = options?.authoritativeBranches
         ? {
             ...p,
-            partnerType: 'CLIENT' as const,
+            partnerType: normalizedPartnerType,
             legalBranches: Array.isArray(p.legalBranches) ? p.legalBranches : [],
             hiddenTemplateKeys: normalizedHidden,
             updatedAt: p.updatedAt || new Date().toISOString(),
@@ -1456,21 +1464,25 @@ async function pushSharedClientDataToSupabase(options?: {
           }
         : {
             ...enrichProfileWithLocalBranches(p, options?.actorName),
+            partnerType: normalizedPartnerType,
             hiddenTemplateKeys: normalizedHidden,
           };
       return enriched;
     });
   if (list.length === 0) return { ok: true };
   try {
-    // Lưu nguyên tử kèm `hiddenTemplateKeys` (viết thường, trim) vào cột `du_lieu_chi_tiet` của bảng `chu_dau_tu`
+    // Lưu nguyên tử kèm `partnerType` & `hiddenTemplateKeys` (viết thường, trim) vào cột `du_lieu_chi_tiet` của bảng `chu_dau_tu`
     if (isSupabaseConfigured && supabase) {
       const rowsToUpsert = list.map((profile) => {
         const baseRow = profileToChuDauTuRow(profile);
         const normalizedHidden = normalizeHiddenTemplateKeys(profile.hiddenTemplateKeys);
+        const normalizedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+          profile.partnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT';
         return {
           ...baseRow,
           du_lieu_chi_tiet: {
             ...(baseRow.du_lieu_chi_tiet ?? {}),
+            partnerType: normalizedPartnerType,
             legalBranches: Array.isArray(profile.legalBranches) ? profile.legalBranches : [],
             hiddenTemplateKeys: normalizedHidden,
           },
@@ -1551,11 +1563,19 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
                 detailObj = {};
               }
             }
+            const rawPartnerType = String(
+              detailObj.partnerType ?? detailObj.partner_type ?? ''
+            )
+              .trim()
+              .toUpperCase();
+            const resolvedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+              rawPartnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT';
             const hiddenTemplateKeys = normalizeHiddenTemplateKeys(
               detailObj.hiddenTemplateKeys ?? detailObj.hidden_template_keys
             );
             fetchedProfiles.push({
               ...converted,
+              partnerType: resolvedPartnerType,
               hiddenTemplateKeys: hiddenTemplateKeys.length > 0 ? hiddenTemplateKeys : undefined,
             });
           }
@@ -1582,7 +1602,8 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
           const normalizedHidden = normalizeHiddenTemplateKeys(p.hiddenTemplateKeys);
           return {
             ...p,
-            partnerType: 'CLIENT',
+            partnerType:
+              p.partnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT',
             partnerLegal: {
               ...(p.partnerLegal ?? {}),
               companyName: (p.partnerLegal?.companyName || p.partnerName || '').trim(),

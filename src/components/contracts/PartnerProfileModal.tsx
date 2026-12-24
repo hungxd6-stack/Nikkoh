@@ -26,9 +26,12 @@ import {
   PartnerLegalInfo,
   PartnerSignatoryPerson,
   PartnerSignatoryScope,
+  Project,
   UserAccount,
 } from '../../types/nikkoh';
 import {
+  buildClientReferenceKnowledge,
+  ClientHistoricalFormSample,
   DEFAULT_NIKKOH_LEGAL_INFO,
   deletePartnerKnowledgeProfile,
   extractTemplatePlaceholders,
@@ -123,8 +126,11 @@ async function persistChuDauTuPreservingMeta(
   if (!res.ok) return res;
   try {
     const row = profileToChuDauTuRow(profile as Parameters<typeof profileToChuDauTuRow>[0]);
+    const normalizedPartnerType: 'CLIENT' | 'GENERAL_CONTRACTOR' =
+      profile.partnerType === 'GENERAL_CONTRACTOR' ? 'GENERAL_CONTRACTOR' : 'CLIENT';
     const nextDetail: Record<string, unknown> = {
       ...(row.du_lieu_chi_tiet ?? {}),
+      partnerType: normalizedPartnerType,
       legalBranches: preservedBranches,
       hiddenTemplateKeys: normalizedHidden,
     };
@@ -144,10 +150,53 @@ async function persistChuDauTuPreservingMeta(
   }
 }
 
+async function fetchProjectContractSummariesForModal(): Promise<Project[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  try {
+    const res = await supabase
+      .from('du_an')
+      .select(
+        'id, ma_du_an, ten_du_an, chu_dau_tu, contract_management:sample_header->_contractManagement'
+      );
+    let rows: Array<Record<string, unknown>> = [];
+    if (!res.error && Array.isArray(res.data)) {
+      rows = res.data as Array<Record<string, unknown>>;
+    } else {
+      const fallback = await supabase
+        .from('du_an')
+        .select('id, ma_du_an, ten_du_an, chu_dau_tu, sample_header');
+      if (fallback.error || !Array.isArray(fallback.data)) return [];
+      rows = (fallback.data as Array<Record<string, unknown>>).map((r) => {
+        const header = r.sample_header as Record<string, unknown> | null | undefined;
+        return {
+          ...r,
+          contract_management: header?._contractManagement ?? null,
+        };
+      });
+    }
+    return rows.map(
+      (r) =>
+        ({
+          id: String(r.id || ''),
+          code: String(r.ma_du_an || ''),
+          name: String(r.ten_du_an || ''),
+          client: String(r.chu_dau_tu || ''),
+          contractManagement:
+            r.contract_management && typeof r.contract_management === 'object'
+              ? r.contract_management
+              : undefined,
+        }) as unknown as Project
+    );
+  } catch {
+    return [];
+  }
+}
+
 interface PartnerProfileModalProps {
   isOpen: boolean;
   initialProfile: PartnerKnowledgeProfile | null;
   extraDeleteIds?: string[];
+  allProjects?: Project[];
   defaultPartnerName?: string;
   currentUser: UserAccount;
   onClose: () => void;
@@ -207,6 +256,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   isOpen,
   initialProfile,
   extraDeleteIds,
+  allProjects: allProjectsProp,
   defaultPartnerName = '',
   currentUser,
   onClose,
@@ -313,16 +363,125 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     setFeedback(null);
   }, [isOpen, initialProfile, defaultPartnerName]);
 
+  const [fetchedProjects, setFetchedProjects] = useState<Project[]>([]);
+  useEffect(() => {
+    if (!isOpen) return;
+    if (allProjectsProp && allProjectsProp.length > 0) return;
+    let cancelled = false;
+    void fetchProjectContractSummariesForModal().then((list) => {
+      if (!cancelled && list.length > 0) setFetchedProjects(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, allProjectsProp]);
+
+  const effectiveProjects = useMemo(
+    () => (allProjectsProp && allProjectsProp.length > 0 ? allProjectsProp : fetchedProjects),
+    [allProjectsProp, fetchedProjects]
+  );
+
+  const hiddenKeySet = useMemo(
+    () => new Set(normalizeHiddenTemplateKeys(hiddenTemplateKeys)),
+    [hiddenTemplateKeys]
+  );
+
+  const visibleDirectTemplates = useMemo(() => {
+    if (hiddenKeySet.size === 0) return templates;
+    return templates.filter((tpl) => {
+      const idKey = (tpl.id || '').trim().toLowerCase();
+      const kbIdKey = idKey ? `ref-kb-${idKey}` : '';
+      const titleKey = (tpl.title || '').trim().toLowerCase();
+      const fileKey = (tpl.fileName || '').trim().toLowerCase();
+      if (idKey && hiddenKeySet.has(idKey)) return false;
+      if (kbIdKey && hiddenKeySet.has(kbIdKey)) return false;
+      if (titleKey && hiddenKeySet.has(titleKey)) return false;
+      if (fileKey && hiddenKeySet.has(fileKey)) return false;
+      return true;
+    });
+  }, [templates, hiddenKeySet]);
+
+  const historicalProjectSamples = useMemo<ClientHistoricalFormSample[]>(() => {
+    const effectiveName = (
+      partnerName ||
+      partnerLegal.companyName ||
+      defaultPartnerName ||
+      ''
+    ).trim();
+    if (!effectiveName || effectiveProjects.length === 0) return [];
+    const snapshotProfile: PartnerKnowledgeProfile = {
+      id: profileId,
+      partnerName: effectiveName,
+      partnerType,
+      partnerLegal: { ...partnerLegal, companyName: partnerLegal.companyName || effectiveName },
+      nikkohLegal,
+      signatories,
+      changeNotices,
+      templates: visibleDirectTemplates,
+      updatedAt: initialProfile?.updatedAt || new Date().toISOString(),
+    };
+    const ref = buildClientReferenceKnowledge({
+      clientName: effectiveName,
+      taxCode: partnerLegal.taxCode,
+      allProjects: effectiveProjects,
+      partnerProfile: snapshotProfile,
+    });
+    const directSignatures = new Set(
+      visibleDirectTemplates.map(
+        (t) => `${(t.title || '').trim().toLowerCase()}::${(t.fileName || '').trim().toLowerCase()}`
+      )
+    );
+    return ref.samples.filter((doc) => {
+      if (doc.id.startsWith('ref-kb-')) return false;
+      const sig = `${(doc.title || '').trim().toLowerCase()}::${(doc.fileName || '').trim().toLowerCase()}`;
+      if (directSignatures.has(sig)) return false;
+      const idKey = (doc.id || '').trim().toLowerCase();
+      const titleKey = (doc.title || '').trim().toLowerCase();
+      const fileKey = (doc.fileName || '').trim().toLowerCase();
+      if (idKey && hiddenKeySet.has(idKey)) return false;
+      if (titleKey && hiddenKeySet.has(titleKey)) return false;
+      if (fileKey && hiddenKeySet.has(fileKey)) return false;
+      return true;
+    });
+  }, [
+    partnerName,
+    partnerLegal,
+    defaultPartnerName,
+    effectiveProjects,
+    profileId,
+    partnerType,
+    nikkohLegal,
+    signatories,
+    changeNotices,
+    visibleDirectTemplates,
+    initialProfile?.updatedAt,
+    hiddenKeySet,
+  ]);
+
+  const historicalSamplesGroupedByProject = useMemo(() => {
+    const groups = new Map<string, ClientHistoricalFormSample[]>();
+    for (const s of historicalProjectSamples) {
+      const key = (s.sourceLabel || s.sourceProjectCode || 'Dự án cũ').trim();
+      const arr = groups.get(key) ?? [];
+      arr.push(s);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries());
+  }, [historicalProjectSamples]);
+
+  const totalVisibleDocsCount =
+    visibleDirectTemplates.length + historicalProjectSamples.length;
+
   const templatesGroupedByWorkCategory = useMemo(() => {
     const groups = new Map<string, PartnerKnowledgeTemplate[]>();
-    for (const tpl of templates) {
+    for (const tpl of visibleDirectTemplates) {
       const key = (tpl.workCategory || '').trim() || 'Hồ sơ & Biểu mẫu chung';
       const arr = groups.get(key) ?? [];
       arr.push(tpl);
       groups.set(key, arr);
     }
     return Array.from(groups.entries());
-  }, [templates]);
+  }, [visibleDirectTemplates]);
 
   if (!isOpen) return null;
 
@@ -1318,7 +1477,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
               <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                 <FileText className="w-4 h-4 text-indigo-600" />
-                3. Hợp đồng mẫu &amp; Form tài liệu theo Thể loại công việc ({templates.length})
+                3. Hợp đồng mẫu &amp; Form tài liệu theo Thể loại công việc ({totalVisibleDocsCount})
               </h3>
               <button
                 type="button"
@@ -1493,8 +1652,8 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
               </div>
             )}
 
-            {/* Danh sách tài liệu phân nhóm theo Thể loại hạng mục công việc */}
-            {templates.length === 0 ? (
+            {/* Danh sách tài liệu phân nhóm theo Thể loại hạng mục công việc & Hồ sơ dự án cũ */}
+            {totalVisibleDocsCount === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-4 text-xs text-slate-500">
                 Chưa có Hợp đồng mẫu hoặc Form thanh quyết toán nào cho đối tác này. Bạn có thể bấm <strong>+ Thêm tài liệu / Form mẫu</strong> ở trên hoặc hệ thống sẽ tự động lưu khi bạn tải Hợp đồng ở dự án.
               </div>
@@ -1565,6 +1724,77 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                ))}
+
+                {historicalSamplesGroupedByProject.map(([sourceLabel, groupSamples]) => (
+                  <div
+                    key={sourceLabel}
+                    className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="px-3.5 py-2 bg-indigo-50/60 border-b border-indigo-100 flex items-center justify-between text-[11px] font-extrabold text-indigo-900">
+                      <span className="inline-flex items-center gap-1.5">
+                        <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                        Hồ sơ từ dự án cũ · {sourceLabel}
+                      </span>
+                      <span className="text-indigo-700 font-semibold">{groupSamples.length} tệp</span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {groupSamples.map((doc) => (
+                        <div
+                          key={doc.id}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {doc.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                              <span className="font-semibold text-indigo-700">
+                                {doc.stageLabel}
+                              </span>
+                              {doc.fileName && <span className="truncate">{doc.fileName}</span>}
+                              {doc.uploadedAt && (
+                                <span>· {formatDateVN(doc.uploadedAt.slice(0, 10))}</span>
+                              )}
+                              {doc.auditPassed && (
+                                <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold">
+                                  <CheckCircle2 className="w-3 h-3" /> Đã duyệt
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {doc.fileUrl && (
+                              <a
+                                href={doc.fileUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-blue-700"
+                              >
+                                <ExternalLink className="w-3 h-3" /> Mở tệp
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextHidden = normalizeHiddenTemplateKeys([
+                                  ...hiddenTemplateKeys,
+                                  doc.id,
+                                  doc.title,
+                                  doc.fileName || '',
+                                ]);
+                                setHiddenTemplateKeys(nextHidden);
+                              }}
+                              title="Ẩn / xóa tài liệu này khỏi hồ sơ đối tác"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 ))}
