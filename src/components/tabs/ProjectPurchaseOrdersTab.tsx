@@ -2455,9 +2455,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   return (
     <div className="space-y-3" data-testid="project-purchase-orders-tab">
       {/* 1. CLEAN STICKY 3-TAB BAR WITH RED BADGES (Dùng chung duy nhất thanh Header tối trên cùng của ProjectDetailWorkspace) */}
-      <div className="no-print sticky top-14 md:top-16 z-30 rounded-2xl overflow-hidden border border-slate-800 shadow-md bg-slate-900">
-        {/* 3 Horizontal Navigation Tabs with Red Circular Numeric Badges */}
-        <div className="grid grid-cols-3 bg-slate-950/90 p-1.5 md:p-2 gap-1.5 md:gap-2">
+      <div className="no-print sticky top-14 md:top-16 z-30 rounded-2xl border border-slate-700/80 shadow-md bg-slate-900">
+        {/* 3 Horizontal Navigation Tabs with Multi-Color SVG Logos & Downward Active Pointer */}
+        <div className="grid grid-cols-3 bg-slate-900 p-1.5 rounded-t-2xl gap-1.5 md:gap-2 shadow-inner">
           {(
             [
               { id: 'PO' as const, label: 'ĐẶT HÀNG PO', badge: pendingPoTabCount },
@@ -2466,6 +2466,87 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             ] as const
           ).map((tab) => {
             const isActive = !showFullListView && threeTabMode === tab.id;
+            const renderPoTabLogo = () => {
+              if (tab.id === 'PO') {
+                return (
+                  <svg
+                    viewBox="0 0 36 36"
+                    className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                      isActive ? 'drop-shadow-[0_2px_4px_rgba(249,115,22,0.45)]' : 'opacity-70 saturate-75'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <path d="M18 4 31 10.5v15L18 32 5 25.5v-15L18 4Z" fill="url(#poBoxSide)" stroke="#fef3c7" strokeWidth="1.2" />
+                    <path d="M18 4 31 10.5 18 17 5 10.5 18 4Z" fill="url(#poBoxTop)" />
+                    <path d="M18 17v15" stroke="#9a3412" strokeWidth="1.4" />
+                    <path d="M11.5 7.2 24.5 13.7v4.3l-3-1.5v-2.8L11.5 8.8V7.2Z" fill="#fef08a" />
+                    <circle cx="26.5" cy="25.5" r="6" fill="#0f172a" stroke="#fbbf24" strokeWidth="1.2" />
+                    <path d="M23.5 23.5h1.2l1 3.6h3.2l.8-2.6h-3.9" stroke="#fde047" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                    <defs>
+                      <linearGradient id="poBoxSide" x1="5" y1="10" x2="31" y2="32" gradientUnits="userSpaceOnUse">
+                        <stop stopColor="#f59e0b" />
+                        <stop offset="1" stopColor="#c2410c" />
+                      </linearGradient>
+                      <linearGradient id="poBoxTop" x1="5" y1="4" x2="31" y2="17" gradientUnits="userSpaceOnUse">
+                        <stop stopColor="#fde047" />
+                        <stop offset="1" stopColor="#f97316" />
+                      </linearGradient>
+                    </defs>
+                  </svg>
+                );
+              }
+              if (tab.id === 'CONTRACT') {
+                return (
+                  <svg
+                    viewBox="0 0 36 36"
+                    className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                      isActive ? 'drop-shadow-[0_2px_4px_rgba(59,130,246,0.4)]' : 'opacity-70 saturate-75'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="4" width="21" height="28" rx="3" fill="url(#contractDoc)" stroke="#2563eb" strokeWidth="1.5" />
+                    <path d="M10.5 10h12M10.5 15h12M10.5 20h7.5" stroke="#1e40af" strokeWidth="1.8" strokeLinecap="round" />
+                    <path d="M10.5 25.5c2-1.8 3.2 1.2 5-.4" stroke="#0f172a" strokeWidth="1.5" strokeLinecap="round" fill="none" />
+                    <circle cx="25" cy="24.5" r="6.2" fill="url(#contractSeal)" stroke="#fecaca" strokeWidth="1.2" />
+                    <path d="m22.6 24.5 1.7 1.7 3.3-3.4" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                    <defs>
+                      <linearGradient id="contractDoc" x1="6" y1="4" x2="27" y2="32" gradientUnits="userSpaceOnUse">
+                        <stop stopColor="#ffffff" />
+                        <stop offset="1" stopColor="#dbeafe" />
+                      </linearGradient>
+                      <linearGradient id="contractSeal" x1="19" y1="18" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+                        <stop stopColor="#f43f5e" />
+                        <stop offset="1" stopColor="#b91c1c" />
+                      </linearGradient>
+                    </defs>
+                  </svg>
+                );
+              }
+              return (
+                <svg
+                  viewBox="0 0 36 36"
+                  className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                    isActive ? 'drop-shadow-[0_2px_4px_rgba(16,185,129,0.45)]' : 'opacity-70 saturate-75'
+                  }`}
+                  aria-hidden="true"
+                >
+                  <rect x="4" y="8" width="24" height="19" rx="3" fill="url(#dnttSlip)" stroke="#065f46" strokeWidth="1.4" />
+                  <path d="M8.5 13.5h12M8.5 18.5h8" stroke="#ecfdf5" strokeWidth="1.8" strokeLinecap="round" />
+                  <circle cx="25" cy="23.5" r="7.5" fill="url(#dnttCoin)" stroke="#fef9c3" strokeWidth="1.3" />
+                  <text x="25" y="27" textAnchor="middle" fill="#78350f" fontSize="9.5" fontWeight="900" fontFamily="Arial, sans-serif">₫</text>
+                  <defs>
+                    <linearGradient id="dnttSlip" x1="4" y1="8" x2="28" y2="27" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#34d399" />
+                      <stop offset="1" stopColor="#047857" />
+                    </linearGradient>
+                    <linearGradient id="dnttCoin" x1="17.5" y1="16" x2="32.5" y2="31" gradientUnits="userSpaceOnUse">
+                      <stop stopColor="#fef08a" />
+                      <stop offset="1" stopColor="#d97706" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+              );
+            };
             return (
               <button
                 key={tab.id}
@@ -2477,17 +2558,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   setOpenedFormMode('NONE');
                   setDirectIsCreatingNew(false);
                 }}
-                className={`relative flex items-center justify-center py-2.5 md:py-3 px-2 md:px-4 rounded-xl text-[11px] sm:text-xs md:text-sm font-extrabold tracking-wide transition-all cursor-pointer ${
+                className={`relative flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 py-2 md:py-2.5 px-1.5 md:px-4 rounded-xl text-[10px] sm:text-xs md:text-sm tracking-wide transition-all cursor-pointer ${
                   isActive
-                    ? 'bg-white text-slate-950 shadow-sm'
-                    : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    ? 'bg-gradient-to-b from-white via-amber-50 to-amber-100 border-2 border-white text-slate-950 font-black shadow-[0_4px_15px_rgba(251,191,36,0.35)] scale-[1.02] z-10'
+                    : 'bg-slate-800/85 hover:bg-slate-800 border border-slate-700/70 text-slate-300 font-bold opacity-80'
                 }`}
               >
-                <span className="truncate">{tab.label}</span>
+                {renderPoTabLogo()}
+                <span className="truncate leading-tight">{tab.label}</span>
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-[7px] left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-amber-100 border-r-2 border-b-2 border-white shadow-xs"
+                  />
+                )}
                 {tab.badge > 0 && (
                   <span
                     data-testid={`po-tab-badge-${tab.id.toLowerCase()}`}
-                    className="absolute -top-1 -right-0.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm"
+                    className="absolute -top-1.5 -right-0.5 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm"
                   >
                     {tab.badge}
                   </span>
@@ -2498,7 +2586,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </div>
 
         {/* Compact Action Bar: Tổng số hồ sơ + Nút lọc nhanh việc cần xử lý + Nút Tạo PO mới + Nút Danh sách tổng hợp */}
-        <div className="px-2.5 sm:px-3.5 py-1.5 bg-slate-900/95 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-white">
+        <div className="px-2.5 sm:px-3.5 py-2 bg-slate-900/95 border-t border-slate-800 rounded-b-2xl flex flex-wrap items-center justify-between gap-2 text-white">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-[11px] md:text-xs font-semibold text-slate-300 whitespace-nowrap">
               {threeTabMode === 'PO'
@@ -2860,14 +2948,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               data-merge-card-key={cardItem.cardKey}
                               data-merge-vendor={cardItem.normalizedVendor}
                               {...dragHandlers}
-                              className={`relative w-full rounded-2xl shadow-xl border-2 text-white overflow-hidden transition-all bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 ${
+                              className={`relative w-full rounded-2xl shadow-lg border text-white overflow-hidden transition-all bg-gradient-to-br from-slate-800/85 via-slate-700/80 to-slate-900/85 backdrop-blur-md ${
                                 isHoveredDropTarget
-                                  ? 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
+                                  ? 'border-2 border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
                                   : isValidDropTarget
-                                  ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
+                                  ? 'border-2 border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
                                   : groupAlertLabel
-                                  ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
-                                  : 'border-amber-400/80 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+                                  ? 'border-2 border-rose-400 ring-2 ring-rose-500/80 shadow-[0_0_20px_rgba(244,63,94,0.3)]'
+                                  : 'border-white/25 shadow-[0_6px_20px_rgba(15,23,42,0.28)]'
                               } ${isBeingDragged ? 'opacity-60 scale-[0.98]' : ''} ${
                                 canDragMergePo && isMergeCandidate
                                   ? 'cursor-grab active:cursor-grabbing'
@@ -2883,49 +2971,50 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 </div>
                               )}
 
-                              {/* Top Merged Header Bar */}
-                              <div className="relative z-10 px-4 py-3 bg-gradient-to-r from-slate-950/90 via-indigo-950/85 to-slate-950/90 border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 tracking-wide">
-                                      <Layers className="w-3 h-3 shrink-0" />
-                                      <span>ĐÃ GỘP {groupPos.length} PO</span>
-                                    </span>
+                              {/* Top Merged Header Bar: 2 clear rows so full vendor name is never cut mid-word */}
+                              <div className="relative z-10 px-4 py-3 bg-gradient-to-r from-slate-900/80 via-slate-800/70 to-slate-900/80 border-b border-white/15 space-y-2">
+                                {/* Row 1: Badge left + Gold Total & Split right */}
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/65 text-[10px] font-black text-amber-200 tracking-wide shrink-0">
+                                    <Layers className="w-3 h-3 shrink-0" />
+                                    <span>ĐÃ GỘP {groupPos.length} PO</span>
+                                  </span>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_3px_0_#92400e] rounded-xl px-2.5 sm:px-3 py-1 flex items-center gap-1.5">
+                                      <span
+                                        title={`Tổng ${groupCombinedInstallments} đợt thanh toán`}
+                                        className="w-5 h-5 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border border-sky-100 text-white text-[10px] font-black flex items-center justify-center tabular-nums shrink-0"
+                                      >
+                                        {groupCombinedInstallments}
+                                      </span>
+                                      <span className="text-xs sm:text-sm font-black text-slate-950 tabular-nums whitespace-nowrap">
+                                        {formatVndCard(groupCombinedTotal)}
+                                      </span>
+                                    </div>
+                                    {canDragMergePo && (
+                                      <button
+                                        type="button"
+                                        data-testid={`po-split-all-btn-${cardItem.groupId}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleSplitPoFromGroup(cardItem.groupId);
+                                        }}
+                                        title="Tách nhóm thành các thẻ PO riêng"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-rose-600 border border-white/25 text-[11px] font-extrabold text-white transition-colors cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Unlink className="w-3 h-3 shrink-0" />
+                                        <span>Tách</span>
+                                      </button>
+                                    )}
                                   </div>
-                                  <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-1 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
-                                    {rootPo.partnerName}
-                                  </h3>
                                 </div>
 
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_3px_0_#92400e] rounded-xl px-3 py-1.5 flex items-center gap-1.5">
-                                  <span
-                                    title={`Tổng ${groupCombinedInstallments} đợt thanh toán`}
-                                    className="w-5 h-5 rounded-full bg-gradient-to-b from-sky-400 to-blue-700 border border-sky-100 text-white text-[10px] font-black flex items-center justify-center tabular-nums shrink-0"
-                                  >
-                                    {groupCombinedInstallments}
-                                  </span>
-                                  <span className="text-xs sm:text-sm font-black text-slate-950 tabular-nums whitespace-nowrap">
-                                    {formatVndCard(groupCombinedTotal)}
-                                  </span>
-                                </div>
-                                {canDragMergePo && (
-                                  <button
-                                    type="button"
-                                    data-testid={`po-split-all-btn-${cardItem.groupId}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleSplitPoFromGroup(cardItem.groupId);
-                                    }}
-                                    title="Tách nhóm thành các thẻ PO riêng"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-rose-600 border border-white/25 text-[11px] font-extrabold text-white transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Unlink className="w-3 h-3 shrink-0" />
-                                    <span>Tách</span>
-                                  </button>
-                                )}
+                                {/* Row 2: Full Vendor Name (line-clamp-2, never squished beside buttons) */}
+                                <h3 className="text-sm sm:text-base font-black text-white leading-snug line-clamp-2 drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+                                  {rootPo.partnerName}
+                                </h3>
                               </div>
-                            </div>
 
                             {/* Horizontal Split Sub-Cards (PO GỐC, PO PHỤ 1, PO PHỤ 2...) */}
                             <div className="relative z-10 divide-y divide-white/20">
@@ -2956,19 +3045,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 const isRootBand = subIdx === 0;
                                 const bandBgClass = isRootBand
                                   ? subIsCompleted
-                                    ? 'bg-gradient-to-r from-emerald-900/75 via-teal-900/65 to-slate-900/80 hover:from-emerald-800/85'
-                                    : 'bg-gradient-to-r from-slate-800/90 via-blue-900/80 to-indigo-950/90 hover:from-slate-800'
-                                  : 'bg-gradient-to-r from-purple-950/85 via-fuchsia-950/70 to-slate-900/90 hover:from-purple-900/90';
+                                    ? 'bg-gradient-to-br from-emerald-900/80 via-slate-800/85 to-slate-900/85 hover:from-emerald-800/80'
+                                    : 'bg-gradient-to-br from-slate-800/85 via-slate-700/80 to-slate-900/85 hover:from-slate-700/85'
+                                  : 'bg-gradient-to-br from-purple-900/80 via-slate-800/85 to-slate-900/85 hover:from-purple-800/80';
 
                                 const subRibbonClass = subIsOverdue
-                                  ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                                  ? 'bg-gradient-to-r from-rose-500/90 via-red-500/85 to-rose-400/80'
                                   : !isRootBand
-                                  ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                                  ? 'bg-gradient-to-r from-purple-500/85 via-fuchsia-500/80 to-slate-700/70'
                                   : subIsCompleted
-                                  ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                                  ? 'bg-gradient-to-r from-emerald-500/85 via-teal-500/80 to-slate-700/70'
                                   : subIsPendingApproval
-                                  ? 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90'
-                                  : 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90';
+                                  ? 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70'
+                                  : 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70';
 
                                 const subStatusText = subIsOverdue
                                   ? 'Trễ hạn / Đến hạn TT'
@@ -3135,26 +3224,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       );
 
                       const bannerBgClass = isAddendum
-                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900'
+                        ? 'bg-gradient-to-br from-purple-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md'
                         : isCompleted
-                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900'
-                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950';
+                        ? 'bg-gradient-to-br from-emerald-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md'
+                        : 'bg-gradient-to-br from-slate-800/85 via-slate-700/80 to-slate-900/85 backdrop-blur-md';
 
-                      const defaultBorderClass = isAddendum
-                        ? 'border-purple-400/75'
-                        : isCompleted
-                        ? 'border-emerald-400/75'
-                        : 'border-sky-400/65';
+                      const defaultBorderClass = 'border border-white/25';
 
                       const ribbonClass = isOverdue
-                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        ? 'bg-gradient-to-r from-rose-500/90 via-red-500/85 to-rose-400/80'
                         : isAddendum
-                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                        ? 'bg-gradient-to-r from-purple-500/85 via-fuchsia-500/80 to-slate-700/70'
                         : isCompleted
-                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                        ? 'bg-gradient-to-r from-emerald-500/85 via-teal-500/80 to-slate-700/70'
                         : isPendingApproval
-                        ? 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90'
-                        : 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90';
+                        ? 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70'
+                        : 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70';
 
                       const statusText = isOverdue
                         ? 'Trễ hạn / Đến hạn TT'
@@ -3402,20 +3487,20 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         : 40;
 
                       const bannerBgClass = isAddendum
-                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
+                        ? 'bg-gradient-to-br from-purple-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md border border-white/25'
                         : isContractCompleted
-                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
-                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
+                        ? 'bg-gradient-to-br from-emerald-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md border border-white/25'
+                        : 'bg-gradient-to-br from-slate-800/85 via-slate-700/80 to-slate-900/85 backdrop-blur-md border border-white/25';
 
                       const ribbonClass = isReturned
-                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        ? 'bg-gradient-to-r from-rose-500/90 via-red-500/85 to-rose-400/80'
                         : isAddendum
-                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
+                        ? 'bg-gradient-to-r from-purple-500/85 via-fuchsia-500/80 to-slate-700/70'
                         : isContractCompleted
-                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                        ? 'bg-gradient-to-r from-emerald-500/85 via-teal-500/80 to-slate-700/70'
                         : isApprovedPrint || hasSignedScan
-                        ? 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90'
-                        : 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90';
+                        ? 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70'
+                        : 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70';
 
                       const contractStatusText = isReturned
                         ? 'Trả về bổ sung'
@@ -3623,20 +3708,20 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       const orderNum = pr.installmentOrder || 1;
 
                       const bannerBgClass = isAddendum
-                        ? 'bg-gradient-to-br from-purple-900 via-fuchsia-900 to-slate-900 border-purple-400/75'
+                        ? 'bg-gradient-to-br from-purple-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md border border-white/25'
                         : isPaid
-                        ? 'bg-gradient-to-br from-emerald-800 via-teal-900 to-slate-900 border-emerald-400/75'
-                        : 'bg-gradient-to-br from-slate-800 via-blue-900 to-indigo-950 border-sky-400/65';
+                        ? 'bg-gradient-to-br from-emerald-900/80 via-slate-800/85 to-slate-900/85 backdrop-blur-md border border-white/25'
+                        : 'bg-gradient-to-br from-slate-800/85 via-slate-700/80 to-slate-900/85 backdrop-blur-md border border-white/25';
 
                       const ribbonClass = isReturned
-                        ? 'bg-gradient-to-r from-rose-600 via-red-600 to-rose-500/90'
+                        ? 'bg-gradient-to-r from-rose-500/90 via-red-500/85 to-rose-400/80'
                         : isPaid
-                        ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-400/90'
+                        ? 'bg-gradient-to-r from-emerald-500/85 via-teal-500/80 to-slate-700/70'
                         : isDirectorApproved
-                        ? 'bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-500/90'
+                        ? 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70'
                         : isAddendum
-                        ? 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-violet-500/90'
-                        : 'bg-gradient-to-r from-amber-600 via-orange-500 to-amber-500/90';
+                        ? 'bg-gradient-to-r from-purple-500/85 via-fuchsia-500/80 to-slate-700/70'
+                        : 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70';
 
                       const dnttStatusText = isPaid
                         ? 'Đã chi'
