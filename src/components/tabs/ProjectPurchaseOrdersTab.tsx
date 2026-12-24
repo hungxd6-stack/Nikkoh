@@ -9,20 +9,26 @@ import {
   ChevronLeft,
   Circle,
   Clock,
+  ExternalLink,
   FileSignature,
   FileText,
   Gauge,
   GripVertical,
   Layers,
   ListFilter,
+  Loader2,
   Pencil,
   Plus,
+  Printer,
   Receipt,
   Rocket,
+  ScrollText,
   Search,
+  SkipForward,
   Sparkles,
   Trash2,
   Unlink,
+  Upload,
   Wallet,
   X,
 } from 'lucide-react';
@@ -51,6 +57,9 @@ import {
   UserAccount,
 } from '../../types/nikkoh';
 import { syncProjectToSupabase } from '../../services/nikkohStore';
+import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
+import { uploadFileToNikkohStorage, type StorageFolder } from '../../services/storageService';
+import { extractQuotationFromFile } from '../../services/quotationOcrService';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canApproveSiteAdvance,
@@ -1819,12 +1828,392 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const pendingPoTabCount = rolePoAlerts.poTabCount;
 
+  // =========================================================================
+  // KHO CHỨNG TỪ GỐC HỢP ĐỒNG (4 NHÓM) · NỢ CHỨNG TỪ · THANH LÝ HỢP ĐỒNG
+  // Lưu trực tiếp vào du_an.sample_header._contractDocVault + localStorage cache
+  // (KHÔNG chỉnh sửa công thức tài chính hay tệp lõi trong src/utils/)
+  // =========================================================================
+  type ContractDocCategory =
+    | 'SIGNED_CONTRACT'
+    | 'PAYMENT_REQUEST'
+    | 'ACCEPTANCE'
+    | 'LIQUIDATION_OTHER';
+
+  interface ContractDocVaultItem {
+    id: string;
+    category: ContractDocCategory;
+    fileName: string;
+    fileUrl: string;
+    mimeType: string;
+    size?: number;
+    uploadedAt: string;
+    uploadedByName: string;
+  }
+
+  interface ContractDocVaultPoEntry {
+    files: ContractDocVaultItem[];
+    deferredToDnttAt?: string;
+    deferredByName?: string;
+    liquidationText?: string;
+    liquidationNo?: string;
+    liquidationDate?: string;
+    liquidationLocation?: string;
+    liquidationCompletionDate?: string;
+    liquidationDeductionAmount?: number;
+    liquidationDeductionNote?: string;
+    liquidationUpdatedAt?: string;
+    liquidationUpdatedByName?: string;
+  }
+
+  type ContractDocVaultMap = Record<string, ContractDocVaultPoEntry>;
+
+  const CONTRACT_DOC_CATEGORIES: Array<{
+    id: ContractDocCategory;
+    order: number;
+    label: string;
+    shortLabel: string;
+    requiredForDebt: boolean;
+    folder: StorageFolder;
+  }> = [
+    {
+      id: 'SIGNED_CONTRACT',
+      order: 1,
+      label: 'Hợp đồng / Báo giá đã ký (Scan / Ảnh chụp)',
+      shortLabel: 'HĐ / Báo giá đã ký',
+      requiredForDebt: true,
+      folder: 'signed-contracts',
+    },
+    {
+      id: 'PAYMENT_REQUEST',
+      order: 2,
+      label: 'Yêu cầu thanh toán của Thầu phụ',
+      shortLabel: 'Yêu cầu TT',
+      requiredForDebt: false,
+      folder: 'contract-templates',
+    },
+    {
+      id: 'ACCEPTANCE',
+      order: 3,
+      label: 'Biên bản Nghiệm thu khối lượng',
+      shortLabel: 'BB Nghiệm thu',
+      requiredForDebt: true,
+      folder: 'acceptance',
+    },
+    {
+      id: 'LIQUIDATION_OTHER',
+      order: 4,
+      label: 'Thanh lý Hợp đồng / Giấy tờ khác',
+      shortLabel: 'Thanh lý / Khác',
+      requiredForDebt: false,
+      folder: 'settlement-sheets',
+    },
+  ];
+
+  const vaultStorageKey = `nikkoh_contract_doc_vault_v1_${project.id}`;
+  const [contractDocVault, setContractDocVault] = useState<ContractDocVaultMap>(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(vaultStorageKey) : null;
+      return raw ? (JSON.parse(raw) as ContractDocVaultMap) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [activeDocUploadCategory, setActiveDocUploadCategory] =
+    useState<ContractDocCategory>('SIGNED_CONTRACT');
+  const [isDocDropActive, setIsDocDropActive] = useState(false);
+  const [isUploadingContractDocs, setIsUploadingContractDocs] = useState(false);
+  const [contractDocAiStatus, setContractDocAiStatus] = useState<string>('');
+  const [contractDocExtracted, setContractDocExtracted] = useState<{
+    poId: string;
+    contractNumber: string;
+    partnerName: string;
+    contractTotalAmount: number;
+    requestedAmount: number;
+    bankAccountNumber: string;
+    bankName: string;
+    beneficiaryName: string;
+    note: string;
+  } | null>(null);
+  const [isTransferringDocExtract, setIsTransferringDocExtract] = useState(false);
+  const [showLiquidationModal, setShowLiquidationModal] = useState(false);
+  const [showEarlyLiquidationPanel, setShowEarlyLiquidationPanel] = useState(false);
+  const [liquidationDraft, setLiquidationDraft] = useState<{
+    poId: string;
+    liquidationNo: string;
+    liquidationDate: string;
+    liquidationLocation: string;
+    liquidationCompletionDate: string;
+    contractTotalAmount: number;
+    settlementAmount: number;
+    paidAmount: number;
+    deductionAmount: number;
+    deductionNote: string;
+    bodyText: string;
+  } | null>(null);
+  const [isSavingLiquidation, setIsSavingLiquidation] = useState(false);
+  const contractDocFileInputRef = useRef<HTMLInputElement | null>(null);
+  const liquidationUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    try {
+      const raw = typeof window !== 'undefined' ? window.localStorage.getItem(vaultStorageKey) : null;
+      if (raw) {
+        setContractDocVault(JSON.parse(raw) as ContractDocVaultMap);
+      } else {
+        setContractDocVault({});
+      }
+    } catch {
+      setContractDocVault({});
+    }
+    if (isSupabaseConfigured && supabase && project.id) {
+      void (async () => {
+        try {
+          const { data, error } = await supabase
+            .from('du_an')
+            .select('sample_header')
+            .eq('id', project.id)
+            .maybeSingle();
+          if (!active || error || !data) return;
+          const header = (data as { sample_header?: Record<string, unknown> | null }).sample_header;
+          const remoteVault = header?._contractDocVault as ContractDocVaultMap | undefined;
+          if (remoteVault && typeof remoteVault === 'object') {
+            setContractDocVault(remoteVault);
+            try {
+              window.localStorage.setItem(vaultStorageKey, JSON.stringify(remoteVault));
+            } catch {
+              // ignore storage quota warning
+            }
+          }
+        } catch {
+          // graceful fallback to local cache
+        }
+      })();
+    }
+    return () => {
+      active = false;
+    };
+  }, [project.id, vaultStorageKey]);
+
+  const persistContractDocVault = async (
+    nextVault: ContractDocVaultMap
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setContractDocVault(nextVault);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(vaultStorageKey, JSON.stringify(nextVault));
+      }
+    } catch {
+      // non-fatal
+    }
+    if (!isSupabaseConfigured || !supabase || !project.id) {
+      return { ok: true };
+    }
+    try {
+      const { data: currentRow, error: readErr } = await supabase
+        .from('du_an')
+        .select('sample_header')
+        .eq('id', project.id)
+        .maybeSingle();
+      if (readErr) {
+        return { ok: false, error: `Không đọc được dữ liệu dự án: ${readErr.message}` };
+      }
+      const existingHeader =
+        currentRow &&
+        typeof (currentRow as { sample_header?: unknown }).sample_header === 'object' &&
+        (currentRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+          ? { ...(currentRow as { sample_header: Record<string, unknown> }).sample_header }
+          : {};
+      const { error: writeErr } = await supabase
+        .from('du_an')
+        .update({
+          sample_header: {
+            ...existingHeader,
+            _contractDocVault: nextVault,
+          },
+        })
+        .eq('id', project.id);
+      if (writeErr) {
+        return { ok: false, error: `Không lưu được kho chứng từ lên Supabase: ${writeErr.message}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Lỗi kết nối Supabase.',
+      };
+    }
+  };
+
+  const isPoInFinalSettlementStage = (targetPo: PurchaseOrder): boolean => {
+    if (targetPo.status === 'COMPLETED' || Boolean(targetPo.completedAt)) return true;
+    if (targetPo.finalSettlementAmount && targetPo.finalSettlementAmount > 0) return true;
+    const poPrs = paymentRequests.filter((pr) => pr.poId === targetPo.id);
+    if (
+      poPrs.some((pr) =>
+        /cuối|quyết toán|đợt cuối|thanh lý/i.test(`${pr.installmentLabel || ''} ${pr.note || ''}`)
+      )
+    ) {
+      return true;
+    }
+    const inst = targetPo.installments ?? [];
+    if (inst.length >= 2) {
+      const paidCnt = inst.filter((i) => i.isPaid).length;
+      if (paidCnt >= inst.length - 1) return true;
+    }
+    return false;
+  };
+
+  const getPoContractDocDebtInfo = (targetPo: PurchaseOrder) => {
+    const entry = contractDocVault[targetPo.id];
+    const files = entry?.files ?? [];
+    const hasSignedContract = files.some((f) => f.category === 'SIGNED_CONTRACT');
+    const hasAcceptance = files.some((f) => f.category === 'ACCEPTANCE');
+    const hasLiquidation = files.some((f) => f.category === 'LIQUIDATION_OTHER');
+    const hasDnttForPo = paymentRequests.some((pr) => pr.poId === targetPo.id);
+    const isDeferredOrStarted =
+      Boolean(targetPo.skipContract) || Boolean(entry?.deferredToDnttAt) || hasDnttForPo;
+    const inFinalStage = isPoInFinalSettlementStage(targetPo);
+
+    const missingSignedContract = isDeferredOrStarted && !hasSignedContract;
+    const missingAcceptance = isDeferredOrStarted && !hasAcceptance;
+    const missingLiquidation = inFinalStage && (hasDnttForPo || Boolean(targetPo.skipContract)) && !hasLiquidation;
+
+    const missingLabels: string[] = [];
+    if (missingSignedContract) missingLabels.push('HĐ / Báo giá đã ký');
+    if (missingAcceptance) missingLabels.push('BB Nghiệm thu khối lượng');
+    if (missingLiquidation) missingLabels.push('Thanh lý Hợp đồng');
+
+    const hasDebt = missingSignedContract || missingAcceptance || missingLiquidation;
+    const badgeText =
+      missingSignedContract || missingAcceptance
+        ? '⚠️ Nợ chứng từ HĐ/NT'
+        : missingLiquidation
+        ? '⚠️ Nợ Thanh lý HĐ'
+        : null;
+
+    return {
+      hasDebt,
+      missingSignedContract,
+      missingAcceptance,
+      missingLiquidation,
+      missingLabels,
+      hasSignedContract,
+      hasAcceptance,
+      hasLiquidation,
+      inFinalStage,
+      isDeferredOrStarted,
+      badgeText,
+      files,
+    };
+  };
+
+  const getPoPaidAmountForLiquidation = (targetPo: PurchaseOrder): number => {
+    const paidFromPrs = paymentRequests
+      .filter((pr) => pr.poId === targetPo.id && pr.status === 'PAID')
+      .reduce((sum, pr) => sum + (pr.actualPaymentAmount || pr.requestedAmount || 0), 0);
+    if (paidFromPrs > 0) return paidFromPrs;
+    return (targetPo.installments ?? [])
+      .filter((i) => i.isPaid)
+      .reduce((sum, i) => sum + (i.amount || 0), 0);
+  };
+
+  const buildDefaultLiquidationText = (params: {
+    targetPo: PurchaseOrder;
+    liquidationNo: string;
+    liquidationDate: string;
+    liquidationLocation: string;
+    liquidationCompletionDate: string;
+    contractTotalAmount: number;
+    settlementAmount: number;
+    paidAmount: number;
+    deductionAmount: number;
+    deductionNote: string;
+  }): string => {
+    const {
+      targetPo,
+      liquidationNo,
+      liquidationDate,
+      liquidationLocation,
+      liquidationCompletionDate,
+      contractTotalAmount,
+      settlementAmount,
+      paidAmount,
+      deductionAmount,
+      deductionNote,
+    } = params;
+    const remainingAmount = Math.max(0, settlementAmount - deductionAmount - paidAmount);
+    const contractRef = targetPo.contractNumber || targetPo.poNumber;
+    return [
+      'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM',
+      'Độc lập - Tự do - Hạnh phúc',
+      '---o0o---',
+      '',
+      'BIÊN BẢN THANH LÝ HỢP ĐỒNG',
+      `Số: ${liquidationNo}`,
+      `Hôm nay, ngày ${formatDateVN(liquidationDate)}, tại ${liquidationLocation}, chúng tôi gồm có:`,
+      '',
+      'BÊN A (BÊN GIAO THẦU / BÊN MUA): CÔNG TY TNHH NIKKOH VIỆT NAM',
+      `Dự án: ${project.name} (${project.code})`,
+      '',
+      `BÊN B (BÊN NHẬN THẦU / NHÀ CUNG CẤP): ${targetPo.partnerName}`,
+      `Mã số thuế: ${targetPo.partnerTaxCode || '........................'}`,
+      `Điện thoại: ${targetPo.hdtcData?.partyBPhoneSecondary || '........................'}`,
+      `Địa chỉ: ${targetPo.partnerAddress || '........................'}`,
+      `Số tài khoản: ${targetPo.bankAccountNumber || '........................'} — ${targetPo.bankName || '........................'}`,
+      '',
+      `Căn cứ Hợp đồng / PO số: ${contractRef}`,
+      `Căn cứ Biên bản nghiệm thu khối lượng hoàn thành ngày: ${formatDateVN(liquidationCompletionDate)}`,
+      '',
+      'Hai bên thống nhất thanh lý Hợp đồng với các nội dung sau:',
+      '',
+      'ĐIỀU 1: KHỐI LƯỢNG & GIÁ TRỊ QUYẾT TOÁN',
+      `- Hạng mục / Phạm vi công việc: ${targetPo.workScope || 'Theo hợp đồng gốc'}`,
+      `- Giá trị Hợp đồng gốc: ${formatVND(contractTotalAmount)}`,
+      `- Giá trị Quyết toán thực tế: ${formatVND(settlementAmount)}`,
+      deductionAmount > 0
+        ? `- Khấu trừ / Giảm trừ / Bảo hành: ${formatVND(deductionAmount)}${deductionNote ? ` (${deductionNote})` : ''}`
+        : '- Khấu trừ / Giảm trừ: 0 VNĐ',
+      '',
+      'ĐIỀU 2: ĐỐI CHIẾU CÔNG NỢ & THANH TOÁN',
+      `- Tổng giá trị Bên A đã thanh toán các đợt trước: ${formatVND(paidAmount)}`,
+      `- Số tiền còn lại Bên A phải thanh toán cho Bên B: ${formatVND(remainingAmount)}`,
+      '',
+      'ĐIỀU 3: ĐIỀU KHOẢN CHUNG',
+      '- Hai bên xác nhận đã hoàn thành đầy đủ nghĩa vụ giao nhận, nghiệm thu và không còn khiếu nại gì về khối lượng, chất lượng (ngoài trách nhiệm bảo hành theo Hợp đồng gốc).',
+      '- Kể từ khi Bên A thanh toán đủ số tiền còn lại nêu tại Điều 2, Hợp đồng số ' + contractRef + ' đương nhiên được thanh lý.',
+      '- Biên bản lập thành 02 (hai) bản có giá trị pháp lý như nhau, mỗi bên giữ 01 (một) bản.',
+      '',
+      'ĐẠI DIỆN BÊN A                                  ĐẠI DIỆN BÊN B',
+      '(Ký, ghi rõ họ tên & đóng dấu)                  (Ký, ghi rõ họ tên & đóng dấu)',
+    ].join('\n');
+  };
+
+  const docDebtPoIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of activeNonCancelledPos) {
+      if (getPoContractDocDebtInfo(p).hasDebt) {
+        ids.add(p.id);
+      }
+    }
+    return ids;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeNonCancelledPos, paymentRequests, contractDocVault]);
+
+  const combinedContractAlertPoIds = useMemo(() => {
+    const merged = new Set<string>(rolePoAlerts.contractAlertPoIds);
+    for (const id of docDebtPoIdSet) {
+      merged.add(id);
+    }
+    return merged;
+  }, [rolePoAlerts.contractAlertPoIds, docDebtPoIdSet]);
+
   const pendingContractPos = useMemo(
-    () => activeNonCancelledPos.filter((p) => rolePoAlerts.contractAlertPoIds.has(p.id)),
-    [activeNonCancelledPos, rolePoAlerts.contractAlertPoIds]
+    () => activeNonCancelledPos.filter((p) => combinedContractAlertPoIds.has(p.id)),
+    [activeNonCancelledPos, combinedContractAlertPoIds]
   );
 
-  const pendingContractPoIdSet = rolePoAlerts.contractAlertPoIds;
+  const pendingContractPoIdSet = combinedContractAlertPoIds;
 
   const pendingDnttList = useMemo(
     () => paymentRequests.filter((pr) => rolePoAlerts.dnttAlertIds.has(pr.id)),
@@ -1862,6 +2251,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   };
 
   const getContractCardAlertLabel = (targetPo: PurchaseOrder): string | null => {
+    const debt = getPoContractDocDebtInfo(targetPo);
+    if (debt.hasDebt && debt.badgeText) return debt.badgeText;
     if (!pendingContractPoIdSet.has(targetPo.id)) return null;
     const rev = getEffectiveContractReviewStatus(targetPo);
     if (rev === 'RETURNED_TO_PURCHASING') return '↩️ Trả về bổ sung HĐ';
@@ -1883,7 +2274,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     return '💰 Chờ KT kiểm tra';
   };
 
-  // Tab 2 Contract cards: pending alert contracts floated to top
+  // Tab 2 Contract cards: pending & missing-doc alert contracts floated to top
   const sortedContractCards = useMemo(() => {
     return [...activeNonCancelledPos].sort((a, b) => {
       const aAlert = pendingContractPoIdSet.has(a.id) ? 0 : 1;
@@ -3938,8 +4329,710 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 />
               )}
 
-              {/* TAB 2 FORM: Contract Template Direct Editor OR Drag & Drop AI Scan -> Auto-Transfer to Tab 3 ĐNTT */}
-              {openedFormMode === 'CONTRACT' && (
+              {/* TAB 2 FORM: Kéo thả chứng từ 4 nhóm + Bỏ qua sang ĐNTT + Thanh lý HĐ + Contract Template Editor */}
+              {openedFormMode === 'CONTRACT' && (() => {
+                const targetPoForVault = directActivePo;
+                const vaultDebtInfo = targetPoForVault ? getPoContractDocDebtInfo(targetPoForVault) : null;
+                const vaultEntry = targetPoForVault ? contractDocVault[targetPoForVault.id] : undefined;
+                const handleUploadFilesToVault = async (
+                  files: File[],
+                  category: ContractDocCategory
+                ) => {
+                  if (!targetPoForVault || files.length === 0) return;
+                  const catMeta =
+                    CONTRACT_DOC_CATEGORIES.find((c) => c.id === category) ??
+                    CONTRACT_DOC_CATEGORIES[0];
+                  setIsUploadingContractDocs(true);
+                  setContractDocAiStatus(
+                    `Đang tải lên ${files.length} tệp vào nhóm "${catMeta.shortLabel}"...`
+                  );
+
+                  const newItems: ContractDocVaultItem[] = [];
+                  const uploadErrors: string[] = [];
+
+                  for (let i = 0; i < files.length; i += 1) {
+                    const file = files[i];
+                    const res = await uploadFileToNikkohStorage(file, catMeta.folder, project.id);
+                    if (res.ok && res.publicUrl) {
+                      newItems.push({
+                        id: `cdoc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                        category,
+                        fileName: res.fileName || file.name,
+                        fileUrl: res.publicUrl,
+                        mimeType: file.type || 'application/octet-stream',
+                        size: file.size,
+                        uploadedAt: new Date().toISOString(),
+                        uploadedByName: currentUser.name,
+                      });
+                    } else {
+                      uploadErrors.push(`${file.name}: ${res.error || 'Lỗi upload'}`);
+                    }
+                  }
+
+                  if (newItems.length > 0) {
+                    const prevEntry = contractDocVault[targetPoForVault.id] ?? { files: [] };
+                    const nextEntry: ContractDocVaultPoEntry = {
+                      ...prevEntry,
+                      files: [...newItems, ...(prevEntry.files ?? [])],
+                    };
+                    const saveRes = await persistContractDocVault({
+                      ...contractDocVault,
+                      [targetPoForVault.id]: nextEntry,
+                    });
+                    if (!saveRes.ok && saveRes.error) {
+                      uploadErrors.push(saveRes.error);
+                    } else {
+                      setFeedback({
+                        type: 'ok',
+                        text: `Đã lưu ${newItems.length} chứng từ vào "${catMeta.shortLabel}".`,
+                      });
+                    }
+                  }
+
+                  if (uploadErrors.length > 0) {
+                    setFeedback({
+                      type: 'err',
+                      text: uploadErrors.join(' · '),
+                    });
+                  }
+
+                  // AI Extraction for Signed Contract / Payment Request files
+                  if (
+                    category === 'SIGNED_CONTRACT' ||
+                    category === 'PAYMENT_REQUEST' ||
+                    category === 'ACCEPTANCE'
+                  ) {
+                    try {
+                      let mergedContractNo = targetPoForVault.contractNumber || '';
+                      let mergedPartner = targetPoForVault.partnerName || '';
+                      let mergedTotal = computePoFinancials(targetPoForVault).totalAmount;
+                      let mergedRequested = 0;
+                      let mergedBankAcc = targetPoForVault.bankAccountNumber || '';
+                      let mergedBankName = targetPoForVault.bankName || '';
+                      let mergedHolder =
+                        targetPoForVault.bankAccountHolder || targetPoForVault.partnerName || '';
+                      const notes: string[] = [];
+
+                      for (let i = 0; i < files.length; i += 1) {
+                        const f = files[i];
+                        setContractDocAiStatus(
+                          `AI đang bóc tách dữ liệu từ ${f.name} (${i + 1}/${files.length})...`
+                        );
+                        const parsed = await extractQuotationFromFile(f, f.name);
+                        if (!parsed.ok || !parsed.data) continue;
+                        const d = parsed.data;
+                        if (d.refCode) mergedContractNo = d.refCode;
+                        if (d.partnerName) mergedPartner = d.partnerName;
+                        if (d.totalAmount > 0) {
+                          if (d.totalAmount >= mergedTotal) mergedTotal = d.totalAmount;
+                          mergedRequested = d.totalAmount;
+                        }
+                        if (d.bankAccountNumber) mergedBankAcc = d.bankAccountNumber;
+                        if (d.bankName) mergedBankName = d.bankName;
+                        if (d.bankAccountHolder) mergedHolder = d.bankAccountHolder;
+                        if (d.notes) notes.push(d.notes);
+                      }
+
+                      if (
+                        mergedRequested > 0 ||
+                        mergedBankAcc ||
+                        mergedContractNo !== (targetPoForVault.contractNumber || '')
+                      ) {
+                        setContractDocExtracted({
+                          poId: targetPoForVault.id,
+                          contractNumber: mergedContractNo,
+                          partnerName: mergedPartner,
+                          contractTotalAmount: mergedTotal,
+                          requestedAmount: mergedRequested,
+                          bankAccountNumber: mergedBankAcc,
+                          bankName: mergedBankName,
+                          beneficiaryName: mergedHolder,
+                          note: notes.join(' · '),
+                        });
+                      }
+                    } catch {
+                      // Non-blocking AI extraction fallback
+                    }
+                  }
+
+                  setIsUploadingContractDocs(false);
+                  setContractDocAiStatus('');
+                };
+
+                const handleRemoveVaultFile = async (fileId: string) => {
+                  if (!targetPoForVault) return;
+                  const prevEntry = contractDocVault[targetPoForVault.id];
+                  if (!prevEntry) return;
+                  const nextEntry: ContractDocVaultPoEntry = {
+                    ...prevEntry,
+                    files: (prevEntry.files ?? []).filter((f) => f.id !== fileId),
+                  };
+                  await persistContractDocVault({
+                    ...contractDocVault,
+                    [targetPoForVault.id]: nextEntry,
+                  });
+                  setFeedback({ type: 'ok', text: 'Đã xóa tệp chứng từ khỏi hồ sơ.' });
+                };
+
+                const handleDeferToDnttNow = async () => {
+                  if (!targetPoForVault) return;
+                  const prevEntry = contractDocVault[targetPoForVault.id] ?? { files: [] };
+                  await persistContractDocVault({
+                    ...contractDocVault,
+                    [targetPoForVault.id]: {
+                      ...prevEntry,
+                      deferredToDnttAt: new Date().toISOString(),
+                      deferredByName: currentUser.name,
+                    },
+                  });
+                  if (onSkipLinkedContract && !targetPoForVault.skipContract) {
+                    await onSkipLinkedContract(
+                      project.id,
+                      targetPoForVault.id,
+                      'Tạm bỏ qua để lập ĐNTT gấp — nợ chứng từ gốc HĐ/NT'
+                    );
+                  }
+                  setFeedback({
+                    type: 'ok',
+                    text: 'Đã chuyển sang Tab ĐNTT. Cảnh báo "⚠️ Nợ chứng từ HĐ/NT" sẽ nhắc liên tục tới khi upload đủ hồ sơ gốc.',
+                  });
+                  setThreeTabMode('DNTT');
+                  setOpenedFormMode('DNTT');
+                };
+
+                const handleOpenLiquidationEditor = () => {
+                  if (!targetPoForVault) return;
+                  const fin = computePoFinancials(targetPoForVault);
+                  const paidAmt = getPoPaidAmountForLiquidation(targetPoForVault);
+                  const settlementAmt = targetPoForVault.finalSettlementAmount || fin.totalAmount;
+                  const existingEntry = contractDocVault[targetPoForVault.id];
+                  const liqNo =
+                    existingEntry?.liquidationNo ||
+                    targetPoForVault.hdgktgData?.liquidationNo ||
+                    `TLHĐ-${targetPoForVault.contractNumber || targetPoForVault.poNumber}`;
+                  const liqDate =
+                    existingEntry?.liquidationDate ||
+                    targetPoForVault.hdgktgData?.liquidationDate ||
+                    new Date().toISOString().slice(0, 10);
+                  const liqLoc =
+                    existingEntry?.liquidationLocation ||
+                    targetPoForVault.hdgktgData?.liquidationLocation ||
+                    project.location ||
+                    'TP. Hồ Chí Minh';
+                  const liqCompDate =
+                    existingEntry?.liquidationCompletionDate ||
+                    targetPoForVault.hdgktgData?.liquidationCompletionDate ||
+                    new Date().toISOString().slice(0, 10);
+                  const liqDed =
+                    existingEntry?.liquidationDeductionAmount ??
+                    targetPoForVault.hdgktgData?.liquidationDeductionAmount ??
+                    0;
+                  const liqDedNote =
+                    existingEntry?.liquidationDeductionNote ||
+                    targetPoForVault.hdgktgData?.liquidationDeductionNote ||
+                    '';
+                  const bodyText =
+                    existingEntry?.liquidationText ||
+                    buildDefaultLiquidationText({
+                      targetPo: targetPoForVault,
+                      liquidationNo: liqNo,
+                      liquidationDate: liqDate,
+                      liquidationLocation: liqLoc,
+                      liquidationCompletionDate: liqCompDate,
+                      contractTotalAmount: fin.totalAmount,
+                      settlementAmount: settlementAmt,
+                      paidAmount: paidAmt,
+                      deductionAmount: liqDed,
+                      deductionNote: liqDedNote,
+                    });
+                  setLiquidationDraft({
+                    poId: targetPoForVault.id,
+                    liquidationNo: liqNo,
+                    liquidationDate: liqDate,
+                    liquidationLocation: liqLoc,
+                    liquidationCompletionDate: liqCompDate,
+                    contractTotalAmount: fin.totalAmount,
+                    settlementAmount: settlementAmt,
+                    paidAmount: paidAmt,
+                    deductionAmount: liqDed,
+                    deductionNote: liqDedNote,
+                    bodyText,
+                  });
+                  setShowLiquidationModal(true);
+                };
+
+                const transferToDnttFn = async (extracted: {
+                  contractNumber: string;
+                  partnerName: string;
+                  contractTotalAmount: number;
+                  requestedAmount: number;
+                  bankAccountNumber: string;
+                  bankName: string;
+                  beneficiaryName: string;
+                  note: string;
+                }) => {
+                  if (!targetPoForVault) return { ok: false, error: 'Chưa chọn gói PO.' };
+                  if (onUpdateLinkedContract && extracted.contractNumber) {
+                    await onUpdateLinkedContract(project.id, targetPoForVault.id, {
+                      contractNumber: extracted.contractNumber,
+                    });
+                  }
+                  const existingDntt =
+                    paymentRequests.find(
+                      (pr) => pr.poId === targetPoForVault.id && pr.status !== 'PAID'
+                    ) ?? paymentRequests.find((pr) => pr.poId === targetPoForVault.id);
+                  if (existingDntt && onUpsertPaymentRequest) {
+                    const res = await onUpsertPaymentRequest(project.id, existingDntt.id, {
+                      contractNumber: extracted.contractNumber || existingDntt.contractNumber,
+                      partnerName: extracted.partnerName || existingDntt.partnerName,
+                      contractTotalAmount:
+                        extracted.contractTotalAmount || existingDntt.contractTotalAmount,
+                      requestedAmount:
+                        extracted.requestedAmount || existingDntt.requestedAmount,
+                      actualPaymentAmount:
+                        extracted.requestedAmount || existingDntt.actualPaymentAmount,
+                      bankAccountNumber:
+                        extracted.bankAccountNumber || existingDntt.bankAccountNumber,
+                      bankName: extracted.bankName || existingDntt.bankName,
+                      beneficiaryName:
+                        extracted.beneficiaryName || existingDntt.beneficiaryName,
+                      note: extracted.note || existingDntt.note,
+                    });
+                    if (res.ok) {
+                      setDirectSelectedDnttId(existingDntt.id);
+                      setFeedback({
+                        type: 'ok',
+                        text: `Đã tự động điền dữ liệu từ chứng từ vào Phiếu ĐNTT của ${targetPoForVault.partnerName}!`,
+                      });
+                    }
+                    return res;
+                  }
+                  if (onCreateAdHocPaymentRequest) {
+                    const res = await onCreateAdHocPaymentRequest(project.id, targetPoForVault.id, {
+                      label: `ĐNTT theo hồ sơ thầu phụ (${extracted.contractNumber || targetPoForVault.poNumber})`,
+                      amount:
+                        extracted.requestedAmount ||
+                        computePoFinancials(targetPoForVault).totalAmount,
+                      reason: extracted.note,
+                    });
+                    if (res.ok && res.paymentRequest) {
+                      if (onUpsertPaymentRequest) {
+                        await onUpsertPaymentRequest(project.id, res.paymentRequest.id, {
+                          contractNumber:
+                            extracted.contractNumber || targetPoForVault.contractNumber,
+                          partnerName: extracted.partnerName || targetPoForVault.partnerName,
+                          contractTotalAmount:
+                            extracted.contractTotalAmount ||
+                            computePoFinancials(targetPoForVault).totalAmount,
+                          requestedAmount: extracted.requestedAmount,
+                          actualPaymentAmount: extracted.requestedAmount,
+                          bankAccountNumber: extracted.bankAccountNumber,
+                          bankName: extracted.bankName,
+                          beneficiaryName: extracted.beneficiaryName,
+                          note: extracted.note,
+                        });
+                      }
+                      setDirectSelectedDnttId(res.paymentRequest.id);
+                      setFeedback({
+                        type: 'ok',
+                        text: `Đã tạo và điền tự động Phiếu ĐNTT cho ${targetPoForVault.partnerName}!`,
+                      });
+                    }
+                    return res;
+                  }
+                  return {
+                    ok: false,
+                    error: 'PO này chưa có đợt ĐNTT — hãy lưu PO có đợt thanh toán trước.',
+                  };
+                };
+
+                return (
+                <div className="space-y-3" data-testid="contract-tab-enhanced-wrapper">
+                  {/* 1. KHU VỰC KÉO THẢ / UPLOAD 4 NHÓM CHỨNG TỪ GỐC THẦU PHỤ (ĐẶT TRƯỚC FORM SOẠN MẪU) */}
+                  {targetPoForVault && vaultDebtInfo && (
+                    <div className="rounded-2xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
+                      <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-xs sm:text-sm font-black flex items-center gap-2">
+                            <Upload className="w-4 h-4 text-amber-300 shrink-0" />
+                            <span>Bộ Chứng Từ Gốc Thầu Phụ — {targetPoForVault.partnerName}</span>
+                          </h3>
+                          <p className="text-[11px] text-slate-300 mt-0.5">
+                            Upload nhiều file cùng lúc (.pdf, .docx, .xlsx, .jpg/.png) · AI tự đọc trích xuất sang Tab ĐNTT
+                          </p>
+                        </div>
+                        {vaultDebtInfo.hasDebt ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-black animate-pulse shadow-sm">
+                            {vaultDebtInfo.badgeText}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600/90 text-white text-[11px] font-bold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {vaultDebtInfo.hasSignedContract && vaultDebtInfo.hasAcceptance
+                              ? 'Đủ chứng từ HĐ/NT'
+                              : 'Chưa phát sinh nợ chứng từ'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Persistent Missing Document Alert Bar */}
+                      {vaultDebtInfo.hasDebt && (
+                        <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900">
+                          <p className="font-bold flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <span>
+                              Đang nợ chứng từ gốc:{' '}
+                              <strong className="text-rose-700">
+                                {vaultDebtInfo.missingLabels.join(' · ')}
+                              </strong>{' '}
+                              — cảnh báo sẽ tự động tắt sau khi upload đủ file scan/ảnh chụp.
+                            </span>
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="p-3.5 sm:p-4 space-y-3">
+                        {/* 4 Category Selector Pills */}
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                          {CONTRACT_DOC_CATEGORIES.map((cat) => {
+                            const count = vaultDebtInfo.files.filter((f) => f.category === cat.id).length;
+                            const isMissing =
+                              (cat.id === 'SIGNED_CONTRACT' && vaultDebtInfo.missingSignedContract) ||
+                              (cat.id === 'ACCEPTANCE' && vaultDebtInfo.missingAcceptance) ||
+                              (cat.id === 'LIQUIDATION_OTHER' && vaultDebtInfo.missingLiquidation);
+                            const isSelected = activeDocUploadCategory === cat.id;
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => setActiveDocUploadCategory(cat.id)}
+                                className={`text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'border-blue-600 bg-blue-50 ring-2 ring-blue-200'
+                                    : isMissing
+                                    ? 'border-rose-300 bg-rose-50/60 hover:bg-rose-50'
+                                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[10px] font-black text-slate-500">
+                                    Nhóm {cat.order}
+                                  </span>
+                                  {count > 0 ? (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold tabular-nums">
+                                      {count} file
+                                    </span>
+                                  ) : isMissing ? (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                                      Thiếu
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      0 file
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] font-extrabold text-slate-900 mt-1 leading-snug">
+                                  {cat.shortLabel}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Multi-file Drag & Drop Zone */}
+                        <input
+                          ref={contractDocFileInputRef}
+                          type="file"
+                          multiple
+                          accept=".pdf,.docx,.doc,.xlsx,.xls,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
+                          className="hidden"
+                          onChange={(e) => {
+                            const files = Array.from(e.target.files ?? []);
+                            e.target.value = '';
+                            void handleUploadFilesToVault(files, activeDocUploadCategory);
+                          }}
+                        />
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setIsDocDropActive(true);
+                          }}
+                          onDragLeave={() => setIsDocDropActive(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsDocDropActive(false);
+                            const files = Array.from(e.dataTransfer.files ?? []);
+                            void handleUploadFilesToVault(files, activeDocUploadCategory);
+                          }}
+                          onClick={() => contractDocFileInputRef.current?.click()}
+                          className={`rounded-xl border-2 border-dashed p-4 text-center cursor-pointer transition-colors ${
+                            isDocDropActive
+                              ? 'border-blue-600 bg-blue-50'
+                              : 'border-slate-300 hover:border-blue-500 bg-slate-50/70'
+                          }`}
+                        >
+                          {isUploadingContractDocs ? (
+                            <div className="flex flex-col items-center gap-1.5 text-blue-700 text-xs font-bold">
+                              <Loader2 className="w-5 h-5 animate-spin" />
+                              <span>{contractDocAiStatus || 'Đang tải tệp lên Supabase Storage...'}</span>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <p className="text-xs sm:text-sm font-extrabold text-slate-800">
+                                Kéo thả nhiều file vào đây hoặc bấm để chọn —{' '}
+                                <span className="text-blue-700">
+                                  {
+                                    CONTRACT_DOC_CATEGORIES.find(
+                                      (c) => c.id === activeDocUploadCategory
+                                    )?.label
+                                  }
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                Hỗ trợ PDF, Word (.docx), Excel (.xlsx), ảnh chụp (.jpg, .png) · Tự lưu lên Nikkoh Storage & AI đọc trích xuất sang ĐNTT
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* AI Extracted Preview Strip */}
+                        {contractDocExtracted && contractDocExtracted.poId === targetPoForVault.id && (
+                          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-black text-amber-950">
+                                <Sparkles className="w-4 h-4 text-amber-600" />
+                                AI đã trích xuất từ chứng từ tải lên — sẵn sàng điền sang Tab ĐNTT
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setContractDocExtracted(null)}
+                                className="text-amber-800 hover:text-slate-900 font-bold cursor-pointer"
+                              >
+                                Đóng
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <label className="block">
+                                <span className="text-[10px] font-bold text-slate-600">Số HĐ</span>
+                                <input
+                                  type="text"
+                                  value={contractDocExtracted.contractNumber}
+                                  onChange={(e) =>
+                                    setContractDocExtracted((prev) =>
+                                      prev ? { ...prev, contractNumber: e.target.value } : prev
+                                    )
+                                  }
+                                  className="mt-0.5 w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-bold"
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="text-[10px] font-bold text-slate-600">
+                                  Số tiền đề nghị TT
+                                </span>
+                                <input
+                                  type="number"
+                                  value={contractDocExtracted.requestedAmount || 0}
+                                  onChange={(e) =>
+                                    setContractDocExtracted((prev) =>
+                                      prev
+                                        ? { ...prev, requestedAmount: Number(e.target.value) || 0 }
+                                        : prev
+                                    )
+                                  }
+                                  className="mt-0.5 w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-bold tabular-nums"
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="text-[10px] font-bold text-slate-600">
+                                  STK / Ngân hàng
+                                </span>
+                                <input
+                                  type="text"
+                                  value={`${contractDocExtracted.bankAccountNumber}${
+                                    contractDocExtracted.bankName
+                                      ? ` · ${contractDocExtracted.bankName}`
+                                      : ''
+                                  }`}
+                                  onChange={(e) =>
+                                    setContractDocExtracted((prev) =>
+                                      prev ? { ...prev, bankAccountNumber: e.target.value } : prev
+                                    )
+                                  }
+                                  className="mt-0.5 w-full rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-bold"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={isTransferringDocExtract}
+                                onClick={async () => {
+                                  setIsTransferringDocExtract(true);
+                                  const res = await transferToDnttFn(contractDocExtracted);
+                                  setIsTransferringDocExtract(false);
+                                  if (res.ok) {
+                                    setContractDocExtracted(null);
+                                    setThreeTabMode('DNTT');
+                                    setOpenedFormMode('DNTT');
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold cursor-pointer"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {isTransferringDocExtract
+                                  ? 'Đang chuyển...'
+                                  : 'Điền sẵn sang Tab ĐNTT'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Uploaded files grouped cleanly by 4 categories */}
+                        {vaultDebtInfo.files.length > 0 && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {CONTRACT_DOC_CATEGORIES.map((cat) => {
+                              const items = vaultDebtInfo.files.filter((f) => f.category === cat.id);
+                              if (items.length === 0) return null;
+                              return (
+                                <div
+                                  key={cat.id}
+                                  className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1.5"
+                                >
+                                  <p className="text-[11px] font-extrabold text-slate-700">
+                                    {cat.order}. {cat.shortLabel} ({items.length})
+                                  </p>
+                                  {items.map((f) => (
+                                    <div
+                                      key={f.id}
+                                      className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2 py-1 text-[11px]"
+                                    >
+                                      <a
+                                        href={f.fileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-blue-700 hover:underline font-bold truncate min-w-0"
+                                      >
+                                        <ExternalLink className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">{f.fileName}</span>
+                                      </a>
+                                      <button
+                                        type="button"
+                                        title="Xóa tệp"
+                                        onClick={() => void handleRemoveVaultFile(f.id)}
+                                        className="text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* 2. NÚT TẠM BỎ QUA ĐỂ LÀM ĐNTT NGAY (GIỮ CẢNH BÁO NỢ CHỨNG TỪ LIÊN TỤC) */}
+                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200">
+                          <span className="text-[11px] text-slate-500">
+                            {vaultEntry?.deferredToDnttAt
+                              ? `Đã chuyển làm ĐNTT gấp bởi ${vaultEntry.deferredByName || 'nhân sự'} · Đang theo dõi nợ hồ sơ gốc.`
+                              : 'Cần chi gấp khi chưa đủ bản scan? Bấm chuyển nhanh sang lập ĐNTT.'}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="contract-defer-to-dntt-btn"
+                            onClick={() => void handleDeferToDnttNow()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 border border-amber-500 text-slate-950 text-xs font-black cursor-pointer shadow-xs transition-colors"
+                          >
+                            <SkipForward className="w-4 h-4 shrink-0" />
+                            <span>Chưa có đủ hồ sơ — Chuyển sang làm ĐNTT ngay</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3. KHỐI THANH LÝ HỢP ĐỒNG (TỰ HIỆN KHI CHỐT QUYẾT TOÁN / THANH TOÁN ĐỢT CUỐI) */}
+                  {targetPoForVault && vaultDebtInfo && (
+                    <div
+                      className={`rounded-2xl border-2 shadow-sm overflow-hidden ${
+                        vaultDebtInfo.inFinalStage
+                          ? 'border-amber-400 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-100/70'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <input
+                        ref={liquidationUploadInputRef}
+                        type="file"
+                        multiple
+                        accept=".pdf,.docx,.doc,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
+                        className="hidden"
+                        onChange={(e) => {
+                          const files = Array.from(e.target.files ?? []);
+                          e.target.value = '';
+                          void handleUploadFilesToVault(files, 'LIQUIDATION_OTHER');
+                        }}
+                      />
+                      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-xs sm:text-sm font-black text-slate-950 flex items-center gap-2">
+                            <ScrollText className="w-4 h-4 text-amber-700 shrink-0" />
+                            <span>THANH LÝ HỢP ĐỒNG</span>
+                            {vaultDebtInfo.inFinalStage && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-300 text-slate-950 text-[10px] font-black">
+                                Giai đoạn quyết toán / Đợt cuối
+                              </span>
+                            )}
+                            {vaultDebtInfo.hasLiquidation && (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                                Đã có bản scan Thanh lý
+                              </span>
+                            )}
+                          </h3>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            {vaultEntry?.liquidationUpdatedAt
+                              ? `Đã lưu bản soạn Thanh lý gần nhất bởi ${vaultEntry.liquidationUpdatedByName || 'nhân sự'}.`
+                              : 'Soạn Biên bản Thanh lý chuẩn Nikkoh (tự điền số liệu HĐ/quyết toán) hoặc tải bản scan đã ký tươi.'}
+                          </p>
+                        </div>
+
+                        {vaultDebtInfo.inFinalStage || showEarlyLiquidationPanel ? (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              data-testid="contract-open-liquidation-editor-btn"
+                              onClick={handleOpenLiquidationEditor}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-extrabold cursor-pointer shadow-xs"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>Soạn Thanh lý Hợp đồng</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="contract-upload-liquidation-btn"
+                              disabled={isUploadingContractDocs}
+                              onClick={() => liquidationUploadInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>Upload Thanh lý HĐ (Scan / Ảnh chụp)</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShowEarlyLiquidationPanel(true)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                          >
+                            Mở sớm Thanh lý HĐ
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Existing Contract Template Direct Editor */}
                 <ContractTabWorkspace
                   project={project}
                   po={directActivePo}
@@ -4053,7 +5146,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setOpenedFormMode('DNTT');
                   }}
                 />
-              )}
+                </div>
+                );
+              })()}
 
               {/* TAB 3 FORM: Direct Inline-Editable Official Nikkoh A4 ĐNTT Form & Hard-Copy Print */}
               {openedFormMode === 'DNTT' && (
@@ -6518,6 +7613,301 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             />
           );
         })()}
+
+      {/* MODAL: SOẠN BIÊN BẢN THANH LÝ HỢP ĐỒNG (CHỈNH SỬA TOÀN VĂN, LƯU & IN PDF) */}
+      {showLiquidationModal && liquidationDraft && (() => {
+        const targetPoForLiq =
+          (project.purchaseOrders ?? []).find((p) => p.id === liquidationDraft.poId) ?? null;
+        if (!targetPoForLiq) return null;
+        const remainingAmount = Math.max(
+          0,
+          liquidationDraft.settlementAmount -
+            liquidationDraft.deductionAmount -
+            liquidationDraft.paidAmount
+        );
+
+        const handleRegenerateBody = () => {
+          setLiquidationDraft((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  bodyText: buildDefaultLiquidationText({
+                    targetPo: targetPoForLiq,
+                    liquidationNo: prev.liquidationNo,
+                    liquidationDate: prev.liquidationDate,
+                    liquidationLocation: prev.liquidationLocation,
+                    liquidationCompletionDate: prev.liquidationCompletionDate,
+                    contractTotalAmount: prev.contractTotalAmount,
+                    settlementAmount: prev.settlementAmount,
+                    paidAmount: prev.paidAmount,
+                    deductionAmount: prev.deductionAmount,
+                    deductionNote: prev.deductionNote,
+                  }),
+                }
+              : prev
+          );
+        };
+
+        const handleSaveLiquidation = async () => {
+          setIsSavingLiquidation(true);
+          const prevEntry = contractDocVault[targetPoForLiq.id] ?? { files: [] };
+          const vaultRes = await persistContractDocVault({
+            ...contractDocVault,
+            [targetPoForLiq.id]: {
+              ...prevEntry,
+              liquidationNo: liquidationDraft.liquidationNo,
+              liquidationDate: liquidationDraft.liquidationDate,
+              liquidationLocation: liquidationDraft.liquidationLocation,
+              liquidationCompletionDate: liquidationDraft.liquidationCompletionDate,
+              liquidationDeductionAmount: liquidationDraft.deductionAmount,
+              liquidationDeductionNote: liquidationDraft.deductionNote,
+              liquidationText: liquidationDraft.bodyText,
+              liquidationUpdatedAt: new Date().toISOString(),
+              liquidationUpdatedByName: currentUser.name,
+            },
+          });
+
+          if (onUpdateLinkedContract) {
+            const liqFields = {
+              liquidationNo: liquidationDraft.liquidationNo,
+              liquidationDate: liquidationDraft.liquidationDate,
+              liquidationLocation: liquidationDraft.liquidationLocation,
+              liquidationCompletionDate: liquidationDraft.liquidationCompletionDate,
+              liquidationDeductionAmount: liquidationDraft.deductionAmount,
+              liquidationDeductionNote: liquidationDraft.deductionNote,
+            };
+            if (targetPoForLiq.partnerType === 'LABOR' && targetPoForLiq.hdgktgData) {
+              await onUpdateLinkedContract(project.id, targetPoForLiq.id, {
+                hdgktgData: { ...targetPoForLiq.hdgktgData, ...liqFields },
+              });
+            }
+          }
+
+          setIsSavingLiquidation(false);
+          if (vaultRes.ok) {
+            setFeedback({
+              type: 'ok',
+              text: `Đã lưu Biên bản Thanh lý Hợp đồng ${liquidationDraft.liquidationNo}.`,
+            });
+          } else {
+            setFeedback({
+              type: 'err',
+              text: vaultRes.error || 'Không lưu được Biên bản Thanh lý.',
+            });
+          }
+        };
+
+        const handlePrintLiquidationPdf = () => {
+          const iframe = document.createElement('iframe');
+          iframe.style.position = 'fixed';
+          iframe.style.right = '0';
+          iframe.style.bottom = '0';
+          iframe.style.width = '0';
+          iframe.style.height = '0';
+          iframe.style.border = '0';
+          document.body.appendChild(iframe);
+          const doc = iframe.contentDocument || iframe.contentWindow?.document;
+          if (!doc) {
+            document.body.removeChild(iframe);
+            return;
+          }
+          const escaped = liquidationDraft.bodyText
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          doc.open();
+          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${liquidationDraft.liquidationNo}</title><style>@page{size:A4;margin:18mm 20mm;}body{font-family:"Times New Roman",serif;font-size:13pt;line-height:1.55;color:#111;white-space:pre-wrap;}</style></head><body>${escaped}</body></html>`);
+          doc.close();
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          window.setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 1500);
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-[85] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+            onClick={() => setShowLiquidationModal(false)}
+          >
+            <div
+              className="w-full max-w-4xl max-h-[94vh] bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black flex items-center gap-2">
+                    <ScrollText className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>Soạn Biên bản Thanh lý Hợp đồng</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    {targetPoForLiq.partnerName} · HĐ/PO: {targetPoForLiq.contractNumber || targetPoForLiq.poNumber}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLiquidationModal(false)}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 overflow-y-auto space-y-3 flex-1 bg-slate-100">
+                {/* Summary KPI Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-xl bg-white border border-slate-200 p-2.5">
+                    <p className="text-[10px] font-bold text-slate-500">Giá trị HĐ gốc</p>
+                    <p className="font-black text-slate-900 tabular-nums mt-0.5">
+                      {formatVND(liquidationDraft.contractTotalAmount)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white border border-blue-200 p-2.5">
+                    <p className="text-[10px] font-bold text-blue-700">Giá trị Quyết toán thực tế</p>
+                    <input
+                      type="number"
+                      value={liquidationDraft.settlementAmount}
+                      onChange={(e) =>
+                        setLiquidationDraft((prev) =>
+                          prev ? { ...prev, settlementAmount: Number(e.target.value) || 0 } : prev
+                        )
+                      }
+                      className="mt-0.5 w-full font-black text-blue-900 tabular-nums bg-blue-50/70 border border-blue-200 rounded-md px-1.5 py-0.5 outline-none"
+                    />
+                  </div>
+                  <div className="rounded-xl bg-white border border-emerald-200 p-2.5">
+                    <p className="text-[10px] font-bold text-emerald-700">Đã thanh toán các đợt trước</p>
+                    <p className="font-black text-emerald-800 tabular-nums mt-0.5">
+                      {formatVND(liquidationDraft.paidAmount)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-gradient-to-r from-amber-300 to-yellow-300 border border-amber-400 p-2.5">
+                    <p className="text-[10px] font-extrabold text-amber-950">Còn lại phải thanh toán</p>
+                    <p className="font-black text-slate-950 tabular-nums mt-0.5">
+                      {formatVND(remainingAmount)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Metadata Inputs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white border border-slate-200 rounded-xl p-3 text-xs">
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600">Số biên bản</span>
+                    <input
+                      type="text"
+                      value={liquidationDraft.liquidationNo}
+                      onChange={(e) =>
+                        setLiquidationDraft((prev) =>
+                          prev ? { ...prev, liquidationNo: e.target.value } : prev
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-bold"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600">Ngày lập</span>
+                    <input
+                      type="date"
+                      value={liquidationDraft.liquidationDate}
+                      onChange={(e) =>
+                        setLiquidationDraft((prev) =>
+                          prev ? { ...prev, liquidationDate: e.target.value } : prev
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-bold"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600">Địa điểm</span>
+                    <input
+                      type="text"
+                      value={liquidationDraft.liquidationLocation}
+                      onChange={(e) =>
+                        setLiquidationDraft((prev) =>
+                          prev ? { ...prev, liquidationLocation: e.target.value } : prev
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-bold"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold text-slate-600">Khấu trừ (VNĐ)</span>
+                    <input
+                      type="number"
+                      value={liquidationDraft.deductionAmount}
+                      onChange={(e) =>
+                        setLiquidationDraft((prev) =>
+                          prev ? { ...prev, deductionAmount: Number(e.target.value) || 0 } : prev
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border border-slate-300 px-2 py-1 font-bold tabular-nums"
+                    />
+                  </label>
+                </div>
+
+                {/* Word-like A4 Editable Body */}
+                <div className="bg-white border border-slate-300 rounded-xl shadow-sm p-3 sm:p-5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold text-slate-700">
+                      Toàn văn Biên bản Thanh lý (chỉnh sửa trực tiếp như Word)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRegenerateBody}
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-[11px] font-bold cursor-pointer"
+                    >
+                      Cập nhật lại số liệu vào văn bản
+                    </button>
+                  </div>
+                  <textarea
+                    rows={18}
+                    value={liquidationDraft.bodyText}
+                    onChange={(e) =>
+                      setLiquidationDraft((prev) =>
+                        prev ? { ...prev, bodyText: e.target.value } : prev
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-200 focus:border-blue-500 p-4 font-serif text-[13px] leading-relaxed text-slate-900 bg-white outline-none resize-y"
+                  />
+                </div>
+              </div>
+
+              <div className="px-4 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowLiquidationModal(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePrintLiquidationPdf}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>In PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingLiquidation}
+                    onClick={() => void handleSaveLiquidation()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  >
+                    {isSavingLiquidation ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSavingLiquidation ? 'Đang lưu...' : 'Lưu Biên bản'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
