@@ -12246,10 +12246,88 @@ export default function App() {
                     <div
                       role="tablist"
                       aria-label="Lọc dự án theo trạng thái"
-                      className="flex-1 grid grid-cols-3 gap-1 md:gap-1.5 p-1 md:p-1.5 rounded-xl bg-slate-200/80 border border-slate-300/70"
+                      className="flex-1 grid grid-cols-3 gap-1.5 md:gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-700/80 shadow-inner"
                     >
                       {mobileTabs.map((t) => {
                         const isSelected = mobileProjectTab === t.id;
+                        const renderTabLogo = () => {
+                          if (t.id === 'PENDING') {
+                            return (
+                              <svg
+                                viewBox="0 0 36 36"
+                                className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                                  isSelected ? 'drop-shadow-[0_2px_4px_rgba(217,119,6,0.45)]' : 'opacity-70 saturate-75'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                <rect x="4" y="9" width="28" height="22" rx="4" fill="#d97706" />
+                                <rect x="7" y="4" width="22" height="14" rx="2.5" fill="#fef3c7" stroke="#f59e0b" strokeWidth="1.5" />
+                                <path d="M12 9h12M12 13h8" stroke="#b45309" strokeWidth="1.8" strokeLinecap="round" />
+                                <path d="M4 15h8l2.5 3.5h7L24 15h8v12a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V15Z" fill="url(#pendingBoxGrad)" />
+                                <rect x="13" y="21.5" width="10" height="3" rx="1.5" fill="#fef9c3" />
+                                <defs>
+                                  <linearGradient id="pendingBoxGrad" x1="4" y1="15" x2="32" y2="31" gradientUnits="userSpaceOnUse">
+                                    <stop stopColor="#fbbf24" />
+                                    <stop offset="1" stopColor="#b45309" />
+                                  </linearGradient>
+                                </defs>
+                              </svg>
+                            );
+                          }
+                          if (t.id === 'ACTIVE') {
+                            return (
+                              <svg
+                                viewBox="0 0 36 36"
+                                className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                                  isSelected ? 'drop-shadow-[0_2px_4px_rgba(37,99,235,0.45)]' : 'opacity-70 saturate-75'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                <circle cx="18" cy="18" r="15" fill="url(#activeBgGrad)" />
+                                <path d="M9 21a9 9 0 0 1 18 0v2H9v-2Z" fill="url(#helmetGrad)" stroke="#fef9c3" strokeWidth="1.2" />
+                                <rect x="16" y="10" width="4" height="9" rx="2" fill="#fef08a" />
+                                <rect x="6.5" y="22.5" width="23" height="3.5" rx="1.75" fill="#f59e0b" stroke="#78350f" strokeWidth="0.9" />
+                                <path d="M12.5 26.5c1.3 1.9 3.2 2.8 5.5 2.8s4.2-.9 5.5-2.8" stroke="#dbeafe" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+                                <defs>
+                                  <linearGradient id="activeBgGrad" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+                                    <stop stopColor="#2563eb" />
+                                    <stop offset="1" stopColor="#1e3a8a" />
+                                  </linearGradient>
+                                  <linearGradient id="helmetGrad" x1="9" y1="11" x2="27" y2="23" gradientUnits="userSpaceOnUse">
+                                    <stop stopColor="#fde047" />
+                                    <stop offset="1" stopColor="#f59e0b" />
+                                  </linearGradient>
+                                </defs>
+                              </svg>
+                            );
+                          }
+                          return (
+                            <svg
+                              viewBox="0 0 36 36"
+                              className={`w-7 h-7 md:w-8 md:h-8 shrink-0 transition-all ${
+                                isSelected ? 'drop-shadow-[0_2px_4px_rgba(16,185,129,0.45)]' : 'opacity-70 saturate-75'
+                              }`}
+                              aria-hidden="true"
+                            >
+                              <path d="M18 3 30 7.5v9.8c0 7.2-5 12.6-12 15.7C11 29.9 6 24.5 6 17.3V7.5L18 3Z" fill="url(#doneShieldGrad)" stroke="#a7f3d0" strokeWidth="1.3" />
+                              <path d="M12.5 11.5h11v4.2a5.5 5.5 0 0 1-11 0v-4.2Z" fill="url(#doneCupGrad)" stroke="#fef9c3" strokeWidth="1" />
+                              <path d="M12.5 13H10a2 2 0 0 0 2 2.5h.6M23.5 13H26a2 2 0 0 1-2 2.5h-.6" stroke="#fde047" strokeWidth="1.5" strokeLinecap="round" fill="none" />
+                              <rect x="16.5" y="21" width="3" height="3.2" fill="#fbbf24" />
+                              <rect x="13.5" y="24" width="9" height="2.4" rx="1.2" fill="#fde047" />
+                              <path d="m18 13.4.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3.9-1.8Z" fill="#78350f" />
+                              <defs>
+                                <linearGradient id="doneShieldGrad" x1="6" y1="3" x2="30" y2="33" gradientUnits="userSpaceOnUse">
+                                  <stop stopColor="#10b981" />
+                                  <stop offset="1" stopColor="#065f46" />
+                                </linearGradient>
+                                <linearGradient id="doneCupGrad" x1="12" y1="11" x2="24" y2="21" gradientUnits="userSpaceOnUse">
+                                  <stop stopColor="#fef08a" />
+                                  <stop offset="1" stopColor="#d97706" />
+                                </linearGradient>
+                              </defs>
+                            </svg>
+                          );
+                        };
                         return (
                           <button
                             key={t.id}
@@ -12258,22 +12336,31 @@ export default function App() {
                             aria-selected={isSelected}
                             data-testid={`mobile-home-tab-${t.id}`}
                             onClick={() => setMobileProjectTab(t.id)}
-                            className={`relative py-2 md:py-2.5 px-1 md:px-3 rounded-lg text-[11px] md:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap ${
+                            className={`relative py-2 md:py-2.5 px-1.5 md:px-3 rounded-xl text-[11px] md:text-sm transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 whitespace-nowrap ${
                               isSelected
-                                ? 'bg-slate-900 text-white shadow-sm'
-                                : 'text-slate-700 hover:bg-white/70'
+                                ? 'bg-gradient-to-b from-white via-amber-50 to-amber-100 border-2 border-white text-slate-950 font-black shadow-[0_4px_15px_rgba(251,191,36,0.35)] scale-[1.02] z-10'
+                                : 'bg-slate-800/85 hover:bg-slate-800 border border-slate-700/70 text-slate-300 font-bold opacity-80'
                             }`}
                           >
-                            <span>{t.label}</span>
-                            <span
-                              className={`text-[10px] md:text-xs font-bold tabular-nums ${
-                                isSelected ? 'text-slate-300' : 'text-slate-500'
-                              }`}
-                            >
-                              ({t.count})
+                            {renderTabLogo()}
+                            <span className="flex items-center gap-1 leading-tight">
+                              <span>{t.label}</span>
+                              <span
+                                className={`text-[10px] md:text-xs font-extrabold tabular-nums ${
+                                  isSelected ? 'text-amber-800' : 'text-slate-400'
+                                }`}
+                              >
+                                ({t.count})
+                              </span>
                             </span>
+                            {isSelected && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute -bottom-[7px] left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-amber-100 border-r-2 border-b-2 border-white shadow-xs"
+                              />
+                            )}
                             {t.alertCount > 0 && (
-                              <span className="absolute -top-1.5 -right-1 min-w-[16px] h-[16px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[9px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
+                              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[9px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm">
                                 {t.alertCount > 99 ? '99+' : t.alertCount}
                               </span>
                             )}
@@ -12359,10 +12446,10 @@ export default function App() {
                                 openProjectById(p.id, { initialTab: 'overview' });
                               }
                             }}
-                            className={`relative rounded-xl border bg-white p-3.5 md:p-5 shadow-sm hover:shadow-md hover:border-blue-300 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between space-y-2 md:space-y-2.5 ${
+                            className={`relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 rounded-2xl p-3.5 md:p-5 shadow-md hover:shadow-lg active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between space-y-2.5 ${
                               hasScheduleAlert
-                                ? 'border-rose-400 ring-1 ring-rose-300'
-                                : 'border-slate-200/90'
+                                ? 'border-rose-400 ring-2 ring-rose-300'
+                                : 'border-amber-300/90 hover:border-amber-400'
                             }`}
                           >
                             {totalCardAlerts > 0 && (
@@ -12376,19 +12463,19 @@ export default function App() {
 
                             {/* 1. Tên dự án + Mã/CĐT */}
                             <div className="pr-3">
-                              <h2 className="text-sm md:text-base font-extrabold text-slate-900 leading-snug line-clamp-2">
+                              <h2 className="text-sm md:text-base font-black text-slate-950 leading-snug line-clamp-2">
                                 {p.name}
                               </h2>
-                              <p className="text-[11px] md:text-xs font-semibold text-slate-500 truncate mt-0.5">
+                              <p className="text-[11px] md:text-xs font-bold text-amber-900/80 truncate mt-0.5">
                                 {p.code}
                                 {p.client ? ` · ${p.client}` : ''}
                               </p>
                             </div>
 
                             {/* 2. PIC */}
-                            <div className="flex items-center justify-between gap-2 text-xs md:text-sm">
-                              <span className="text-slate-500 font-semibold">PIC:</span>
-                              <span className="font-bold text-slate-800 truncate">
+                            <div className="flex items-center justify-between gap-2 text-xs md:text-sm bg-white/65 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                              <span className="text-amber-900/75 font-bold">PIC:</span>
+                              <span className="font-extrabold text-slate-900 truncate">
                                 {leadPmName}
                               </span>
                             </div>
@@ -12396,35 +12483,37 @@ export default function App() {
                             {/* 3. Tiến độ: dd/mm/yy - dd/mm/yy + % */}
                             <div className="space-y-1">
                               <div className="flex items-center justify-between gap-2 text-xs md:text-sm">
-                                <span className="text-slate-500 font-semibold">Tiến độ:</span>
-                                <span className="font-semibold text-slate-700 tabular-nums">
+                                <span className="text-amber-900/80 font-bold">Tiến độ:</span>
+                                <span className="font-semibold text-slate-800 tabular-nums">
                                   {formatDateCompactShortVN(p.startDate)} –{' '}
                                   {formatDateCompactShortVN(p.endDate)} ·{' '}
-                                  <strong className="text-slate-900">{progressPct}%</strong>
+                                  <strong className="text-slate-950 font-black">{progressPct}%</strong>
                                 </span>
                               </div>
-                              <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
+                              <div className="w-full h-2 md:h-2.5 rounded-full bg-amber-200/75 border border-amber-300/60 overflow-hidden shadow-inner">
                                 <div
                                   className={`h-full rounded-full ${
-                                    p.stage === 'COMPLETED' ? 'bg-emerald-500' : 'bg-blue-600'
+                                    p.stage === 'COMPLETED'
+                                      ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                                      : 'bg-gradient-to-r from-teal-500 via-emerald-500 to-amber-500'
                                   }`}
                                   style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
                                 />
                               </div>
                             </div>
 
-                            {/* 4. Giá trị Hợp đồng (chỉ hiển thị cho role có quyền xem tổng tài chính) */}
+                            {/* 4. Giá trị Hợp đồng (Dải vàng Gold nổi khối kiểu Supreme Store) */}
                             {canSeeContractVal && (
-                              <div className="flex items-center justify-between gap-2 pt-1.5 md:pt-2 border-t border-slate-100 text-xs md:text-sm">
-                                <span className="text-slate-500 font-semibold">Giá trị HĐ:</span>
-                                <span className="font-extrabold text-blue-800 tabular-nums">
+                              <div className="bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 border border-amber-400/80 rounded-xl px-3 py-1.5 text-slate-950 font-black shadow-xs flex items-center justify-between gap-2 text-xs md:text-sm">
+                                <span className="font-extrabold text-amber-950/85">Giá trị HĐ:</span>
+                                <span className="font-black text-slate-950 tabular-nums">
                                   {formatVND(contractVal)}
                                 </span>
                               </div>
                             )}
 
                             {hasScheduleAlert && (
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] md:text-xs font-extrabold text-rose-700">
+                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-[11px] md:text-xs font-extrabold text-rose-700">
                                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                 <span className="truncate">
                                   Vừa đổi lịch khởi công — chạm để xác nhận
