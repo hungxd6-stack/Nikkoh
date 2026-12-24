@@ -668,6 +668,7 @@ const PARTNER_KB_LOCAL_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';
 let legacyLocalRecoveryDone = false;
 let chuDauTuSyncedFromSupabase = false;
 let lastSharedPullAtMs = 0;
+let lastLocalWriteAtMs = 0;
 let sharedPullInFlight: Promise<boolean> | null = null;
 
 function isAllowedChuDauTuProfileId(id?: string): boolean {
@@ -685,12 +686,102 @@ function isPollutedInputPartnerProfile(profile: PartnerKnowledgeProfileWithBranc
 function replaceLocalPartnerKnowledgeCache(
   profiles: PartnerKnowledgeProfileWithBranches[]
 ): void {
+  if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(PARTNER_KB_LOCAL_STORAGE_KEY, JSON.stringify(profiles));
-    window.dispatchEvent(new CustomEvent(PARTNER_KB_UPDATED_EVENT));
   } catch {
-    // Bỏ qua lỗi giới hạn dung lượng localStorage
+    // Fallback nén nhẹ nếu localStorage gần đầy (bỏ Base64 nặng nhưng vẫn giữ đủ danh sách biểu mẫu)
+    const slimmed = profiles.map((p) => ({
+      ...p,
+      templates: (p.templates ?? []).map((t) => {
+        const { originalFileBase64: _drop, ...rest } = t;
+        return {
+          ...rest,
+          content: typeof rest.content === 'string' ? rest.content.slice(0, 8000) : '',
+        };
+      }),
+    }));
+    try {
+      window.localStorage.setItem(PARTNER_KB_LOCAL_STORAGE_KEY, JSON.stringify(slimmed));
+    } catch {
+      const ultraSlim = profiles.map((p) => ({
+        ...p,
+        templates: (p.templates ?? []).map((t) => {
+          const { originalFileBase64: _drop, ...rest } = t;
+          return {
+            ...rest,
+            content: typeof rest.content === 'string' ? rest.content.slice(0, 1500) : '',
+          };
+        }),
+      }));
+      try {
+        window.localStorage.setItem(PARTNER_KB_LOCAL_STORAGE_KEY, JSON.stringify(ultraSlim));
+      } catch {
+        // Bỏ qua nếu bộ nhớ cục bộ bị khóa hoàn toàn
+      }
+    }
+  } finally {
+    window.dispatchEvent(new CustomEvent(PARTNER_KB_UPDATED_EVENT));
   }
+}
+
+function upsertProfileIntoLocalPartnerCache(
+  enriched: PartnerKnowledgeProfileWithBranches
+): PartnerKnowledgeProfileWithBranches[] {
+  const currentList = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
+  const targetNameKey = normalizeClientKey(enriched.partnerName || '');
+  const targetCompanyKey = normalizeClientKey(enriched.partnerLegal?.companyName || '');
+
+  const isDuplicateOfEnriched = (p: PartnerKnowledgeProfileWithBranches): boolean => {
+    if (!p) return false;
+    if (p.id === enriched.id) return true;
+    const pNameKey = normalizeClientKey(p.partnerName || '');
+    const pCompanyKey = normalizeClientKey(p.partnerLegal?.companyName || '');
+    if (targetNameKey && (pNameKey === targetNameKey || pCompanyKey === targetNameKey)) {
+      return true;
+    }
+    if (targetCompanyKey && (pNameKey === targetCompanyKey || pCompanyKey === targetCompanyKey)) {
+      return true;
+    }
+    return false;
+  };
+
+  const remaining = currentList.filter((p) => !isDuplicateOfEnriched(p));
+  const nextList: PartnerKnowledgeProfileWithBranches[] = [enriched, ...remaining].slice(0, 80);
+  lastLocalWriteAtMs = Date.now();
+  replaceLocalPartnerKnowledgeCache(nextList);
+  return nextList;
+}
+
+function findLatestLocalPartnerProfile(
+  preferredId?: string | null,
+  targetName?: string | null,
+  taxCode?: string | null
+): PartnerKnowledgeProfileWithBranches | null {
+  const all = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
+  if (all.length === 0) return null;
+
+  const targetKey = normalizeClientKey(targetName || '');
+  const targetTaxDigits = normalizeTaxDigitsForMerge(taxCode || '');
+
+  const matches = all.filter((p) => {
+    if (!p) return false;
+    if (preferredId && p.id === preferredId) return true;
+    const pNameKey = normalizeClientKey(p.partnerName || '');
+    const pCompanyKey = normalizeClientKey(p.partnerLegal?.companyName || '');
+    if (targetKey && (pNameKey === targetKey || pCompanyKey === targetKey)) return true;
+    const pTaxDigits = normalizeTaxDigitsForMerge(p.partnerLegal?.taxCode);
+    if (targetTaxDigits && pTaxDigits && pTaxDigits === targetTaxDigits) return true;
+    return false;
+  });
+
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+  const merged = mergePartnerProfilesForView(matches);
+  if (merged && preferredId && isAllowedChuDauTuProfileId(preferredId)) {
+    return { ...merged, id: preferredId };
+  }
+  return merged;
 }
 
 function safeStrField(obj: Record<string, unknown>, keys: string[]): string {
@@ -1324,6 +1415,7 @@ async function pushSharedClientDataToSupabase(options?: {
   actorName?: string;
   authoritativeBranches?: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
+  lastLocalWriteAtMs = Date.now();
   if (!isChuDauTuSupabaseConfigured()) {
     return { ok: true };
   }
@@ -1341,10 +1433,14 @@ async function pushSharedClientDataToSupabase(options?: {
         : enrichProfileWithLocalBranches(p, options?.actorName)
     );
   if (list.length === 0) return { ok: true };
-  if (list.length === 1) {
-    return upsertChuDauTu(list[0]);
+  try {
+    const res =
+      list.length === 1 ? await upsertChuDauTu(list[0]) : await upsertChuDauTuBatch(list);
+    lastLocalWriteAtMs = Date.now();
+    return res;
+  } finally {
+    lastLocalWriteAtMs = Date.now();
   }
-  return upsertChuDauTuBatch(list);
 }
 
 async function pullLatestSharedClientDataFromSupabase(options?: {
@@ -1353,6 +1449,9 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
   projects?: Project[];
 }): Promise<boolean> {
   const now = Date.now();
+  if (!options?.force && now - lastLocalWriteAtMs < 3000) {
+    return false;
+  }
   if (!options?.force && now - lastSharedPullAtMs < 800) {
     return false;
   }
@@ -1363,6 +1462,9 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
   sharedPullInFlight = (async () => {
     try {
       if (!isChuDauTuSupabaseConfigured()) {
+        if (!options?.force && Date.now() - lastLocalWriteAtMs < 3000) {
+          return false;
+        }
         const cleanedLocal = (
           loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
         ).filter((p) => !isPollutedInputPartnerProfile(p));
@@ -1376,6 +1478,11 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
       const res = await fetchChuDauTuList();
       if (!res.ok) {
         lastSharedPullAtMs = Date.now();
+        return false;
+      }
+
+      // Nếu người dùng vừa bấm Lưu trong lúc request kéo dữ liệu đang bay, bỏ qua để tuyệt đối không ghi đè
+      if (!options?.force && Date.now() - lastLocalWriteAtMs < 3000) {
         return false;
       }
 
@@ -1437,7 +1544,7 @@ function useSharedClientDataSync(params: {
   const projectsRef = useRef(params.projects);
   projectsRef.current = params.projects;
 
-  // Tải bản mới nhất từ bảng `chu_dau_tu` mỗi khi mở DATA / CHECK / Dự án
+  // Tải bản mới nhất từ bảng `chu_dau_tu` mỗi khi mở DATA / CHECK / Dự án (force: true khi chuyển tab)
   useEffect(() => {
     void pullLatestSharedClientDataFromSupabase({
       force: true,
@@ -1450,8 +1557,9 @@ function useSharedClientDataSync(params: {
   useEffect(() => {
     const onFocusOrVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastLocalWriteAtMs < 3000) return;
       void pullLatestSharedClientDataFromSupabase({
-        force: true,
+        force: false,
         actorName: actorRef.current,
         projects: projectsRef.current,
       });
@@ -1473,6 +1581,7 @@ function useSharedClientDataSync(params: {
 
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (Date.now() - lastLocalWriteAtMs < 3000) return;
         void pullLatestSharedClientDataFromSupabase({
           force: false,
           actorName: actorRef.current,
@@ -1483,11 +1592,13 @@ function useSharedClientDataSync(params: {
 
     const unsubscribeRealtime = subscribeChuDauTuChanges({
       onDelete: (deletedId) => {
+        if (Date.now() - lastLocalWriteAtMs < 3000) return;
         deletePartnerKnowledgeProfile(deletedId, { syncRemote: false });
       },
       onChange: () => {
+        if (Date.now() - lastLocalWriteAtMs < 3000) return;
         void pullLatestSharedClientDataFromSupabase({
-          force: true,
+          force: false,
           actorName: actorRef.current,
           projects: projectsRef.current,
         });
@@ -2315,7 +2426,7 @@ interface PartnerDataStorePanelProps {
   currentUser: UserAccount;
   matchedPartner: PartnerKnowledgeProfile | null;
   forcedNewClientId?: string | null;
-  onKbChanged: () => void;
+  onKbChanged: (savedProfile?: PartnerKnowledgeProfileWithBranches) => void;
   onAfterSaveLegal?: (nextProfile: PartnerKnowledgeProfile, nextLegal: PartnerLegalInfo) => Promise<void> | void;
   onClientRenamed?: (nextName: string) => void;
   onNewClientCreated?: (savedProfile: PartnerKnowledgeProfile) => void;
@@ -2337,8 +2448,110 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
   onNewClientCreated,
 }) => {
   const isDraftNewClient = Boolean(forcedNewClientId);
-  const effectivePartner = isDraftNewClient ? null : matchedPartner;
   const effectiveClientName = isDraftNewClient ? '' : clientName;
+
+  const [kbProfiles, setKbProfiles] = useState<PartnerKnowledgeProfileWithBranches[]>(
+    () => loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
+  );
+  const [localSavedPartner, setLocalSavedPartner] =
+    useState<PartnerKnowledgeProfileWithBranches | null>(null);
+
+  useEffect(() => {
+    const syncKbFromLocal = () => {
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+    };
+    window.addEventListener(PARTNER_KB_UPDATED_EVENT, syncKbFromLocal);
+    return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, syncKbFromLocal);
+  }, []);
+
+  // Chỉ xóa bộ đệm localSavedPartner khi chuyển sang một CĐT hoàn toàn khác hoặc bấm tạo mới draft mới
+  useEffect(() => {
+    if (isDraftNewClient) {
+      setLocalSavedPartner(null);
+      return;
+    }
+    setLocalSavedPartner((prev) => {
+      if (!prev) return null;
+      if (matchedPartner?.id && prev.id === matchedPartner.id) return prev;
+      const prevKey1 = normalizeClientKey(prev.partnerName || '');
+      const prevKey2 = normalizeClientKey(prev.partnerLegal?.companyName || '');
+      const curKey = normalizeClientKey(effectiveClientName || matchedPartner?.partnerName || '');
+      if (curKey && (prevKey1 === curKey || prevKey2 === curKey)) return prev;
+      if (
+        effectiveClientName &&
+        (namesLikelySameClient(prev.partnerName, effectiveClientName) ||
+          namesLikelySameClient(prev.partnerLegal?.companyName || '', effectiveClientName))
+      ) {
+        return prev;
+      }
+      return null;
+    });
+  }, [isDraftNewClient, forcedNewClientId, effectiveClientName, matchedPartner?.id, matchedPartner?.partnerName]);
+
+  const effectivePartner = useMemo<PartnerKnowledgeProfileWithBranches | null>(() => {
+    if (isDraftNewClient) return null;
+
+    const candidates: PartnerKnowledgeProfileWithBranches[] = [];
+    const targetKeys = new Set<string>();
+    const addTargetKey = (raw?: string | null) => {
+      const k = normalizeClientKey(raw || '');
+      if (k) targetKeys.add(k);
+    };
+    addTargetKey(effectiveClientName);
+    addTargetKey(matchedPartner?.partnerName);
+    addTargetKey(matchedPartner?.partnerLegal?.companyName);
+    for (const ak of aliasKeys ?? []) {
+      if (ak) targetKeys.add(ak);
+    }
+    const targetTax = normalizeTaxDigitsForMerge(
+      matchedPartner?.partnerLegal?.taxCode || initialTaxCode
+    );
+
+    const matchesCurrent = (p: PartnerKnowledgeProfileWithBranches | null | undefined): boolean => {
+      if (!p) return false;
+      if (matchedPartner?.id && p.id === matchedPartner.id) return true;
+      const pKey1 = normalizeClientKey(p.partnerName || '');
+      const pKey2 = normalizeClientKey(p.partnerLegal?.companyName || '');
+      if (pKey1 && targetKeys.has(pKey1)) return true;
+      if (pKey2 && targetKeys.has(pKey2)) return true;
+      const pTax = normalizeTaxDigitsForMerge(p.partnerLegal?.taxCode);
+      if (targetTax && pTax && pTax === targetTax) return true;
+      if (
+        effectiveClientName &&
+        (namesLikelySameClient(p.partnerName, effectiveClientName) ||
+          namesLikelySameClient(p.partnerLegal?.companyName || '', effectiveClientName))
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    if (localSavedPartner && matchesCurrent(localSavedPartner)) {
+      candidates.push(localSavedPartner);
+    }
+    for (const p of kbProfiles) {
+      if (matchesCurrent(p)) {
+        candidates.push(p);
+      }
+    }
+    if (matchedPartner) {
+      candidates.push(matchedPartner as PartnerKnowledgeProfileWithBranches);
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort(
+      (a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
+    );
+    return candidates[0];
+  }, [
+    isDraftNewClient,
+    localSavedPartner,
+    kbProfiles,
+    matchedPartner,
+    effectiveClientName,
+    aliasKeys,
+    initialTaxCode,
+  ]);
 
   const [savingLegal, setSavingLegal] = useState(false);
   const [uploadingLegalDoc, setUploadingLegalDoc] = useState(false);
@@ -2446,8 +2659,11 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         }
   );
 
+  const lastSyncedClientScopeRef = useRef<string>('');
+
   useEffect(() => {
     if (isDraftNewClient) {
+      lastSyncedClientScopeRef.current = `draft:${forcedNewClientId || ''}`;
       setLegalForm({
         companyName: '',
         companyNameEn: '',
@@ -2468,6 +2684,10 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       return;
     }
 
+    const nextScope = `${effectiveClientName}|${effectivePartner?.id || ''}|${currentProjectId || ''}`;
+    const switchedClient = lastSyncedClientScopeRef.current !== nextScope;
+    lastSyncedClientScopeRef.current = nextScope;
+
     setLegalForm({
       companyName:
         effectivePartner?.partnerLegal?.companyName ||
@@ -2486,8 +2706,10 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         effectivePartner?.partnerLegal?.representative || initialLegal?.representative || '',
       title: effectivePartner?.partnerLegal?.title || initialLegal?.title || '',
     });
-    setDataNotice(null);
-    setTaxLookupStatus(null);
+    if (switchedClient) {
+      setDataNotice(null);
+      setTaxLookupStatus(null);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDraftNewClient, forcedNewClientId, effectiveClientName, effectivePartner?.id, effectivePartner?.updatedAt, currentProjectId]);
 
@@ -2534,16 +2756,40 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       return { ok: true };
     }
 
+    const latestLocal = isDraftNewClient
+      ? null
+      : findLatestLocalPartnerProfile(
+          effectivePartner?.id,
+          legalForm.companyName?.trim() || effectivePartner?.partnerName || effectiveClientName,
+          legalForm.taxCode
+        );
+    const preserved = latestLocal ?? effectivePartner;
+
     const nextProfile = buildUpdatedProfile({
       legalBranches: nextBranches,
+      ...(preserved
+        ? {
+            templates: preserved.templates ?? [],
+            changeNotices: preserved.changeNotices ?? [],
+            referenceStandards: preserved.referenceStandards ?? [],
+            signatories: preserved.signatories ?? [],
+            latestChangeNoticeSummary: preserved.latestChangeNoticeSummary,
+            learnedSummary: preserved.learnedSummary,
+            hiddenTemplateKeys: preserved.hiddenTemplateKeys,
+          }
+        : {}),
     });
-    savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+    const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
+    setKbProfiles(nextList);
+    setLocalSavedPartner(nextProfile);
     const saveRes = await pushSharedClientDataToSupabase({
       profiles: [nextProfile],
       actorName: currentUser.name,
       authoritativeBranches: true,
     });
-    onKbChanged();
+    setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+    setLocalSavedPartner(nextProfile);
+    onKbChanged(nextProfile);
     return saveRes;
   };
 
@@ -2656,12 +2902,18 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       activeBranch?.companyName?.trim() ||
       activeBranch?.label?.trim() ||
       '';
+    const latestStored = isDraftNewClient
+      ? null
+      : findLatestLocalPartnerProfile(
+          effectivePartner?.id,
+          resolvedName || effectiveClientName,
+          overrides.partnerLegal?.taxCode || legalForm.taxCode || effectivePartner?.partnerLegal?.taxCode
+        );
+    const baseSource = latestStored ?? effectivePartner;
     const resolvedBranches =
       overrides.legalBranches !== undefined ? overrides.legalBranches : branches;
-    const existingHiddenKeys = Array.isArray(
-      (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
-    )
-      ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+    const existingHiddenKeys = Array.isArray(baseSource?.hiddenTemplateKeys)
+      ? (baseSource.hiddenTemplateKeys ?? [])
       : [];
     const resolvedHiddenKeys =
       overrides.hiddenTemplateKeys !== undefined
@@ -2696,28 +2948,30 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     const canonicalId =
       effectivePartner?.id && isAllowedChuDauTuProfileId(effectivePartner.id)
         ? effectivePartner.id
+        : baseSource?.id && isAllowedChuDauTuProfileId(baseSource.id)
+        ? baseSource.id
         : `cdt-${Date.now()}`;
 
     return {
       id: canonicalId,
       partnerName: resolvedName,
-      partnerType: effectivePartner?.partnerType ?? 'CLIENT',
+      partnerType: baseSource?.partnerType ?? 'CLIENT',
       partnerLegal: overrides.partnerLegal ?? {
-        ...(effectivePartner?.partnerLegal ?? {}),
+        ...(baseSource?.partnerLegal ?? {}),
         ...legalForm,
         companyName: resolvedName,
       },
       nikkohLegal:
         overrides.nikkohLegal ??
-        effectivePartner?.nikkohLegal ?? { ...DEFAULT_NIKKOH_LEGAL_INFO },
-      signatories: overrides.signatories ?? effectivePartner?.signatories ?? [],
-      changeNotices: overrides.changeNotices ?? effectivePartner?.changeNotices ?? [],
+        baseSource?.nikkohLegal ?? { ...DEFAULT_NIKKOH_LEGAL_INFO },
+      signatories: overrides.signatories ?? baseSource?.signatories ?? [],
+      changeNotices: overrides.changeNotices ?? baseSource?.changeNotices ?? [],
       latestChangeNoticeSummary:
-        overrides.latestChangeNoticeSummary ?? effectivePartner?.latestChangeNoticeSummary,
-      templates: overrides.templates ?? effectivePartner?.templates ?? [],
-      learnedSummary: overrides.learnedSummary ?? effectivePartner?.learnedSummary,
+        overrides.latestChangeNoticeSummary ?? baseSource?.latestChangeNoticeSummary,
+      templates: overrides.templates ?? baseSource?.templates ?? [],
+      learnedSummary: overrides.learnedSummary ?? baseSource?.learnedSummary,
       referenceStandards:
-        overrides.referenceStandards ?? effectivePartner?.referenceStandards ?? [],
+        overrides.referenceStandards ?? baseSource?.referenceStandards ?? [],
       legalBranches: resolvedBranches,
       hiddenTemplateKeys: resolvedHiddenKeys.length > 0 ? resolvedHiddenKeys : undefined,
       updatedAt: nowIso,
@@ -2899,23 +3153,48 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     setSavingLegal(true);
     setDataNotice(null);
     try {
+      // Luôn đọc lại hồ sơ mới nhất từ localStorage để bảo toàn 100% templates, changeNotices, referenceStandards và legalBranches
+      const latestLocalProfile = isDraftNewClient
+        ? null
+        : findLatestLocalPartnerProfile(
+            effectivePartner?.id,
+            targetName || effectiveClientName,
+            targetLegal.taxCode
+          );
+      const preservedSource = latestLocalProfile ?? effectivePartner;
+      const preservedBranches =
+        branches.length > 0 ? branches : preservedSource?.legalBranches ?? [];
+
       const nextProfile = buildUpdatedProfile({
         partnerName: targetName,
         partnerLegal: { ...targetLegal, companyName: targetName },
-        legalBranches: branches,
+        legalBranches: preservedBranches,
+        templates: preservedSource?.templates ?? [],
+        changeNotices: preservedSource?.changeNotices ?? [],
+        referenceStandards: preservedSource?.referenceStandards ?? [],
+        signatories: preservedSource?.signatories ?? [],
+        latestChangeNoticeSummary: preservedSource?.latestChangeNoticeSummary,
+        learnedSummary: preservedSource?.learnedSummary,
+        hiddenTemplateKeys: preservedSource?.hiddenTemplateKeys,
       });
-      savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+
+      const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
+      setKbProfiles(nextList);
+      setLocalSavedPartner(nextProfile);
+
       const nextStorageKey = normalizeClientKey(nextProfile.partnerName);
       const keysToSync = getAllClientBranchKeys(nextStorageKey);
       for (const k of keysToSync) {
-        saveClientBranches(k, branches);
+        saveClientBranches(k, preservedBranches);
       }
       const saveRes = await pushSharedClientDataToSupabase({
         profiles: [nextProfile],
         actorName: currentUser.name,
         authoritativeBranches: true,
       });
-      onKbChanged();
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+      setLocalSavedPartner(nextProfile);
+      onKbChanged(nextProfile);
       if (isDraftNewClient) {
         onNewClientCreated?.(nextProfile);
       } else if (onClientRenamed && targetName !== effectiveClientName) {
@@ -3141,11 +3420,17 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         });
       }
 
+      // Đọc hồ sơ mới nhất từ localStorage để bảo toàn 100% mẫu cũ, công văn và quy chuẩn hiện có
+      const latestLocalProfile = isDraftNewClient
+        ? null
+        : findLatestLocalPartnerProfile(effectivePartner?.id, targetClientName, targetTaxCode);
+      const baseProfile = latestLocalProfile ?? effectivePartner;
+
       // Gộp trực tiếp danh sách mẫu vừa tải với mẫu đang có của CĐT (ưu tiên bản mới nếu trùng tên file)
       const seenTplIds = new Set<string>();
       const seenTplFiles = new Set<string>();
       const mergedTemplates: PartnerKnowledgeTemplate[] = [];
-      for (const tpl of [...newTemplates, ...(effectivePartner?.templates ?? [])]) {
+      for (const tpl of [...newTemplates, ...(baseProfile?.templates ?? [])]) {
         if (!tpl) continue;
         const idKey = (tpl.id || '').trim();
         const fileKey = normalizeTemplateKey(tpl.fileName || tpl.title);
@@ -3159,7 +3444,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       const stdSeen = new Set<string>();
       const mergedStandards: string[] = [];
       for (const std of [
-        ...(effectivePartner?.referenceStandards ?? []),
+        ...(baseProfile?.referenceStandards ?? []),
         ...extractedStandards,
       ]) {
         const clean = (std || '').trim();
@@ -3180,10 +3465,8 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         if (base) newlyUploadedKeys.add(base);
         if (idK) newlyUploadedKeys.add(idK);
       }
-      const existingHidden = Array.isArray(
-        (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
-      )
-        ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+      const existingHidden = Array.isArray(baseProfile?.hiddenTemplateKeys)
+        ? (baseProfile.hiddenTemplateKeys ?? [])
         : [];
       const nextHiddenKeys = Array.from(
         new Set(existingHidden.map((k) => k.trim()).filter(Boolean))
@@ -3192,39 +3475,53 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       const canonicalId =
         (forcedNewClientId && isAllowedChuDauTuProfileId(forcedNewClientId)
           ? forcedNewClientId
+          : baseProfile?.id && isAllowedChuDauTuProfileId(baseProfile.id)
+          ? baseProfile.id
           : effectivePartner?.id && isAllowedChuDauTuProfileId(effectivePartner.id)
           ? effectivePartner.id
           : '') || `cdt-${Date.now()}`;
+
+      const preservedBranches =
+        branches.length > 0 ? branches : baseProfile?.legalBranches ?? [];
 
       const enriched: PartnerKnowledgeProfileWithBranches = {
         ...buildUpdatedProfile({
           partnerName: targetClientName,
           partnerLegal: {
-            ...(effectivePartner?.partnerLegal ?? {}),
+            ...(baseProfile?.partnerLegal ?? {}),
             ...legalForm,
             companyName: targetClientName,
             ...(targetTaxCode ? { taxCode: targetTaxCode } : {}),
           },
-          legalBranches: branches,
+          legalBranches: preservedBranches,
           templates: mergedTemplates,
+          changeNotices: baseProfile?.changeNotices ?? [],
+          signatories: baseProfile?.signatories ?? [],
+          latestChangeNoticeSummary: baseProfile?.latestChangeNoticeSummary,
+          learnedSummary: baseProfile?.learnedSummary,
           referenceStandards: mergedStandards,
           hiddenTemplateKeys: nextHiddenKeys,
         }),
         id: canonicalId,
       };
 
-      syncBranchesAcrossAllClientKeys(targetClientName, branches);
-      savePartnerKnowledgeProfile(enriched, { syncRemote: false });
+      syncBranchesAcrossAllClientKeys(targetClientName, preservedBranches);
+      const nextList = upsertProfileIntoLocalPartnerCache(enriched);
+      setKbProfiles(nextList);
+      setLocalSavedPartner(enriched);
+
       const saveRes = await pushSharedClientDataToSupabase({
         profiles: [enriched],
         actorName: currentUser.name,
         authoritativeBranches: true,
       });
 
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+      setLocalSavedPartner(enriched);
       if (isDraftNewClient || Boolean(forcedNewClientId)) {
         onNewClientCreated?.(enriched);
       }
-      onKbChanged();
+      onKbChanged(enriched);
 
       if (!saveRes.ok) {
         setDataNotice({
@@ -3276,7 +3573,12 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     const targetTitleKey = normalizeTemplateKey(doc.title);
     const targetFileKey = normalizeTemplateKey(doc.fileName);
 
-    const nextTemplates = (effectivePartner?.templates ?? []).filter((t) => {
+    const latestLocalProfile = isDraftNewClient
+      ? null
+      : findLatestLocalPartnerProfile(effectivePartner?.id, targetClientName, legalForm.taxCode);
+    const baseProfile = latestLocalProfile ?? effectivePartner;
+
+    const nextTemplates = (baseProfile?.templates ?? []).filter((t) => {
       const tId = normalizeTemplateKey(t.id);
       const tTitle = normalizeTemplateKey(t.title);
       const tFile = normalizeTemplateKey(t.fileName);
@@ -3286,10 +3588,8 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       return true;
     });
 
-    const existingHidden = Array.isArray(
-      (effectivePartner as PartnerKnowledgeProfileWithBranches | null)?.hiddenTemplateKeys
-    )
-      ? ((effectivePartner as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys ?? [])
+    const existingHidden = Array.isArray(baseProfile?.hiddenTemplateKeys)
+      ? (baseProfile.hiddenTemplateKeys ?? [])
       : [];
     const nextHiddenKeys = Array.from(
       new Set(
@@ -3308,16 +3608,23 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       ...(targetClientName ? { partnerName: targetClientName } : {}),
       templates: nextTemplates,
       hiddenTemplateKeys: nextHiddenKeys,
-      legalBranches: branches,
+      changeNotices: baseProfile?.changeNotices ?? [],
+      referenceStandards: baseProfile?.referenceStandards ?? [],
+      signatories: baseProfile?.signatories ?? [],
+      legalBranches: branches.length > 0 ? branches : baseProfile?.legalBranches ?? [],
     });
 
-    savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+    const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
+    setKbProfiles(nextList);
+    setLocalSavedPartner(nextProfile);
     const saveRes = await pushSharedClientDataToSupabase({
       profiles: [nextProfile],
       actorName: currentUser.name,
       authoritativeBranches: true,
     });
-    onKbChanged();
+    setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+    setLocalSavedPartner(nextProfile);
+    onKbChanged(nextProfile);
 
     if (!saveRes.ok) {
       setDataNotice({
@@ -3388,7 +3695,12 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         updatedByName: currentUser.name,
       };
 
-      const nextNotices = [newNotice, ...(effectivePartner?.changeNotices ?? [])].sort(
+      const latestLocalProfile = isDraftNewClient
+        ? null
+        : findLatestLocalPartnerProfile(effectivePartner?.id, targetClientName, legalForm.taxCode);
+      const baseProfile = latestLocalProfile ?? effectivePartner;
+
+      const nextNotices = [newNotice, ...(baseProfile?.changeNotices ?? [])].sort(
         (a, b) => getNoticeSortTime(b) - getNoticeSortTime(a)
       );
 
@@ -3405,7 +3717,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         ...(extLegal.representative ? { representative: extLegal.representative } : {}),
         ...(extLegal.title ? { title: extLegal.title } : {}),
       };
-      const existingSigs = effectivePartner?.signatories ?? [];
+      const existingSigs = baseProfile?.signatories ?? [];
       const incomingSigs = aiRes.data?.signatories ?? [];
       const nextSigs = [
         ...incomingSigs,
@@ -3418,26 +3730,36 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       ];
 
       const resolvedPartnerName = nextLegal.companyName?.trim() || targetClientName;
+      const preservedBranches =
+        branches.length > 0 ? branches : baseProfile?.legalBranches ?? [];
       const nextProfile = buildUpdatedProfile({
         partnerName: resolvedPartnerName,
         partnerLegal: { ...nextLegal, companyName: resolvedPartnerName },
         signatories: nextSigs,
         changeNotices: nextNotices,
         latestChangeNoticeSummary: nextNotices[0]?.summary,
-        legalBranches: branches,
+        templates: baseProfile?.templates ?? [],
+        referenceStandards: baseProfile?.referenceStandards ?? [],
+        hiddenTemplateKeys: baseProfile?.hiddenTemplateKeys,
+        legalBranches: preservedBranches,
       });
-      syncBranchesAcrossAllClientKeys(resolvedPartnerName, branches);
-      savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+      syncBranchesAcrossAllClientKeys(resolvedPartnerName, preservedBranches);
+      const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
+      setKbProfiles(nextList);
+      setLocalSavedPartner(nextProfile);
+
       const saveRes = await pushSharedClientDataToSupabase({
         profiles: [nextProfile],
         actorName: currentUser.name,
         authoritativeBranches: true,
       });
       setLegalForm(nextLegal);
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+      setLocalSavedPartner(nextProfile);
       if (isDraftNewClient || Boolean(forcedNewClientId)) {
         onNewClientCreated?.(nextProfile);
       }
-      onKbChanged();
+      onKbChanged(nextProfile);
       if (!saveRes.ok) {
         setDataNotice({
           type: 'err',
@@ -3461,19 +3783,33 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
   };
 
   const handleDeleteChangeNotice = (noticeId: string) => {
+    const latestLocalProfile = isDraftNewClient
+      ? null
+      : findLatestLocalPartnerProfile(
+          effectivePartner?.id,
+          legalForm.companyName || effectiveClientName,
+          legalForm.taxCode
+        );
+    const baseProfile = latestLocalProfile ?? effectivePartner;
     const nextNotices = sortedChangeNotices.filter((n) => n.id !== noticeId);
     const nextProfile = buildUpdatedProfile({
       changeNotices: nextNotices,
       latestChangeNoticeSummary: nextNotices[0]?.summary,
-      legalBranches: branches,
+      templates: baseProfile?.templates ?? [],
+      referenceStandards: baseProfile?.referenceStandards ?? [],
+      signatories: baseProfile?.signatories ?? [],
+      hiddenTemplateKeys: baseProfile?.hiddenTemplateKeys,
+      legalBranches: branches.length > 0 ? branches : baseProfile?.legalBranches ?? [],
     });
-    savePartnerKnowledgeProfile(nextProfile, { syncRemote: false });
+    const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
+    setKbProfiles(nextList);
+    setLocalSavedPartner(nextProfile);
     void pushSharedClientDataToSupabase({
       profiles: [nextProfile],
       actorName: currentUser.name,
       authoritativeBranches: true,
     });
-    onKbChanged();
+    onKbChanged(nextProfile);
   };
 
   const [draggingZone, setDraggingZone] = useState<'legal' | 'templates' | 'notice' | null>(null);
@@ -5214,6 +5550,9 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   onCloseStandalone,
 }) => {
   const [kbTick, setKbTick] = useState(0);
+  const [kbProfiles, setKbProfiles] = useState<PartnerKnowledgeProfileWithBranches[]>(
+    () => loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
+  );
   const [hiddenClientKeys, setHiddenClientKeys] = useState<Set<string>>(() =>
     loadHiddenClientKeys()
   );
@@ -5223,6 +5562,29 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   const [draftNewClientId, setDraftNewClientId] = useState<string | null>(null);
   const isCreatingNewClient = Boolean(draftNewClientId);
 
+  const syncKbProfilesState = (savedProfile?: PartnerKnowledgeProfileWithBranches) => {
+    const fresh = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
+    if (savedProfile) {
+      const savedNameKey = normalizeClientKey(
+        savedProfile.partnerLegal?.companyName || savedProfile.partnerName || ''
+      );
+      if (savedNameKey && hiddenClientKeys.has(savedNameKey)) {
+        const nextHidden = new Set(hiddenClientKeys);
+        nextHidden.delete(savedNameKey);
+        saveHiddenClientKeys(nextHidden);
+        setHiddenClientKeys(nextHidden);
+      }
+      const hasSaved = fresh.some((p) => p.id === savedProfile.id);
+      const nextProfiles = hasSaved
+        ? fresh.map((p) => (p.id === savedProfile.id ? savedProfile : p))
+        : [savedProfile, ...fresh];
+      setKbProfiles(nextProfiles);
+    } else {
+      setKbProfiles(fresh);
+    }
+    setKbTick((t) => t + 1);
+  };
+
   useSharedClientDataSync({
     actorName: currentUser.name,
     triggerKey: `standalone:${mode}`,
@@ -5230,7 +5592,10 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   });
 
   useEffect(() => {
-    const onKbUpdated = () => setKbTick((t) => t + 1);
+    const onKbUpdated = () => {
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+      setKbTick((t) => t + 1);
+    };
     const onHiddenUpdated = () => setHiddenClientKeys(loadHiddenClientKeys());
     window.addEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
     window.addEventListener(HIDDEN_CLIENTS_UPDATED_EVENT, onHiddenUpdated);
@@ -5241,9 +5606,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
   }, []);
 
   const clientOptions = useMemo<MergedClientDropdownOption[]>(() => {
-    const kbProfiles = (
-      loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
-    ).filter(
+    const validKbProfiles = kbProfiles.filter(
       (p) =>
         Boolean(p?.id) &&
         (p.id.startsWith('cdt-') || p.id.startsWith('partner-kb-')) &&
@@ -5260,7 +5623,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
 
     const rawEntries: RawEntry[] = [];
 
-    for (const p of kbProfiles) {
+    for (const p of validKbProfiles) {
       const name = (p.partnerLegal?.companyName || p.partnerName || '').trim();
       const key = normalizeClientKey(name || p.partnerName);
       if (!key) continue;
@@ -5399,7 +5762,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'vi'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kbTick, allProjects, hiddenClientKeys]);
+  }, [kbProfiles, kbTick, allProjects, hiddenClientKeys]);
 
   const [selectedClientName, setSelectedClientName] = useState<string>(
     () => clientOptions[0]?.name ?? ''
@@ -5441,7 +5804,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       ? findPartnerKnowledgeProfileByName(selectedClientName, selectedOption?.taxCode)
       : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedOption, selectedClientName, kbTick]);
+  }, [selectedOption, selectedClientName, kbProfiles, kbTick]);
 
   const selectedClientRefKnowledge = useMemo(
     () =>
@@ -5708,7 +6071,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     if (savedName) {
       setSelectedClientName(savedName);
     }
-    setKbTick((t) => t + 1);
+    syncKbProfilesState(savedProfile as PartnerKnowledgeProfileWithBranches);
   };
 
   const handleQuickCreateClient = () => {
@@ -5739,7 +6102,8 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
       updatedAt: nowIso,
       updatedByName: currentUser.name,
     };
-    savePartnerKnowledgeProfile(profile, { syncRemote: false });
+    const nextList = upsertProfileIntoLocalPartnerCache(profile);
+    setKbProfiles(nextList);
     void pushSharedClientDataToSupabase({
       profiles: [profile],
       actorName: currentUser.name,
@@ -5800,6 +6164,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
     saveHiddenClientKeys(nextHidden);
     setHiddenClientKeys(nextHidden);
 
+    setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
     setKbTick((t) => t + 1);
     setSelectedClientName(nextClient?.name ?? '');
     setCheckNotice({
@@ -6334,7 +6699,7 @@ const StandaloneContractCheckHub: React.FC<StandaloneContractCheckHubProps> = ({
           currentUser={currentUser}
           matchedPartner={isCreatingNewClient ? null : matchedPartner}
           forcedNewClientId={draftNewClientId}
-          onKbChanged={() => setKbTick((t) => t + 1)}
+          onKbChanged={syncKbProfilesState}
           onClientRenamed={(nextName) => setSelectedClientName(nextName)}
           onNewClientCreated={handleNewClientSaved}
         />
@@ -6414,9 +6779,27 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   const [subView, setSubView] = useState<ProjectHubSubView>('WORKFLOW_3_STEP');
   const [activeTile, setActiveTile] = useState<ContractHubTileId>(metrics.activeStageId);
   const [kbRefreshTick, setKbRefreshTick] = useState(0);
+  const [kbProfiles, setKbProfiles] = useState<PartnerKnowledgeProfileWithBranches[]>(
+    () => loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]
+  );
   const [syncingBannerMsg, setSyncingBannerMsg] = useState<string | null>(null);
 
   const lastProjectIdRef = useRef(project.id);
+
+  const syncProjectKbProfiles = (savedProfile?: PartnerKnowledgeProfileWithBranches) => {
+    const fresh = loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[];
+    if (savedProfile) {
+      const hasSaved = fresh.some((p) => p.id === savedProfile.id);
+      setKbProfiles(
+        hasSaved
+          ? fresh.map((p) => (p.id === savedProfile.id ? savedProfile : p))
+          : [savedProfile, ...fresh]
+      );
+    } else {
+      setKbProfiles(fresh);
+    }
+    setKbRefreshTick((v) => v + 1);
+  };
 
   useSharedClientDataSync({
     actorName: currentUser.name,
@@ -6425,7 +6808,10 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
   });
 
   useEffect(() => {
-    const onKbUpdated = () => setKbRefreshTick((v) => v + 1);
+    const onKbUpdated = () => {
+      setKbProfiles(loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]);
+      setKbRefreshTick((v) => v + 1);
+    };
     window.addEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
     return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
   }, []);
@@ -6522,11 +6908,34 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
         }
       : undefined;
 
-  const matchedPartner = useMemo(
-    () => findPartnerKnowledgeProfileByName(project.client, cm.clientTaxCode),
+  const matchedPartner = useMemo(() => {
+    const targetTax = normalizeTaxDigitsForMerge(cm.clientTaxCode);
+    const targetKey = normalizeClientKey(project.client || '');
+    const matching = kbProfiles.filter((p) => {
+      if (!p || isPollutedInputPartnerProfile(p)) return false;
+      const pTax = normalizeTaxDigitsForMerge(p.partnerLegal?.taxCode);
+      if (targetTax && pTax && pTax === targetTax) return true;
+      const pKey1 = normalizeClientKey(p.partnerName || '');
+      const pKey2 = normalizeClientKey(p.partnerLegal?.companyName || '');
+      if (targetKey && (pKey1 === targetKey || pKey2 === targetKey)) return true;
+      if (
+        project.client &&
+        (namesLikelySameClient(p.partnerName, project.client) ||
+          namesLikelySameClient(p.partnerLegal?.companyName || '', project.client))
+      ) {
+        return true;
+      }
+      return false;
+    });
+    if (matching.length > 0) {
+      const sorted = [...matching].sort(
+        (a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0)
+      );
+      return sorted[0];
+    }
+    return findPartnerKnowledgeProfileByName(project.client, cm.clientTaxCode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kbRefreshTick, project.client, cm.clientTaxCode]
-  );
+  }, [kbProfiles, kbRefreshTick, project.client, cm.clientTaxCode]);
 
   const sortedChangeNotices = useMemo(
     () =>
@@ -6947,7 +7356,7 @@ const ProjectContractHubView: React.FC<ProjectContractHubViewProps> = ({
           allProjects={allProjects}
           currentUser={currentUser}
           matchedPartner={matchedPartner}
-          onKbChanged={() => setKbRefreshTick((v) => v + 1)}
+          onKbChanged={syncProjectKbProfiles}
           onAfterSaveLegal={async (_profile, nextLegal) => {
             const safeTaxCode = sanitizeClientTaxCode(nextLegal.taxCode);
             await safeSaveCm(project.id, {
