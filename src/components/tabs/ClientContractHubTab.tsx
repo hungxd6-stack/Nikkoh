@@ -38,13 +38,18 @@ import {
   UserAccount,
 } from '../../types/nikkoh';
 import {
+  CHU_DAU_TU_TABLE,
+  ChuDauTuRow,
+  chuDauTuRowToProfile,
   deleteChuDauTuByIds,
   fetchChuDauTuList,
   isChuDauTuSupabaseConfigured,
+  profileToChuDauTuRow,
   subscribeChuDauTuChanges,
   upsertChuDauTu,
   upsertChuDauTuBatch,
 } from '../../services/supabaseService';
+import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
 import {
   ConfirmClientPaymentStagePayload,
   RevokeClientPaymentStagePayload,
@@ -433,13 +438,24 @@ function normalizeTemplateKey(raw?: string): string {
   return (raw || '').trim().toLowerCase();
 }
 
+function normalizeHiddenTemplateKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const norm = normalizeTemplateKey(item);
+      if (norm) out.add(norm);
+    }
+  }
+  return Array.from(out);
+}
+
 function getHiddenTemplateKeySet(
   partner?: PartnerKnowledgeProfile | null
 ): Set<string> {
   const raw = (partner as PartnerKnowledgeProfileWithBranches | null | undefined)
     ?.hiddenTemplateKeys;
-  if (!Array.isArray(raw) || raw.length === 0) return new Set();
-  return new Set(raw.map((k) => normalizeTemplateKey(k)).filter(Boolean));
+  return new Set(normalizeHiddenTemplateKeys(raw));
 }
 
 function filterVisibleReferenceSamples<
@@ -972,9 +988,7 @@ function parseRawObjectToPartnerProfile(
     : [];
 
   const rawHiddenTemplates = r.hiddenTemplateKeys ?? r.hidden_template_keys;
-  const hiddenTemplateKeys = Array.isArray(rawHiddenTemplates)
-    ? rawHiddenTemplates.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    : [];
+  const hiddenTemplateKeys = normalizeHiddenTemplateKeys(rawHiddenTemplates);
 
   const rawSigs = r.signatories ?? r.nguoi_ky;
   type SignatoryItem = NonNullable<PartnerKnowledgeProfile['signatories']>[number];
@@ -1107,13 +1121,10 @@ function mergeTwoPartnerProfiles(
     older.legalBranches ?? []
   );
 
-  const mergedHiddenTemplateKeys = Array.from(
-    new Set(
-      [...(newer.hiddenTemplateKeys ?? []), ...(older.hiddenTemplateKeys ?? [])]
-        .map((k) => k.trim())
-        .filter(Boolean)
-    )
-  );
+  const mergedHiddenTemplateKeys = normalizeHiddenTemplateKeys([
+    ...(newer.hiddenTemplateKeys ?? []),
+    ...(older.hiddenTemplateKeys ?? []),
+  ]);
 
   const canonicalName =
     scoreCanonicalClientName(newer.partnerLegal?.companyName || newer.partnerName, true) >=
@@ -1420,21 +1431,58 @@ async function pushSharedClientDataToSupabase(options?: {
   if (!isChuDauTuSupabaseConfigured()) {
     return { ok: true };
   }
+  const localCacheById = new Map(
+    (loadPartnerKnowledgeBase() as PartnerKnowledgeProfileWithBranches[]).map((item) => [
+      item.id,
+      item,
+    ])
+  );
   const list = (options?.profiles ?? [])
     .filter((p) => !isPollutedInputPartnerProfile(p))
-    .map((p) =>
-      options?.authoritativeBranches
+    .map((p) => {
+      const existingCached = localCacheById.get(p.id);
+      const normalizedHidden =
+        p.hiddenTemplateKeys !== undefined
+          ? normalizeHiddenTemplateKeys(p.hiddenTemplateKeys)
+          : normalizeHiddenTemplateKeys(existingCached?.hiddenTemplateKeys);
+      const enriched = options?.authoritativeBranches
         ? {
             ...p,
             partnerType: 'CLIENT' as const,
             legalBranches: Array.isArray(p.legalBranches) ? p.legalBranches : [],
+            hiddenTemplateKeys: normalizedHidden,
             updatedAt: p.updatedAt || new Date().toISOString(),
             updatedByName: p.updatedByName || options?.actorName,
           }
-        : enrichProfileWithLocalBranches(p, options?.actorName)
-    );
+        : {
+            ...enrichProfileWithLocalBranches(p, options?.actorName),
+            hiddenTemplateKeys: normalizedHidden,
+          };
+      return enriched;
+    });
   if (list.length === 0) return { ok: true };
   try {
+    // Lưu nguyên tử kèm `hiddenTemplateKeys` (viết thường, trim) vào cột `du_lieu_chi_tiet` của bảng `chu_dau_tu`
+    if (isSupabaseConfigured && supabase) {
+      const rowsToUpsert = list.map((profile) => {
+        const baseRow = profileToChuDauTuRow(profile);
+        const normalizedHidden = normalizeHiddenTemplateKeys(profile.hiddenTemplateKeys);
+        return {
+          ...baseRow,
+          du_lieu_chi_tiet: {
+            ...(baseRow.du_lieu_chi_tiet ?? {}),
+            legalBranches: Array.isArray(profile.legalBranches) ? profile.legalBranches : [],
+            hiddenTemplateKeys: normalizedHidden,
+          },
+        };
+      });
+      const { error } = await supabase
+        .from(CHU_DAU_TU_TABLE)
+        .upsert(rowsToUpsert, { onConflict: 'id' });
+      lastLocalWriteAtMs = Date.now();
+      if (!error) return { ok: true };
+      return { ok: false, error: error.message };
+    }
     const res =
       list.length === 1 ? await upsertChuDauTu(list[0]) : await upsertChuDauTuBatch(list);
     lastLocalWriteAtMs = Date.now();
@@ -1475,9 +1523,50 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
       }
 
       // 1. Đọc trực tiếp toàn bộ danh sách từ bảng riêng `chu_dau_tu` trên Supabase
-      //    (chỉ giữ bản ghi hợp lệ có id bắt đầu bằng `cdt-` hoặc `partner-kb-`)
-      const res = await fetchChuDauTuList();
-      if (!res.ok) {
+      //    (giữ nguyên `hiddenTemplateKeys` từ cột `du_lieu_chi_tiet`, chỉ giữ id bắt đầu bằng `cdt-` hoặc `partner-kb-`)
+      let fetchedProfiles: PartnerKnowledgeProfileWithBranches[] = [];
+      let fetchOk = false;
+
+      if (isSupabaseConfigured && supabase) {
+        const { data: rawData, error: rawError } = await supabase
+          .from(CHU_DAU_TU_TABLE)
+          .select('id, ten_cdt, ma_so_thue, du_lieu_chi_tiet, updated_at')
+          .order('updated_at', { ascending: false });
+        if (!rawError && Array.isArray(rawData)) {
+          fetchOk = true;
+          for (const row of rawData as ChuDauTuRow[]) {
+            if (!isAllowedChuDauTuProfileId(row.id)) continue;
+            const converted = chuDauTuRowToProfile(row);
+            if (!converted) continue;
+            let detailObj: Record<string, unknown> = {};
+            if (row.du_lieu_chi_tiet && typeof row.du_lieu_chi_tiet === 'object') {
+              detailObj = row.du_lieu_chi_tiet as Record<string, unknown>;
+            } else if (typeof row.du_lieu_chi_tiet === 'string') {
+              try {
+                const parsed = JSON.parse(row.du_lieu_chi_tiet) as unknown;
+                if (parsed && typeof parsed === 'object') {
+                  detailObj = parsed as Record<string, unknown>;
+                }
+              } catch {
+                detailObj = {};
+              }
+            }
+            const hiddenTemplateKeys = normalizeHiddenTemplateKeys(
+              detailObj.hiddenTemplateKeys ?? detailObj.hidden_template_keys
+            );
+            fetchedProfiles.push({
+              ...converted,
+              hiddenTemplateKeys: hiddenTemplateKeys.length > 0 ? hiddenTemplateKeys : undefined,
+            });
+          }
+        }
+      } else {
+        const res = await fetchChuDauTuList();
+        fetchOk = res.ok;
+        fetchedProfiles = res.data as PartnerKnowledgeProfileWithBranches[];
+      }
+
+      if (!fetchOk) {
         lastSharedPullAtMs = Date.now();
         return false;
       }
@@ -1487,21 +1576,25 @@ async function pullLatestSharedClientDataFromSupabase(options?: {
         return false;
       }
 
-      const authoritativeProfiles: PartnerKnowledgeProfileWithBranches[] = res.data
+      const authoritativeProfiles: PartnerKnowledgeProfileWithBranches[] = fetchedProfiles
         .filter((p) => isAllowedChuDauTuProfileId(p.id))
-        .map((p) => ({
-          ...p,
-          partnerType: 'CLIENT',
-          partnerLegal: {
-            ...(p.partnerLegal ?? {}),
-            companyName: (p.partnerLegal?.companyName || p.partnerName || '').trim(),
-            taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode),
-          },
-          nikkohLegal:
-            p.nikkohLegal && Object.keys(p.nikkohLegal).length > 0
-              ? p.nikkohLegal
-              : { ...DEFAULT_NIKKOH_LEGAL_INFO },
-        }));
+        .map((p) => {
+          const normalizedHidden = normalizeHiddenTemplateKeys(p.hiddenTemplateKeys);
+          return {
+            ...p,
+            partnerType: 'CLIENT',
+            partnerLegal: {
+              ...(p.partnerLegal ?? {}),
+              companyName: (p.partnerLegal?.companyName || p.partnerName || '').trim(),
+              taxCode: sanitizeClientTaxCode(p.partnerLegal?.taxCode),
+            },
+            nikkohLegal:
+              p.nikkohLegal && Object.keys(p.nikkohLegal).length > 0
+                ? p.nikkohLegal
+                : { ...DEFAULT_NIKKOH_LEGAL_INFO },
+            hiddenTemplateKeys: normalizedHidden.length > 0 ? normalizedHidden : undefined,
+          };
+        });
 
       chuDauTuSyncedFromSupabase = true;
 
@@ -1696,7 +1789,14 @@ function mergePartnerProfilesForView(
   profiles: PartnerKnowledgeProfile[]
 ): PartnerKnowledgeProfileWithBranches | null {
   if (profiles.length === 0) return null;
-  if (profiles.length === 1) return profiles[0] as PartnerKnowledgeProfileWithBranches;
+  if (profiles.length === 1) {
+    const single = profiles[0] as PartnerKnowledgeProfileWithBranches;
+    const normalizedHidden = normalizeHiddenTemplateKeys(single.hiddenTemplateKeys);
+    return {
+      ...single,
+      hiddenTemplateKeys: normalizedHidden.length > 0 ? normalizedHidden : undefined,
+    };
+  }
 
   const sortedByName = [...profiles].sort((a, b) => {
     const scoreDiff =
@@ -1757,10 +1857,8 @@ function mergePartnerProfilesForView(
       mergedBranches = mergeBranchLists(mergedBranches, profBranches);
     }
     const profHidden = (prof as PartnerKnowledgeProfileWithBranches).hiddenTemplateKeys;
-    if (Array.isArray(profHidden)) {
-      for (const hk of profHidden) {
-        if (typeof hk === 'string' && hk.trim()) hiddenTemplateKeySet.add(hk.trim());
-      }
+    for (const hk of normalizeHiddenTemplateKeys(profHidden)) {
+      hiddenTemplateKeySet.add(hk);
     }
   }
 
@@ -2913,12 +3011,10 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
     const baseSource = latestStored ?? effectivePartner;
     const resolvedBranches =
       overrides.legalBranches !== undefined ? overrides.legalBranches : branches;
-    const existingHiddenKeys = Array.isArray(baseSource?.hiddenTemplateKeys)
-      ? (baseSource.hiddenTemplateKeys ?? [])
-      : [];
+    const existingHiddenKeys = normalizeHiddenTemplateKeys(baseSource?.hiddenTemplateKeys);
     const resolvedHiddenKeys =
       overrides.hiddenTemplateKeys !== undefined
-        ? overrides.hiddenTemplateKeys
+        ? normalizeHiddenTemplateKeys(overrides.hiddenTemplateKeys)
         : existingHiddenKeys;
 
     if (isDraftNewClient && forcedNewClientId) {
@@ -3176,7 +3272,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         signatories: preservedSource?.signatories ?? [],
         latestChangeNoticeSummary: preservedSource?.latestChangeNoticeSummary,
         learnedSummary: preservedSource?.learnedSummary,
-        hiddenTemplateKeys: preservedSource?.hiddenTemplateKeys,
+        hiddenTemplateKeys: normalizeHiddenTemplateKeys(preservedSource?.hiddenTemplateKeys),
       });
 
       const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);
@@ -3466,12 +3562,8 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         if (base) newlyUploadedKeys.add(base);
         if (idK) newlyUploadedKeys.add(idK);
       }
-      const existingHidden = Array.isArray(baseProfile?.hiddenTemplateKeys)
-        ? (baseProfile.hiddenTemplateKeys ?? [])
-        : [];
-      const nextHiddenKeys = Array.from(
-        new Set(existingHidden.map((k) => k.trim()).filter(Boolean))
-      ).filter((k) => !newlyUploadedKeys.has(normalizeTemplateKey(k)));
+      const existingHidden = normalizeHiddenTemplateKeys(baseProfile?.hiddenTemplateKeys);
+      const nextHiddenKeys = existingHidden.filter((k) => !newlyUploadedKeys.has(k));
 
       const canonicalId =
         (forcedNewClientId && isAllowedChuDauTuProfileId(forcedNewClientId)
@@ -3589,21 +3681,13 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       return true;
     });
 
-    const existingHidden = Array.isArray(baseProfile?.hiddenTemplateKeys)
-      ? (baseProfile.hiddenTemplateKeys ?? [])
-      : [];
-    const nextHiddenKeys = Array.from(
-      new Set(
-        [
-          ...existingHidden,
-          doc.id,
-          doc.title,
-          ...(doc.fileName ? [doc.fileName] : []),
-        ]
-          .map((k) => (k || '').trim())
-          .filter(Boolean)
-      )
-    );
+    const existingHidden = normalizeHiddenTemplateKeys(baseProfile?.hiddenTemplateKeys);
+    const nextHiddenKeys = normalizeHiddenTemplateKeys([
+      ...existingHidden,
+      doc.id,
+      doc.title,
+      ...(doc.fileName ? [doc.fileName] : []),
+    ]);
 
     const nextProfile = buildUpdatedProfile({
       ...(targetClientName ? { partnerName: targetClientName } : {}),
@@ -3741,7 +3825,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
         latestChangeNoticeSummary: nextNotices[0]?.summary,
         templates: baseProfile?.templates ?? [],
         referenceStandards: baseProfile?.referenceStandards ?? [],
-        hiddenTemplateKeys: baseProfile?.hiddenTemplateKeys,
+        hiddenTemplateKeys: normalizeHiddenTemplateKeys(baseProfile?.hiddenTemplateKeys),
         legalBranches: preservedBranches,
       });
       syncBranchesAcrossAllClientKeys(resolvedPartnerName, preservedBranches);
@@ -3799,7 +3883,7 @@ const PartnerDataStorePanel: React.FC<PartnerDataStorePanelProps> = ({
       templates: baseProfile?.templates ?? [],
       referenceStandards: baseProfile?.referenceStandards ?? [],
       signatories: baseProfile?.signatories ?? [],
-      hiddenTemplateKeys: baseProfile?.hiddenTemplateKeys,
+      hiddenTemplateKeys: normalizeHiddenTemplateKeys(baseProfile?.hiddenTemplateKeys),
       legalBranches: branches.length > 0 ? branches : baseProfile?.legalBranches ?? [],
     });
     const nextList = upsertProfileIntoLocalPartnerCache(nextProfile);

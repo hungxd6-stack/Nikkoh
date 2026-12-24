@@ -32,6 +32,7 @@ import {
   DEFAULT_NIKKOH_LEGAL_INFO,
   deletePartnerKnowledgeProfile,
   extractTemplatePlaceholders,
+  loadPartnerKnowledgeBase,
   savePartnerKnowledgeProfile,
   saveSilentClientTemplate,
 } from '../../utils/contractWorkflow';
@@ -46,11 +47,107 @@ import {
   extractTemplateTextFromFile,
 } from '../../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import {
+  CHU_DAU_TU_TABLE,
+  deleteChuDauTuByIds,
+  profileToChuDauTuRow,
+  upsertChuDauTu,
+} from '../../services/supabaseService';
+import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
 import { formatDateVN } from '../../utils/formatters';
+
+type PartnerProfileWithMeta = PartnerKnowledgeProfile & {
+  legalBranches?: unknown[];
+  hiddenTemplateKeys?: string[];
+};
+
+function normalizeHiddenTemplateKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const norm = item.trim().toLowerCase();
+      if (norm) out.add(norm);
+    }
+  }
+  return Array.from(out);
+}
+
+async function fetchExistingChuDauTuMeta(id: string): Promise<{
+  legalBranches: unknown[];
+  hiddenTemplateKeys: string[];
+}> {
+  if (!isSupabaseConfigured || !supabase || !id) {
+    return { legalBranches: [], hiddenTemplateKeys: [] };
+  }
+  try {
+    const { data, error } = await supabase
+      .from(CHU_DAU_TU_TABLE)
+      .select('du_lieu_chi_tiet')
+      .eq('id', id)
+      .maybeSingle();
+    if (error || !data) return { legalBranches: [], hiddenTemplateKeys: [] };
+    let detail: Record<string, unknown> = {};
+    const rawDetail = (data as { du_lieu_chi_tiet?: unknown }).du_lieu_chi_tiet;
+    if (rawDetail && typeof rawDetail === 'object') {
+      detail = rawDetail as Record<string, unknown>;
+    } else if (typeof rawDetail === 'string') {
+      try {
+        const parsed = JSON.parse(rawDetail) as unknown;
+        if (parsed && typeof parsed === 'object') {
+          detail = parsed as Record<string, unknown>;
+        }
+      } catch {
+        detail = {};
+      }
+    }
+    const legalBranches = Array.isArray(detail.legalBranches) ? detail.legalBranches : [];
+    const hiddenTemplateKeys = normalizeHiddenTemplateKeys(
+      detail.hiddenTemplateKeys ?? detail.hidden_template_keys
+    );
+    return { legalBranches, hiddenTemplateKeys };
+  } catch {
+    return { legalBranches: [], hiddenTemplateKeys: [] };
+  }
+}
+
+async function persistChuDauTuPreservingMeta(
+  profile: PartnerProfileWithMeta
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  const normalizedHidden = normalizeHiddenTemplateKeys(profile.hiddenTemplateKeys);
+  const preservedBranches = Array.isArray(profile.legalBranches) ? profile.legalBranches : [];
+  const res = await upsertChuDauTu(profile as Parameters<typeof upsertChuDauTu>[0]);
+  if (!res.ok) return res;
+  try {
+    const row = profileToChuDauTuRow(profile as Parameters<typeof profileToChuDauTuRow>[0]);
+    const nextDetail: Record<string, unknown> = {
+      ...(row.du_lieu_chi_tiet ?? {}),
+      legalBranches: preservedBranches,
+      hiddenTemplateKeys: normalizedHidden,
+    };
+    const { error } = await supabase
+      .from(CHU_DAU_TU_TABLE)
+      .update({ du_lieu_chi_tiet: nextDetail })
+      .eq('id', profile.id);
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Không thể đồng bộ dữ liệu chi tiết lên Supabase.',
+    };
+  }
+}
 
 interface PartnerProfileModalProps {
   isOpen: boolean;
   initialProfile: PartnerKnowledgeProfile | null;
+  extraDeleteIds?: string[];
   defaultPartnerName?: string;
   currentUser: UserAccount;
   onClose: () => void;
@@ -109,6 +206,7 @@ const SIGNATORY_SCOPE_LABEL_MAP: Record<PartnerSignatoryScope, string> = {
 export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   isOpen,
   initialProfile,
+  extraDeleteIds,
   defaultPartnerName = '',
   currentUser,
   onClose,
@@ -179,10 +277,21 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
 
   // Delete partner confirmation & feedback
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [deletingPartner, setDeletingPartner] = useState(false);
+  const [hiddenTemplateKeys, setHiddenTemplateKeys] = useState<string[]>(() =>
+    normalizeHiddenTemplateKeys((initialProfile as PartnerProfileWithMeta | null)?.hiddenTemplateKeys)
+  );
+  const [preservedBranches, setPreservedBranches] = useState<unknown[]>(() =>
+    Array.isArray((initialProfile as PartnerProfileWithMeta | null)?.legalBranches)
+      ? ((initialProfile as PartnerProfileWithMeta).legalBranches ?? [])
+      : []
+  );
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    const initMeta = initialProfile as PartnerProfileWithMeta | null;
     setProfileId(
       initialProfile?.id || `partner-kb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     );
@@ -193,10 +302,14 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     setSignatories(initialProfile?.signatories ?? []);
     setChangeNotices(initialProfile?.changeNotices ?? []);
     setTemplates(initialProfile?.templates ?? []);
+    setHiddenTemplateKeys(normalizeHiddenTemplateKeys(initMeta?.hiddenTemplateKeys));
+    setPreservedBranches(Array.isArray(initMeta?.legalBranches) ? initMeta.legalBranches : []);
     setShowSignatoryForm(false);
     setEditingSigId(null);
     setShowAddDocForm(false);
     setConfirmDeleteOpen(false);
+    setSavingProfile(false);
+    setDeletingPartner(false);
     setFeedback(null);
   }, [isOpen, initialProfile, defaultPartnerName]);
 
@@ -429,8 +542,35 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
       setDocTitle('');
       setShowAddDocForm(false);
 
-      // Lưu ngay để không bị mất file vừa tải lên
-      const savedProfile: PartnerKnowledgeProfile = {
+      // Nếu nạp lại file trùng tên/id với mẫu đã từng ẩn thì bỏ ẩn mẫu đó
+      const newlyUploadedKeys = new Set(
+        [newTpl.id, newTpl.title, newTpl.fileName]
+          .map((k) => (k || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const localExisting = loadPartnerKnowledgeBase().find((p) => p.id === profileId) as
+        | PartnerProfileWithMeta
+        | undefined;
+      const remoteMeta = isEditingExisting
+        ? await fetchExistingChuDauTuMeta(profileId)
+        : { legalBranches: [], hiddenTemplateKeys: [] };
+      const mergedBranches =
+        preservedBranches.length > 0
+          ? preservedBranches
+          : Array.isArray(localExisting?.legalBranches) && localExisting.legalBranches.length > 0
+          ? localExisting.legalBranches
+          : remoteMeta.legalBranches;
+      const mergedHiddenKeys = normalizeHiddenTemplateKeys([
+        ...hiddenTemplateKeys,
+        ...(localExisting?.hiddenTemplateKeys ?? []),
+        ...remoteMeta.hiddenTemplateKeys,
+      ]).filter((k) => !newlyUploadedKeys.has(k));
+
+      setHiddenTemplateKeys(mergedHiddenKeys);
+      setPreservedBranches(mergedBranches);
+
+      // Lưu ngay để không bị mất file vừa tải lên và bảo toàn legalBranches + hiddenTemplateKeys
+      const savedProfile: PartnerProfileWithMeta = {
         id: profileId,
         partnerName: effectiveName,
         partnerType,
@@ -441,18 +581,23 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
         latestChangeNoticeSummary: nextNotices[0]?.summary,
         templates: nextTemplates,
         learnedSummary: initialProfile?.learnedSummary,
+        referenceStandards: initialProfile?.referenceStandards ?? localExisting?.referenceStandards,
+        legalBranches: mergedBranches,
+        hiddenTemplateKeys: mergedHiddenKeys,
         updatedAt: now,
         updatedByName: currentUser.name,
       };
-      savePartnerKnowledgeProfile(savedProfile, { syncRemote: true });
+      savePartnerKnowledgeProfile(savedProfile, { syncRemote: false });
+      const syncRes = await persistChuDauTuPreservingMeta(savedProfile);
       onSaved?.(savedProfile);
 
       setFeedback({
-        type: 'ok',
-        text:
-          docCategory === 'CHANGE_NOTICE'
+        type: syncRes.ok ? 'ok' : 'err',
+        text: syncRes.ok
+          ? docCategory === 'CHANGE_NOTICE'
             ? `AI đã đọc Thông báo thay đổi "${file.name}", tự động cập nhật pháp nhân & đồng bộ lên Supabase.`
-            : `Đã tải lên "${finalTitle}" (${finalWorkCategory}), AI đọc xong & đồng bộ lên Supabase.`,
+            : `Đã tải lên "${finalTitle}" (${finalWorkCategory}), AI đọc xong & đồng bộ lên Supabase.`
+          : `Đã tải lên "${finalTitle}" nhưng lỗi đồng bộ bảng chu_dau_tu: ${syncRes.error || 'Lỗi kết nối'}.`,
       });
     } finally {
       setBusyUploadingDoc(false);
@@ -460,39 +605,94 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     }
   };
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     const cleanName = partnerName.trim() || partnerLegal.companyName?.trim() || '';
     if (!cleanName) {
       setFeedback({ type: 'err', text: 'Vui lòng nhập Tên Chủ đầu tư / Tổng thầu.' });
       return;
     }
-    const now = new Date().toISOString();
-    const savedProfile: PartnerKnowledgeProfile = {
-      id: profileId,
-      partnerName: cleanName,
-      partnerType,
-      partnerLegal: {
-        ...partnerLegal,
-        companyName: partnerLegal.companyName?.trim() || cleanName,
-      },
-      nikkohLegal,
-      signatories,
-      changeNotices,
-      latestChangeNoticeSummary: changeNotices[0]?.summary,
-      templates,
-      learnedSummary: initialProfile?.learnedSummary,
-      updatedAt: now,
-      updatedByName: currentUser.name,
-    };
-    savePartnerKnowledgeProfile(savedProfile, { syncRemote: true });
-    onSaved?.(savedProfile);
-    onClose();
+    setSavingProfile(true);
+    setFeedback(null);
+    try {
+      const localExisting = loadPartnerKnowledgeBase().find((p) => p.id === profileId) as
+        | PartnerProfileWithMeta
+        | undefined;
+      const remoteMeta = isEditingExisting
+        ? await fetchExistingChuDauTuMeta(profileId)
+        : { legalBranches: [], hiddenTemplateKeys: [] };
+      const mergedBranches =
+        preservedBranches.length > 0
+          ? preservedBranches
+          : Array.isArray(localExisting?.legalBranches) && localExisting.legalBranches.length > 0
+          ? localExisting.legalBranches
+          : remoteMeta.legalBranches;
+      const mergedHiddenKeys = normalizeHiddenTemplateKeys([
+        ...hiddenTemplateKeys,
+        ...(localExisting?.hiddenTemplateKeys ?? []),
+        ...remoteMeta.hiddenTemplateKeys,
+      ]);
+
+      const now = new Date().toISOString();
+      const savedProfile: PartnerProfileWithMeta = {
+        id: profileId,
+        partnerName: cleanName,
+        partnerType,
+        partnerLegal: {
+          ...partnerLegal,
+          companyName: partnerLegal.companyName?.trim() || cleanName,
+        },
+        nikkohLegal,
+        signatories,
+        changeNotices,
+        latestChangeNoticeSummary: changeNotices[0]?.summary,
+        templates,
+        learnedSummary: initialProfile?.learnedSummary,
+        referenceStandards:
+          initialProfile?.referenceStandards ?? localExisting?.referenceStandards,
+        legalBranches: mergedBranches,
+        hiddenTemplateKeys: mergedHiddenKeys,
+        updatedAt: now,
+        updatedByName: currentUser.name,
+      };
+      const syncRes = await persistChuDauTuPreservingMeta(savedProfile);
+      if (!syncRes.ok) {
+        setFeedback({
+          type: 'err',
+          text: `Không thể lưu lên bảng chu_dau_tu trên Supabase: ${syncRes.error || 'Lỗi kết nối'}.`,
+        });
+        return;
+      }
+      savePartnerKnowledgeProfile(savedProfile, { syncRemote: false });
+      onSaved?.(savedProfile);
+      onClose();
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
-  const handleConfirmDeletePartner = () => {
-    deletePartnerKnowledgeProfile(profileId, { syncRemote: true });
-    onDeleted?.(profileId);
-    onClose();
+  const handleConfirmDeletePartner = async () => {
+    setDeletingPartner(true);
+    setFeedback(null);
+    try {
+      const idsToDelete = Array.from(
+        new Set([profileId, ...(extraDeleteIds ?? [])].map((id) => (id || '').trim()).filter(Boolean))
+      );
+      const delRes = await deleteChuDauTuByIds(idsToDelete);
+      if (!delRes.ok) {
+        setFeedback({
+          type: 'err',
+          text: `Không thể xóa đối tác trên bảng chu_dau_tu (Supabase): ${delRes.error || 'Lỗi kết nối'}.`,
+        });
+        return;
+      }
+      for (const id of idsToDelete) {
+        deletePartnerKnowledgeProfile(id, { syncRemote: false });
+      }
+      onDeleted?.(profileId);
+      onClose();
+    } finally {
+      setDeletingPartner(false);
+    }
   };
 
   return (
@@ -1346,9 +1546,16 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                               )}
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setTemplates((prev) => prev.filter((x) => x.id !== tpl.id))
-                                }
+                                onClick={() => {
+                                  const nextHidden = normalizeHiddenTemplateKeys([
+                                    ...hiddenTemplateKeys,
+                                    tpl.id,
+                                    tpl.title,
+                                    tpl.fileName || '',
+                                  ]);
+                                  setHiddenTemplateKeys(nextHidden);
+                                  setTemplates((prev) => prev.filter((x) => x.id !== tpl.id));
+                                }}
                                 title="Xóa tài liệu này"
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >
@@ -1377,13 +1584,16 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={handleConfirmDeletePartner}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                    disabled={deletingPartner}
+                    onClick={() => void handleConfirmDeletePartner()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                   >
+                    {deletingPartner && <Loader2 className="w-3 h-3 animate-spin" />}
                     Xóa hẳn
                   </button>
                   <button
                     type="button"
+                    disabled={deletingPartner}
                     onClick={() => setConfirmDeleteOpen(false)}
                     className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
                   >
@@ -1393,8 +1603,9 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
               ) : (
                 <button
                   type="button"
+                  disabled={savingProfile || deletingPartner}
                   onClick={() => setConfirmDeleteOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-60 text-rose-700 text-xs font-bold cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> 🗑️ Xóa đối tác
                 </button>
@@ -1405,18 +1616,25 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={savingProfile || deletingPartner}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-700 text-xs font-bold cursor-pointer"
             >
               Đóng
             </button>
             <button
               type="button"
-              onClick={handleSaveProfile}
+              disabled={savingProfile || deletingPartner}
+              onClick={() => void handleSaveProfile()}
               data-testid="save-partner-profile-modal-btn"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-extrabold shadow-xs cursor-pointer"
             >
-              <Save className="w-3.5 h-3.5" /> 💾 Lưu thông tin
+              {savingProfile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}{' '}
+              💾 Lưu thông tin
             </button>
           </div>
         </div>
