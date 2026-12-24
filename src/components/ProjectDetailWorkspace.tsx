@@ -235,15 +235,6 @@ import { ProjectHudSiteSchematic } from './ProjectHudOverviewCanvas';
 import { BonusFundsView } from './BonusFundsView';
 import { PartnerDirectoryView } from './PartnerDirectoryView';
 import type { DirectoryPartnerInput } from '../utils/partnerDirectory';
-import {
-  DRAWINGS_EVENT_NAME,
-  DrawingRevisionComparePanel,
-  canUserSeeDrawingButton,
-  createEmptyDrawingsState,
-  getPendingDrawingAlertCount,
-  loadProjectDrawingsState,
-  type ProjectDrawingsState,
-} from '../features/project-drawings';
 
 export type WorkspaceStageId =
   | 'overview'
@@ -1489,36 +1480,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const isExternalClient = isExternalClientRole(currentUser?.role);
   const isPartner = isExternalClient;
-  const [drawingsState, setDrawingsState] = useState<ProjectDrawingsState>(() =>
-    createEmptyDrawingsState(false)
-  );
-  const [showDrawingsPanel, setShowDrawingsPanel] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void loadProjectDrawingsState(project.id).then(({ state }) => {
-      if (active) setDrawingsState(state);
-    });
-    const onUpdated = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ projectId?: string; state?: ProjectDrawingsState }>)
-        .detail;
-      if (detail?.projectId === project.id && detail.state) {
-        setDrawingsState(detail.state);
-      }
-    };
-    window.addEventListener(DRAWINGS_EVENT_NAME, onUpdated);
-    return () => {
-      active = false;
-      window.removeEventListener(DRAWINGS_EVENT_NAME, onUpdated);
-    };
-  }, [project.id]);
-
-  const canSeeDrawingButton =
-    !isPartner && canUserSeeDrawingButton(drawingsState, currentUser?.role);
-  const pendingDrawingAlertCount = useMemo(
-    () => getPendingDrawingAlertCount(drawingsState, currentUser),
-    [drawingsState, currentUser?.id, currentUser?.role]
-  );
   const visibleWorkspaceTabs = useMemo(
     () => getVisibleWorkspaceTabsForUser(currentUser, project),
     [
@@ -3157,30 +3118,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 {project.client ? ` · ${project.client}` : ''}
               </p>
             </div>
-            <div className="flex items-center gap-1.5 md:gap-2 shrink-0 flex-wrap justify-end">
-              {canSeeDrawingButton && (
-                <button
-                  type="button"
-                  data-testid="project-drawings-opener-btn"
-                  onClick={() => setShowDrawingsPanel(true)}
-                  className={`relative inline-flex items-center gap-1 h-8 md:h-9 px-2.5 md:px-3.5 rounded-lg md:rounded-xl text-[11px] md:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                    drawingsState.isPromotedToProduction
-                      ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-500/70'
-                  }`}
-                >
-                  <span>
-                    {drawingsState.isPromotedToProduction
-                      ? '📐 Bản vẽ & Xử lý HT'
-                      : '🧪 Demo Bản vẽ'}
-                  </span>
-                  {pendingDrawingAlertCount > 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
-                      {pendingDrawingAlertCount > 99 ? '99+' : pendingDrawingAlertCount}
-                    </span>
-                  )}
-                </button>
-              )}
+            <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
               {currentUser.role === 'SUPER_ADMIN' && project.stage !== 'COMPLETED' && (
                 <button
                   type="button"
@@ -3287,7 +3225,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         navigateToStage('stage1_init');
                       }
                     }}
-                    className="relative rounded-2xl border border-slate-200 hover:border-blue-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                    className="relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 border-amber-300/90 rounded-2xl p-4 md:p-5 shadow-md hover:shadow-lg hover:border-amber-400 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
                   >
                     {stageBadgeCounts.stage1_init > 0 && (
                       <span
@@ -3300,62 +3238,70 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-gradient-to-br from-sky-500 to-blue-700 text-white shadow-sm flex items-center justify-center shrink-0">
                             <Rocket className="w-4 h-4 md:w-5 md:h-5" />
                           </div>
                           <div>
-                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-blue-700 leading-none">
+                            <p className="text-[10px] md:text-[11px] font-black uppercase tracking-wider text-amber-800 leading-none">
                               Chặng 01
                             </p>
-                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                            <h2 className="text-sm md:text-base font-black text-slate-950 mt-0.5">
                               Chuẩn bị
                             </h2>
                           </div>
                         </div>
-                        <span className="text-sm md:text-base font-extrabold text-blue-700 tabular-nums">
+                        <span className="text-sm md:text-base font-black text-slate-950 tabular-nums">
                           {stage1CompletedPercent}%
                         </span>
                       </div>
-                      <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="w-full h-2 md:h-2.5 rounded-full bg-amber-200/75 border border-amber-300/60 overflow-hidden shadow-inner">
                         <div
                           className={`h-full rounded-full ${
-                            stage1CompletedPercent === 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                            stage1CompletedPercent === 100
+                              ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                              : 'bg-gradient-to-r from-teal-500 to-emerald-400'
                           }`}
                           style={{ width: `${stage1CompletedPercent}%` }}
                         />
                       </div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[11px] md:text-xs">
+                        <div className="rounded-lg bg-white/75 border border-amber-200/90 px-2 py-1.5">
+                          <p className="text-amber-900/75 font-bold truncate">Hợp đồng</p>
+                          <p
+                            className={`font-extrabold mt-0.5 ${
+                              stage1ContractDone ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {stage1ContractDone ? '100%' : 'Đang làm'}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-white/75 border border-amber-200/90 px-2 py-1.5">
+                          <p className="text-amber-900/75 font-bold truncate">Bản vẽ</p>
+                          <p
+                            className={`font-extrabold mt-0.5 ${
+                              stage1DrawingsDone ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {stage1DrawingsDone ? '100%' : 'Đang làm'}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-white/75 border border-amber-200/90 px-2 py-1.5">
+                          <p className="text-amber-900/75 font-bold truncate">ĐK thi công</p>
+                          <p
+                            className={`font-extrabold mt-0.5 ${
+                              stage1PermitDone ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {stage1PermitDone ? '100%' : 'Đang làm'}
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5 text-[11px] md:text-xs">
-                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                        <p className="text-slate-500 font-semibold truncate">Hợp đồng</p>
-                        <p
-                          className={`font-extrabold mt-0.5 ${
-                            stage1ContractDone ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {stage1ContractDone ? '100%' : 'Đang làm'}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                        <p className="text-slate-500 font-semibold truncate">Bản vẽ</p>
-                        <p
-                          className={`font-extrabold mt-0.5 ${
-                            stage1DrawingsDone ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {stage1DrawingsDone ? '100%' : 'Đang làm'}
-                        </p>
-                      </div>
-                      <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5">
-                        <p className="text-slate-500 font-semibold truncate">ĐK thi công</p>
-                        <p
-                          className={`font-extrabold mt-0.5 ${
-                            stage1PermitDone ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {stage1PermitDone ? '100%' : 'Đang làm'}
-                        </p>
-                      </div>
+                    <div className="bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 border border-amber-400/80 rounded-xl px-3 py-1.5 text-slate-950 font-black shadow-xs flex items-center justify-between gap-2 text-xs">
+                      <span className="font-extrabold text-amber-950/85">01. Chuẩn bị</span>
+                      <span className="tabular-nums">
+                        {stage1CompletedPercent === 100 ? 'Hoàn tất 100%' : `Đạt ${stage1CompletedPercent}%`}
+                      </span>
                     </div>
                   </div>
 
@@ -3371,7 +3317,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         navigateToStage('stage2_exec');
                       }
                     }}
-                    className="relative rounded-2xl border border-slate-200 hover:border-amber-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                    className="relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 border-amber-300/90 rounded-2xl p-4 md:p-5 shadow-md hover:shadow-lg hover:border-amber-400 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
                   >
                     {stageBadgeCounts.stage2_exec > 0 && (
                       <span
@@ -3384,64 +3330,71 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-sm flex items-center justify-center shrink-0">
                             <Hammer className="w-4 h-4 md:w-5 md:h-5" />
                           </div>
                           <div>
-                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-amber-700 leading-none">
+                            <p className="text-[10px] md:text-[11px] font-black uppercase tracking-wider text-amber-800 leading-none">
                               Chặng 02
                             </p>
-                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                            <h2 className="text-sm md:text-base font-black text-slate-950 mt-0.5">
                               Thực hiện
                             </h2>
                           </div>
                         </div>
-                        <span className="text-sm md:text-base font-extrabold text-slate-900 tabular-nums">
+                        <span className="text-sm md:text-base font-black text-slate-950 tabular-nums">
                           {mobileStage2ProgressPct}%
                         </span>
                       </div>
-                      <div className="w-full h-1.5 md:h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="w-full h-2 md:h-2.5 rounded-full bg-amber-200/75 border border-amber-300/60 overflow-hidden shadow-inner">
                         <div
-                          className="h-full rounded-full bg-amber-500"
+                          className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500"
                           style={{ width: `${Math.min(100, Math.max(0, mobileStage2ProgressPct))}%` }}
                         />
                       </div>
                       <div className="space-y-1.5 text-xs">
-                        {canSeeClientPaymentBlock && (
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-slate-500 font-semibold">Thu CĐT / Tạm ứng:</span>
-                            <span className="font-extrabold text-slate-900 tabular-nums text-right">
-                              {mobileClientReceivedPct}% ({formatVND(clientPaymentSummary.totalReceivedFromClient)})
-                            </span>
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 font-semibold">Tiến độ thi công:</span>
-                          <span className="font-bold text-slate-800 tabular-nums text-right">
+                        <div className="flex items-center justify-between gap-2 bg-white/70 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                          <span className="text-amber-900/75 font-bold">Tiến độ thi công:</span>
+                          <span className="font-extrabold text-slate-900 tabular-nums text-right">
                             {mobileStage2ProgressPct}% ({supervisorOverviewStats.scheduleCount} hạng mục)
                           </span>
                         </div>
-                      </div>
-                    </div>
-                    {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
-                      Boolean(payment70MyActionReason) ||
-                      payment70.isUrgentOpen) && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {project.stage !== 'COMPLETED' &&
-                          supervisorOverviewStats.delayedTasksCount > 0 && (
-                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
-                            </span>
-                          )}
-                        {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>Cần xử lý hồ sơ thanh toán 70%</span>
-                          </span>
+                        {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
+                          Boolean(payment70MyActionReason) ||
+                          payment70.isUrgentOpen) && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {project.stage !== 'COMPLETED' &&
+                              supervisorOverviewStats.delayedTasksCount > 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-300 text-[11px] font-bold text-rose-700">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
+                                </span>
+                              )}
+                            {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 border border-amber-400 text-[11px] font-bold text-amber-900">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>Cần xử lý hồ sơ thanh toán 70%</span>
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
+                    </div>
+                    <div className="bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 border border-amber-400/80 rounded-xl px-3 py-1.5 text-slate-950 font-black shadow-xs flex items-center justify-between gap-2 text-xs">
+                      {canSeeClientPaymentBlock ? (
+                        <>
+                          <span className="font-extrabold text-amber-950/85">Thu CĐT / TƯ:</span>
+                          <span className="tabular-nums text-right">
+                            {mobileClientReceivedPct}% ({formatVND(clientPaymentSummary.totalReceivedFromClient)})
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-extrabold text-amber-950/85">02. Thực hiện</span>
+                          <span className="tabular-nums">{mobileStage2ProgressPct}% hoàn thành</span>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {/* CHẶNG 3: 03. KẾT THÚC */}
@@ -3456,7 +3409,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         navigateToStage('stage3_close');
                       }
                     }}
-                    className="relative rounded-2xl border border-slate-200 hover:border-emerald-300 bg-white p-4 md:p-5 shadow-sm hover:shadow-md active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
+                    className="relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 border-amber-300/90 rounded-2xl p-4 md:p-5 shadow-md hover:shadow-lg hover:border-amber-400 active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between gap-3"
                   >
                     {stageBadgeCounts.stage3_close > 0 && (
                       <span
@@ -3469,29 +3422,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 md:w-10 md:h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white shadow-sm flex items-center justify-center shrink-0">
                             <Flag className="w-4 h-4 md:w-5 md:h-5" />
                           </div>
                           <div>
-                            <p className="text-[10px] md:text-[11px] font-bold uppercase tracking-wider text-emerald-700 leading-none">
+                            <p className="text-[10px] md:text-[11px] font-black uppercase tracking-wider text-amber-800 leading-none">
                               Chặng 03
                             </p>
-                            <h2 className="text-sm md:text-base font-extrabold text-slate-900 mt-0.5">
+                            <h2 className="text-sm md:text-base font-black text-slate-950 mt-0.5">
                               Kết thúc
                             </h2>
                           </div>
                         </div>
-                        <span
-                          className={`text-xs font-extrabold ${
-                            project.settlementCompletedDate ? 'text-emerald-700' : 'text-slate-600'
-                          }`}
-                        >
-                          {project.settlementCompletedDate ? 'Đã quyết toán' : 'Chưa quyết toán'}
-                        </span>
                       </div>
                       <div className="space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 font-semibold">Defect (Lỗi nghiệm thu):</span>
+                        <div className="flex items-center justify-between gap-2 bg-white/70 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                          <span className="text-amber-900/75 font-bold">Defect:</span>
                           <span
                             className={`font-extrabold tabular-nums text-right ${
                               mobileActiveDefectCount > 0 ? 'text-rose-700' : 'text-emerald-700'
@@ -3502,34 +3448,40 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                               : `${defectStats.closedApproved}/${defectStats.total} đã đóng`}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 font-semibold">Bảo hành:</span>
+                        <div className="flex items-center justify-between gap-2 bg-white/70 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                          <span className="text-amber-900/75 font-bold">Bảo hành:</span>
                           <span
-                            className={`font-bold truncate max-w-[60%] text-right ${
-                              mobileHasWarrantyWarning ? 'text-rose-700' : 'text-slate-800'
+                            className={`font-extrabold truncate max-w-[60%] text-right ${
+                              mobileHasWarrantyWarning ? 'text-rose-700' : 'text-slate-900'
                             }`}
                           >
                             {warrantyEval.statusLabel}
                           </span>
                         </div>
+                        {(mobileActiveDefectCount > 0 || mobileHasWarrantyWarning) && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {mobileActiveDefectCount > 0 && (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-300 text-[11px] font-bold text-rose-700">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>Cảnh báo Defect: {mobileActiveDefectCount} lỗi</span>
+                              </span>
+                            )}
+                            {mobileHasWarrantyWarning && (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 border border-amber-400 text-[11px] font-bold text-amber-900">
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
+                                <span>Cảnh báo hạn Bảo hành</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
-                    {(mobileActiveDefectCount > 0 || mobileHasWarrantyWarning) && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {mobileActiveDefectCount > 0 && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>Cảnh báo Defect: {mobileActiveDefectCount} lỗi</span>
-                          </span>
-                        )}
-                        {mobileHasWarrantyWarning && (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
-                            <ShieldCheck className="w-3 h-3 shrink-0" />
-                            <span>Cảnh báo hạn Bảo hành</span>
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <div className="bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 border border-amber-400/80 rounded-xl px-3 py-1.5 text-slate-950 font-black shadow-xs flex items-center justify-between gap-2 text-xs">
+                      <span className="font-extrabold text-amber-950/85">Quyết toán:</span>
+                      <span className={project.settlementCompletedDate ? 'text-emerald-900' : 'text-slate-950'}>
+                        {project.settlementCompletedDate ? 'Đã quyết toán' : 'Chưa quyết toán'}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -6232,21 +6184,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           />
         );
       })()}
-      {showDrawingsPanel && canSeeDrawingButton && (
-        <DrawingRevisionComparePanel
-          projectId={project.id}
-          projectCode={project.code}
-          projectName={project.name}
-          currentUser={{
-            id: currentUser.id,
-            name: currentUser.name,
-            role: currentUser.role,
-          }}
-          state={drawingsState}
-          onStateChange={setDrawingsState}
-          onClose={() => setShowDrawingsPanel(false)}
-        />
-      )}
     </div>
   );
 };
