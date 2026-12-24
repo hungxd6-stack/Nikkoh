@@ -149,6 +149,7 @@ import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { FieldAuditTriangleBadge, collectPoRowAuditLogs } from '../FieldAuditTriangleBadge';
 import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
+import { computeRoleAwarePoAlerts } from '../ProjectDetailWorkspace';
 
 function formatVndCard(amount: number): string {
   return `${Math.round(Number(amount) || 0).toLocaleString('vi-VN')} đ`;
@@ -1801,70 +1802,40 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [incomingPoRequests, dismissedRequestPopupIds]
   );
 
-  // Red circular numeric badges for the 3 top tabs
-  const pendingPoTabCount = useMemo(() => {
-    const draftNeedAction = activeNonCancelledPos.filter(
-      (p) =>
-        p.status === 'DRAFT' &&
-        !isPurchaseOrderInPrStage(p, paymentRequests) &&
-        !p.directorApproval
-    ).length;
-    return incomingPoRequests.length + draftNeedAction;
-  }, [incomingPoRequests.length, activeNonCancelledPos, paymentRequests]);
+  // Role-aware red circular numeric badges (đồng bộ 100% với Tầng 1 Trang Chủ & Tầng 2 Trong Dự Án)
+  const rolePoAlerts = useMemo(
+    () => computeRoleAwarePoAlerts(project, currentUser, users),
+    [project, currentUser, users]
+  );
+
+  const pendingPoTabCount = rolePoAlerts.poTabCount;
 
   const pendingContractPos = useMemo(
-    () =>
-      activeNonCancelledPos.filter((p) => {
-        if (isPoSettledOrCancelled(p, paymentRequests)) return false;
-        const fin = computePoFinancials(p);
-        const rev = getEffectiveContractReviewStatus(p);
-        return (
-          doesPoRequirePendingContractAction(p, paymentRequests) ||
-          (fin.needsContract &&
-            p.contractStatus !== 'COMPLETED' &&
-            rev !== 'APPROVED_FOR_PRINT' &&
-            !p.contractApprovedForPrint)
-        );
-      }),
-    [activeNonCancelledPos, paymentRequests]
+    () => activeNonCancelledPos.filter((p) => rolePoAlerts.contractAlertPoIds.has(p.id)),
+    [activeNonCancelledPos, rolePoAlerts.contractAlertPoIds]
   );
 
-  const pendingContractPoIdSet = useMemo(
-    () => new Set(pendingContractPos.map((p) => p.id)),
-    [pendingContractPos]
-  );
+  const pendingContractPoIdSet = rolePoAlerts.contractAlertPoIds;
 
   const pendingDnttList = useMemo(
-    () =>
-      paymentRequests.filter((pr) => {
-        const linkedPo = pos.find((p) => p.id === pr.poId);
-        if (!linkedPo || linkedPo.status === 'CANCELLED') return false;
-        return pr.status !== 'PAID';
-      }),
-    [paymentRequests, pos]
+    () => paymentRequests.filter((pr) => rolePoAlerts.dnttAlertIds.has(pr.id)),
+    [paymentRequests, rolePoAlerts.dnttAlertIds]
   );
 
-  const pendingDnttIdSet = useMemo(
-    () => new Set(pendingDnttList.map((pr) => pr.id)),
-    [pendingDnttList]
-  );
+  const pendingDnttIdSet = rolePoAlerts.dnttAlertIds;
 
   const [onlyPendingCards, setOnlyPendingCards] = useState<boolean>(false);
-  const [directorActionBusy, setDirectorActionBusy] = useState<boolean>(false);
-  const [showDirectorReturnBox, setShowDirectorReturnBox] = useState<boolean>(false);
-  const [directorReturnReason, setDirectorReturnReason] = useState<string>('');
-
-  useEffect(() => {
-    setShowDirectorReturnBox(false);
-    setDirectorReturnReason('');
-  }, [openedFormMode, directSelectedPoId, directSelectedDnttId]);
 
   const getPoCardAlertLabel = (targetPo: PurchaseOrder): string | null => {
-    if (
-      targetPo.status === 'CANCELLED' ||
-      isPoSettledOrCancelled(targetPo, paymentRequests)
-    ) {
-      return null;
+    if (!rolePoAlerts.poAlertIds.has(targetPo.id)) return null;
+    if (currentUser.role === 'SUPER_ADMIN') {
+      return '✍️ Chờ GĐ duyệt PO';
+    }
+    if (currentUser.role === 'ACCOUNTANT' && targetPo.status !== 'DRAFT') {
+      return '📋 Chờ KT kiểm tra PO';
+    }
+    if (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') {
+      return isPoNeedsSupplement(targetPo) ? '⚠️ Cần bổ sung PO' : '✅ Chờ PM xác nhận';
     }
     if (isPurchaseOrderInPrStage(targetPo, paymentRequests)) {
       return '⚠️ Chờ lập PO';
@@ -1894,10 +1865,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     if (Boolean(pr.returnedReason || pr.returnedAt)) return '↩️ Trả về bổ sung ĐNTT';
     if (pr.directorApproval) return '💸 Chờ kế toán chi';
     if (Boolean(pr.accountantApproval) || Boolean(pr.accountantApprovedForPrint)) {
-      return '✅ Chờ GĐ duyệt ĐNTT';
+      return '✅ Chờ GĐ duyệt chi';
     }
     if (pr.status === 'DRAFT') return '💰 Chờ lập ĐNTT';
-    return '💰 Chờ KT duyệt ĐNTT';
+    if (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') {
+      return '✅ Chờ PM xác nhận';
+    }
+    return '💰 Chờ KT kiểm tra';
   };
 
   // Tab 2 Contract cards: pending alert contracts floated to top
@@ -1974,121 +1948,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       directPoDntts[0]
     );
   }, [directPoDntts, directSelectedDnttId]);
-
-  const handleDirectorQuickApprove = async () => {
-    if (currentUser.role !== 'SUPER_ADMIN' || directorActionBusy) return;
-    setDirectorActionBusy(true);
-    setFeedback(null);
-    try {
-      if (openedFormMode === 'PO' && directActivePo && !directIsCreatingNew) {
-        if (!onApprovePurchaseOrderTier) {
-          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác phê duyệt PO.' });
-          return;
-        }
-        if (directActivePo.status === 'DRAFT' && onCompletePurchaseOrder) {
-          const completeRes = await onCompletePurchaseOrder(project.id, directActivePo.id);
-          if (!completeRes.ok) {
-            setFeedback({
-              type: 'err',
-              text: completeRes.error || 'Không thể chốt PO trước khi duyệt.',
-            });
-            return;
-          }
-        }
-        const approveRes = await onApprovePurchaseOrderTier(
-          project.id,
-          directActivePo.id,
-          'DIRECTOR'
-        );
-        if (approveRes.ok) {
-          setShowDirectorReturnBox(false);
-          setDirectorReturnReason('');
-          setFeedback({
-            type: 'ok',
-            text: `✅ Giám đốc đã phê duyệt PO ${directActivePo.poNumber} (${directActivePo.partnerName}).`,
-          });
-        } else {
-          setFeedback({
-            type: 'err',
-            text: approveRes.error || 'Không thể phê duyệt PO.',
-          });
-        }
-      } else if (openedFormMode === 'DNTT' && activeDirectDntt) {
-        if (!onApprovePaymentRequestTier) {
-          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác phê duyệt ĐNTT.' });
-          return;
-        }
-        const approveRes = await onApprovePaymentRequestTier(
-          project.id,
-          activeDirectDntt.id,
-          'DIRECTOR'
-        );
-        if (approveRes.ok) {
-          setShowDirectorReturnBox(false);
-          setDirectorReturnReason('');
-          setFeedback({
-            type: 'ok',
-            text: `✅ Giám đốc đã phê duyệt ĐNTT ${activeDirectDntt.requestNumber}.`,
-          });
-        } else {
-          setFeedback({
-            type: 'err',
-            text: approveRes.error || 'Không thể phê duyệt Phiếu ĐNTT.',
-          });
-        }
-      }
-    } finally {
-      setDirectorActionBusy(false);
-    }
-  };
-
-  const handleDirectorQuickReturn = async () => {
-    if (currentUser.role !== 'SUPER_ADMIN' || directorActionBusy) return;
-    const reason = directorReturnReason.trim();
-    if (!reason) {
-      setFeedback({ type: 'err', text: 'Vui lòng nhập lý do trả lại hồ sơ.' });
-      return;
-    }
-    setDirectorActionBusy(true);
-    setFeedback(null);
-    try {
-      if (openedFormMode === 'PO' && directActivePo && !directIsCreatingNew) {
-        if (!onRequestPoMissingInfo) {
-          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác trả lại PO.' });
-          return;
-        }
-        const res = await onRequestPoMissingInfo(project.id, directActivePo.id, ['OTHER'], reason);
-        if (res.ok) {
-          setShowDirectorReturnBox(false);
-          setDirectorReturnReason('');
-          setFeedback({
-            type: 'ok',
-            text: `↩️ Đã trả lại PO ${directActivePo.poNumber} kèm ghi chú chỉnh sửa.`,
-          });
-        } else {
-          setFeedback({ type: 'err', text: res.error || 'Không thể trả lại PO.' });
-        }
-      } else if (openedFormMode === 'DNTT' && activeDirectDntt) {
-        if (!onAccountantReturnPaymentRequest) {
-          setFeedback({ type: 'err', text: 'Chưa kết nối thao tác trả lại ĐNTT.' });
-          return;
-        }
-        const res = await onAccountantReturnPaymentRequest(project.id, activeDirectDntt.id, reason);
-        if (res.ok) {
-          setShowDirectorReturnBox(false);
-          setDirectorReturnReason('');
-          setFeedback({
-            type: 'ok',
-            text: `↩️ Đã trả lại Phiếu ĐNTT ${activeDirectDntt.requestNumber} kèm lý do.`,
-          });
-        } else {
-          setFeedback({ type: 'err', text: res.error || 'Không thể trả lại Phiếu ĐNTT.' });
-        }
-      }
-    } finally {
-      setDirectorActionBusy(false);
-    }
-  };
 
   const handleAcceptIncomingRequest = (req: (typeof incomingPoRequests)[number]) => {
     setShowFullListView(false);
@@ -2353,7 +2212,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       poGridDisplayCards: orderedCards,
       vendorGlowPaletteByKey: glowMap,
     };
-  }, [activeNonCancelledPos, visualMergeGroups, paymentRequests]);
+  }, [activeNonCancelledPos, visualMergeGroups, paymentRequests, rolePoAlerts.poAlertIds, currentUser.role]);
 
   const visiblePoGridDisplayCards = useMemo(() => {
     if (!onlyPendingCards) return poGridDisplayCards;
@@ -2362,9 +2221,46 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         ? cardItem.pos.some((p) => getPoCardAlertLabel(p) !== null)
         : getPoCardAlertLabel(cardItem.po) !== null
     );
-  }, [poGridDisplayCards, onlyPendingCards, paymentRequests]);
+  }, [poGridDisplayCards, onlyPendingCards, paymentRequests, rolePoAlerts.poAlertIds, currentUser.role]);
 
-  // Mobile Touch Drag-and-Drop listener (triggered from the 🧲 Kéo để gộp handle)
+  // Group visible PO cards into render blocks: any vendor with >= 2 unmerged cards gets wrapped inside ONE shared glowing dashed perimeter box
+  const visiblePoRenderBlocks = useMemo(() => {
+    type CardItem = (typeof visiblePoGridDisplayCards)[number];
+    const blocks: Array<
+      | { kind: 'SAME_VENDOR_GROUP'; vendorKey: string; items: CardItem[] }
+      | { kind: 'SINGLE_CARD'; item: CardItem }
+    > = [];
+    const seenVendor = new Set<string>();
+    const vendorItemsMap = new Map<string, CardItem[]>();
+
+    for (const item of visiblePoGridDisplayCards) {
+      if (item.normalizedVendor) {
+        const list = vendorItemsMap.get(item.normalizedVendor) ?? [];
+        list.push(item);
+        vendorItemsMap.set(item.normalizedVendor, list);
+      }
+    }
+
+    for (const item of visiblePoGridDisplayCards) {
+      const vKey = item.normalizedVendor;
+      if (vKey && (vendorItemsMap.get(vKey)?.length ?? 0) >= 2) {
+        if (seenVendor.has(vKey)) continue;
+        seenVendor.add(vKey);
+        blocks.push({
+          kind: 'SAME_VENDOR_GROUP',
+          vendorKey: vKey,
+          items: vendorItemsMap.get(vKey)!,
+        });
+      } else {
+        blocks.push({ kind: 'SINGLE_CARD', item });
+      }
+    }
+    return blocks;
+  }, [visiblePoGridDisplayCards]);
+
+  // Mobile Long-Press Touch Drag-and-Drop listener (works directly on cards inside same-vendor glowing groups)
+  const touchLongPressTimerRef = useRef<number | null>(null);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const draggingMergeCardRef = useRef(draggingMergeCard);
   draggingMergeCardRef.current = draggingMergeCard;
   const dragOverMergeCardKeyRef = useRef(dragOverMergeCardKey);
@@ -2443,7 +2339,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     };
   }, [touchDragGhost !== null]);
 
-  const startTouchMergeDrag = (
+  const scheduleTouchMergeDrag = (
     evt: React.TouchEvent,
     payload: {
       cardKey: string;
@@ -2453,14 +2349,35 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     }
   ) => {
     if (!canDragMergePo || evt.touches.length === 0) return;
-    evt.stopPropagation();
     const touch = evt.touches[0];
-    setDraggingMergeCard(payload);
-    setTouchDragGhost({
-      x: touch.clientX,
-      y: touch.clientY,
-      partnerLabel: payload.partnerLabel,
-    });
+    const startX = touch.clientX;
+    const startY = touch.clientY;
+    touchStartPosRef.current = { x: startX, y: startY };
+    if (touchLongPressTimerRef.current !== null) {
+      window.clearTimeout(touchLongPressTimerRef.current);
+    }
+    touchLongPressTimerRef.current = window.setTimeout(() => {
+      touchLongPressTimerRef.current = null;
+      setDraggingMergeCard(payload);
+      setTouchDragGhost({
+        x: startX,
+        y: startY,
+        partnerLabel: payload.partnerLabel,
+      });
+      suppressCardClickUntilRef.current = Date.now() + 600;
+    }, 260);
+  };
+
+  const cancelScheduledTouchMergeDrag = (evt?: React.TouchEvent) => {
+    if (evt && evt.touches.length > 0 && touchStartPosRef.current) {
+      const dx = Math.abs(evt.touches[0].clientX - touchStartPosRef.current.x);
+      const dy = Math.abs(evt.touches[0].clientY - touchStartPosRef.current.y);
+      if (dx < 8 && dy < 8) return;
+    }
+    if (touchLongPressTimerRef.current !== null) {
+      window.clearTimeout(touchLongPressTimerRef.current);
+      touchLongPressTimerRef.current = null;
+    }
   };
 
   return (
@@ -2733,189 +2650,180 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                    {visiblePoGridDisplayCards.map((cardItem) => {
-                      const glowPalette = cardItem.normalizedVendor
-                        ? vendorGlowPaletteByKey.get(cardItem.normalizedVendor)
-                        : undefined;
-                      const isMergeCandidate = Boolean(glowPalette);
-                      const isBeingDragged = draggingMergeCard?.cardKey === cardItem.cardKey;
-                      const isValidDropTarget = Boolean(
-                        draggingMergeCard &&
-                          draggingMergeCard.cardKey !== cardItem.cardKey &&
-                          draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
-                      );
-                      const isHoveredDropTarget =
-                        isValidDropTarget && dragOverMergeCardKey === cardItem.cardKey;
+                    {(() => {
+                      const renderPoGridCard = (
+                        cardItem: (typeof visiblePoGridDisplayCards)[number],
+                        isInsideSharedMergeFrame: boolean
+                      ) => {
+                        const glowPalette = cardItem.normalizedVendor
+                          ? vendorGlowPaletteByKey.get(cardItem.normalizedVendor)
+                          : undefined;
+                        const isMergeCandidate = isInsideSharedMergeFrame || Boolean(glowPalette);
+                        const isBeingDragged = draggingMergeCard?.cardKey === cardItem.cardKey;
+                        const isValidDropTarget = Boolean(
+                          draggingMergeCard &&
+                            draggingMergeCard.cardKey !== cardItem.cardKey &&
+                            draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                        );
+                        const isHoveredDropTarget =
+                          isValidDropTarget && dragOverMergeCardKey === cardItem.cardKey;
 
-                      const cardPoIds =
-                        cardItem.kind === 'MERGED_GROUP'
-                          ? cardItem.pos.map((p) => p.id)
-                          : [cardItem.po.id];
-                      const cardPartnerLabel =
-                        cardItem.kind === 'MERGED_GROUP'
-                          ? cardItem.pos[0].partnerName
-                          : cardItem.po.partnerName;
+                        const cardPoIds =
+                          cardItem.kind === 'MERGED_GROUP'
+                            ? cardItem.pos.map((p) => p.id)
+                            : [cardItem.po.id];
+                        const cardPartnerLabel =
+                          cardItem.kind === 'MERGED_GROUP'
+                            ? cardItem.pos[0].partnerName
+                            : cardItem.po.partnerName;
 
-                      const dragHandlers =
-                        canDragMergePo && isMergeCandidate
-                          ? {
-                              draggable: true,
-                              onDragStart: (e: React.DragEvent<HTMLElement>) => {
-                                e.dataTransfer.effectAllowed = 'move';
-                                e.dataTransfer.setData('text/plain', cardItem.cardKey);
-                                setDraggingMergeCard({
-                                  cardKey: cardItem.cardKey,
-                                  normalizedVendor: cardItem.normalizedVendor,
-                                  poIds: cardPoIds,
-                                  partnerLabel: cardPartnerLabel,
-                                });
-                              },
-                              onDragOver: (e: React.DragEvent<HTMLElement>) => {
-                                if (
-                                  draggingMergeCard &&
-                                  draggingMergeCard.cardKey !== cardItem.cardKey &&
-                                  draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
-                                ) {
-                                  e.preventDefault();
-                                  e.dataTransfer.dropEffect = 'move';
-                                  if (dragOverMergeCardKey !== cardItem.cardKey) {
-                                    setDragOverMergeCardKey(cardItem.cardKey);
+                        const dragHandlers =
+                          canDragMergePo && isMergeCandidate
+                            ? {
+                                draggable: true,
+                                onDragStart: (e: React.DragEvent<HTMLElement>) => {
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', cardItem.cardKey);
+                                  setDraggingMergeCard({
+                                    cardKey: cardItem.cardKey,
+                                    normalizedVendor: cardItem.normalizedVendor,
+                                    poIds: cardPoIds,
+                                    partnerLabel: cardPartnerLabel,
+                                  });
+                                },
+                                onDragOver: (e: React.DragEvent<HTMLElement>) => {
+                                  if (
+                                    draggingMergeCard &&
+                                    draggingMergeCard.cardKey !== cardItem.cardKey &&
+                                    draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                                  ) {
+                                    e.preventDefault();
+                                    e.dataTransfer.dropEffect = 'move';
+                                    if (dragOverMergeCardKey !== cardItem.cardKey) {
+                                      setDragOverMergeCardKey(cardItem.cardKey);
+                                    }
                                   }
-                                }
-                              },
-                              onDragLeave: (e: React.DragEvent<HTMLElement>) => {
-                                if (
-                                  dragOverMergeCardKey === cardItem.cardKey &&
-                                  !e.currentTarget.contains(e.relatedTarget as Node | null)
-                                ) {
-                                  setDragOverMergeCardKey(null);
-                                }
-                              },
-                              onDrop: (e: React.DragEvent<HTMLElement>) => {
-                                if (
-                                  draggingMergeCard &&
-                                  draggingMergeCard.cardKey !== cardItem.cardKey &&
-                                  draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
-                                ) {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  handleMergePoSets(
-                                    draggingMergeCard.poIds,
-                                    cardPoIds,
-                                    cardItem.normalizedVendor
-                                  );
-                                  suppressCardClickUntilRef.current = Date.now() + 300;
+                                },
+                                onDragLeave: (e: React.DragEvent<HTMLElement>) => {
+                                  if (
+                                    dragOverMergeCardKey === cardItem.cardKey &&
+                                    !e.currentTarget.contains(e.relatedTarget as Node | null)
+                                  ) {
+                                    setDragOverMergeCardKey(null);
+                                  }
+                                },
+                                onDrop: (e: React.DragEvent<HTMLElement>) => {
+                                  if (
+                                    draggingMergeCard &&
+                                    draggingMergeCard.cardKey !== cardItem.cardKey &&
+                                    draggingMergeCard.normalizedVendor === cardItem.normalizedVendor
+                                  ) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleMergePoSets(
+                                      draggingMergeCard.poIds,
+                                      cardPoIds,
+                                      cardItem.normalizedVendor
+                                    );
+                                    suppressCardClickUntilRef.current = Date.now() + 300;
+                                    setDraggingMergeCard(null);
+                                    setDragOverMergeCardKey(null);
+                                  }
+                                },
+                                onDragEnd: () => {
                                   setDraggingMergeCard(null);
                                   setDragOverMergeCardKey(null);
-                                }
-                              },
-                              onDragEnd: () => {
-                                setDraggingMergeCard(null);
-                                setDragOverMergeCardKey(null);
-                              },
-                            }
-                          : {};
+                                },
+                                onTouchStart: (e: React.TouchEvent<HTMLElement>) =>
+                                  scheduleTouchMergeDrag(e, {
+                                    cardKey: cardItem.cardKey,
+                                    normalizedVendor: cardItem.normalizedVendor,
+                                    poIds: cardPoIds,
+                                    partnerLabel: cardPartnerLabel,
+                                  }),
+                                onTouchMove: (e: React.TouchEvent<HTMLElement>) =>
+                                  cancelScheduledTouchMergeDrag(e),
+                                onTouchEnd: () => cancelScheduledTouchMergeDrag(),
+                                onTouchCancel: () => cancelScheduledTouchMergeDrag(),
+                              }
+                            : {};
 
-                      const openSinglePoForm = (targetPo: PurchaseOrder) => {
-                        if (Date.now() < suppressCardClickUntilRef.current) return;
-                        setDirectIsCreatingNew(false);
-                        setDirectPrefillContractor(null);
-                        setDirectPrefillProposal(null);
-                        setDirectSelectedPoId(targetPo.id);
-                        setDirectSelectedDnttId(null);
-                        setOpenedFormMode('PO');
-                      };
+                        const openSinglePoForm = (targetPo: PurchaseOrder) => {
+                          if (Date.now() < suppressCardClickUntilRef.current) return;
+                          setDirectIsCreatingNew(false);
+                          setDirectPrefillContractor(null);
+                          setDirectPrefillProposal(null);
+                          setDirectSelectedPoId(targetPo.id);
+                          setDirectSelectedDnttId(null);
+                          setOpenedFormMode('PO');
+                        };
 
-                      // ── CASE 1: MERGED HORIZONTAL SPLIT CARD (PO GỐC + PO PHỤ 1, PO PHỤ 2...) ──
-                      if (cardItem.kind === 'MERGED_GROUP') {
-                        const groupPos = cardItem.pos;
-                        const rootPo = groupPos[0];
-                        const groupCombinedTotal = groupPos.reduce(
-                          (acc, p) => acc + getPoCardFinancials(p).totalAmount,
-                          0
-                        );
-                        const groupCombinedInstallments = groupPos.reduce(
-                          (acc, p) =>
-                            acc +
-                            Math.max(
-                              1,
-                              (p.installments ?? []).length ||
-                                paymentRequests.filter((pr) => pr.poId === p.id).length
-                            ),
-                          0
-                        );
+                        // ── CASE 1: MERGED HORIZONTAL SPLIT CARD (PO GỐC + PO PHỤ 1, PO PHỤ 2...) ──
+                        if (cardItem.kind === 'MERGED_GROUP') {
+                          const groupPos = cardItem.pos;
+                          const rootPo = groupPos[0];
+                          const groupCombinedTotal = groupPos.reduce(
+                            (acc, p) => acc + getPoCardFinancials(p).totalAmount,
+                            0
+                          );
+                          const groupCombinedInstallments = groupPos.reduce(
+                            (acc, p) =>
+                              acc +
+                              Math.max(
+                                1,
+                                (p.installments ?? []).length ||
+                                  paymentRequests.filter((pr) => pr.poId === p.id).length
+                              ),
+                            0
+                          );
 
-                        const groupAlertLabel =
-                          groupPos.map((p) => getPoCardAlertLabel(p)).find((lbl) => lbl !== null) ??
-                          null;
+                          const groupAlertLabel =
+                            groupPos.map((p) => getPoCardAlertLabel(p)).find((lbl) => lbl !== null) ??
+                            null;
 
-                        return (
-                          <div
-                            key={cardItem.cardKey}
-                            data-testid={`po-merged-split-card-${cardItem.groupId}`}
-                            data-merge-card-key={cardItem.cardKey}
-                            data-merge-vendor={cardItem.normalizedVendor}
-                            {...dragHandlers}
-                            className={`relative w-full rounded-2xl shadow-xl border-2 text-white overflow-hidden transition-all bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 ${
-                              isHoveredDropTarget
-                                ? 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
-                                : isValidDropTarget
-                                ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
-                                : groupAlertLabel
-                                ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
-                                : glowPalette
-                                ? glowPalette.outerBorder
-                                : 'border-amber-400/80 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
-                            } ${isBeingDragged ? 'opacity-60 scale-[0.98]' : ''} ${
-                              canDragMergePo && isMergeCandidate
-                                ? 'cursor-grab active:cursor-grabbing'
-                                : ''
-                            }`}
-                          >
-                            {/* Synchronized pulsing border aura when another unmerged PO of same vendor exists */}
-                            {glowPalette && !isHoveredDropTarget && (
-                              <div
-                                className={`pointer-events-none absolute inset-0 rounded-2xl border-2 animate-pulse z-20 ${glowPalette.pulseBorder}`}
-                              />
-                            )}
-
-                            {/* Drop target active overlay */}
-                            {isHoveredDropTarget && (
-                              <div className="pointer-events-none absolute inset-0 z-30 bg-amber-400/20 backdrop-blur-[1px] flex items-center justify-center p-4">
-                                <span className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg border-2 border-white">
-                                  🧲 Thả vào đây để gộp thành PO PHỤ {groupPos.length}
-                                </span>
-                              </div>
-                            )}
-
-                            {/* Top Merged Header Bar */}
-                            <div className="relative z-10 px-4 py-3 bg-gradient-to-r from-slate-950/90 via-indigo-950/85 to-slate-950/90 border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 tracking-wide">
-                                    <Layers className="w-3 h-3 shrink-0" />
-                                    <span>ĐÃ GỘP {groupPos.length} PO</span>
+                          return (
+                            <div
+                              key={cardItem.cardKey}
+                              data-testid={`po-merged-split-card-${cardItem.groupId}`}
+                              data-merge-card-key={cardItem.cardKey}
+                              data-merge-vendor={cardItem.normalizedVendor}
+                              {...dragHandlers}
+                              className={`relative w-full rounded-2xl shadow-xl border-2 text-white overflow-hidden transition-all bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 ${
+                                isHoveredDropTarget
+                                  ? 'border-dashed border-amber-300 ring-4 ring-amber-400 scale-[1.02] z-20'
+                                  : isValidDropTarget
+                                  ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
+                                  : groupAlertLabel
+                                  ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
+                                  : 'border-amber-400/80 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+                              } ${isBeingDragged ? 'opacity-60 scale-[0.98]' : ''} ${
+                                canDragMergePo && isMergeCandidate
+                                  ? 'cursor-grab active:cursor-grabbing'
+                                  : ''
+                              }`}
+                            >
+                              {/* Drop target active overlay */}
+                              {isHoveredDropTarget && (
+                                <div className="pointer-events-none absolute inset-0 z-30 bg-amber-400/20 backdrop-blur-[1px] flex items-center justify-center p-4">
+                                  <span className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg border-2 border-white">
+                                    🧲 Thả vào đây để gộp thành PO PHỤ {groupPos.length}
                                   </span>
-                                  {glowPalette && (
-                                    <span
-                                      onTouchStart={(e) =>
-                                        startTouchMergeDrag(e, {
-                                          cardKey: cardItem.cardKey,
-                                          normalizedVendor: cardItem.normalizedVendor,
-                                          poIds: cardPoIds,
-                                          partnerLabel: cardPartnerLabel,
-                                        })
-                                      }
-                                      className={`touch-none inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black animate-pulse ${glowPalette.badgeClass}`}
-                                    >
-                                      <span>🧲 Kéo để gộp</span>
-                                    </span>
-                                  )}
                                 </div>
-                                <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-1 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
-                                  {rootPo.partnerName}
-                                </h3>
-                              </div>
+                              )}
+
+                              {/* Top Merged Header Bar */}
+                              <div className="relative z-10 px-4 py-3 bg-gradient-to-r from-slate-950/90 via-indigo-950/85 to-slate-950/90 border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/70 text-[10px] font-black text-amber-200 tracking-wide">
+                                      <Layers className="w-3 h-3 shrink-0" />
+                                      <span>ĐÃ GỘP {groupPos.length} PO</span>
+                                    </span>
+                                  </div>
+                                  <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-1 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
+                                    {rootPo.partnerName}
+                                  </h3>
+                                </div>
 
                               <div className="flex items-center gap-2 shrink-0">
                                 <div className="bg-gradient-to-b from-amber-300 via-yellow-400 to-amber-500 border-2 border-amber-200 shadow-[0_3px_0_#92400e] rounded-xl px-3 py-1.5 flex items-center gap-1.5">
@@ -3211,8 +3119,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               ? 'border-dashed border-amber-300/90 ring-2 ring-amber-400/70'
                               : poAlertLabel
                               ? 'border-rose-400 ring-2 ring-rose-500 shadow-[0_0_22px_rgba(244,63,94,0.4)]'
-                              : glowPalette
-                              ? glowPalette.outerBorder
                               : defaultBorderClass
                           } ${isBeingDragged ? 'opacity-55 scale-[0.98]' : 'hover:scale-[1.01] active:scale-[0.99]'} ${
                             canDragMergePo && isMergeCandidate
@@ -3230,13 +3136,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             </span>
                           )}
 
-                          {/* Synchronized pulsing luminous border for same-vendor unmerged POs */}
-                          {glowPalette && !isHoveredDropTarget && !poAlertLabel && (
-                            <div
-                              className={`pointer-events-none absolute inset-0 rounded-2xl border-2 animate-pulse z-20 ${glowPalette.pulseBorder}`}
-                            />
-                          )}
-
                           {/* Active Drop Target Overlay */}
                           {isHoveredDropTarget && (
                             <div className="pointer-events-none absolute inset-0 z-30 bg-amber-400/20 backdrop-blur-[1px] flex items-center justify-center p-4">
@@ -3249,7 +3148,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           {/* Glossy top sheen highlight */}
                           <div className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/12 to-transparent" />
 
-                          {/* Top Row: PO Code + Badges + Compact 🧲 Kéo để gộp pill */}
+                          {/* Top Row: PO Code + Addendum Badge */}
                           <div className={`relative z-10 space-y-1 ${poAlertLabel ? 'pt-3' : ''}`}>
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -3263,30 +3162,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                   </span>
                                 )}
                               </div>
-
-                              {glowPalette && (
-                                <span
-                                  data-testid={`po-drag-merge-badge-${item.id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onTouchStart={(e) =>
-                                    startTouchMergeDrag(e, {
-                                      cardKey: cardItem.cardKey,
-                                      normalizedVendor: cardItem.normalizedVendor,
-                                      poIds: cardPoIds,
-                                      partnerLabel: cardPartnerLabel,
-                                    })
-                                  }
-                                  title={
-                                    canDragMergePo
-                                      ? 'Kéo thẻ này thả chồng lên thẻ cùng Nhà cung cấp để gộp'
-                                      : 'Có nhiều PO cùng Nhà cung cấp'
-                                  }
-                                  className={`touch-none inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-black tracking-tight shrink-0 whitespace-nowrap animate-pulse ${glowPalette.badgeClass}`}
-                                >
-                                  {canDragMergePo && <GripVertical className="w-3 h-3 shrink-0" />}
-                                  <span>🧲 Kéo để gộp</span>
-                                </span>
-                              )}
                             </div>
                             <h3 className="text-base sm:text-lg font-black text-white leading-snug line-clamp-2 drop-shadow-[0_2px_2px_rgba(0,0,0,0.65)]">
                               {item.partnerName}
@@ -3353,7 +3228,34 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           </div>
                         </div>
                       );
-                    })}
+                      };
+
+                      return visiblePoRenderBlocks.map((block) => {
+                        if (block.kind === 'SAME_VENDOR_GROUP') {
+                          return (
+                            <div
+                              key={`same-vendor-merge-frame:${block.vendorKey}`}
+                              data-testid={`po-same-vendor-group-${block.vendorKey}`}
+                              className="col-span-full relative pt-3.5"
+                            >
+                              {/* Glowing pulsing dashed amber perimeter frame (separate layer so inner cards remain 100% crisp & non-faded) */}
+                              <div className="pointer-events-none absolute inset-0 top-2.5 rounded-3xl border-2 border-dashed border-amber-400 bg-amber-50/80 ring-4 ring-amber-400/40 animate-pulse" />
+                              {/* Prominent top-border badge */}
+                              <div className="relative z-20 flex justify-center -mt-3.5 mb-2 px-3">
+                                <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-gradient-to-r from-amber-400 via-orange-400 to-amber-500 text-slate-950 text-[11px] sm:text-xs font-black tracking-wide shadow-md border-2 border-white">
+                                  ⚡ CÙNG NHÀ CUNG CẤP · Kéo 1 thẻ chồng lên thẻ kia để gộp
+                                </span>
+                              </div>
+                              {/* Crisp un-faded inner cards */}
+                              <div className="relative z-10 grid grid-cols-1 lg:grid-cols-2 gap-4 px-3 pb-3 items-start">
+                                {block.items.map((item) => renderPoGridCard(item, true))}
+                              </div>
+                            </div>
+                          );
+                        }
+                        return renderPoGridCard(block.item, false);
+                      });
+                    })()}
 
                     {/* Floating Mobile Touch Drag Ghost Pill */}
                     {touchDragGhost && (
@@ -3824,99 +3726,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 </div>
               </div>
 
-              {/* PROMINENT DIRECTOR (SUPER_ADMIN) APPROVAL BAR FOR PENDING PO & ĐNTT */}
-              {currentUser.role === 'SUPER_ADMIN' &&
-                ((openedFormMode === 'PO' &&
-                  !directIsCreatingNew &&
-                  directActivePo &&
-                  !directActivePo.directorApproval &&
-                  directActivePo.status !== 'CANCELLED') ||
-                  (openedFormMode === 'DNTT' &&
-                    activeDirectDntt &&
-                    !activeDirectDntt.directorApproval &&
-                    activeDirectDntt.status !== 'PAID')) && (
-                  <div
-                    data-testid="director-top-approval-bar"
-                    className="no-print rounded-2xl border-2 border-emerald-500/40 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 p-3.5 sm:p-4 shadow-lg space-y-3"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                          {openedFormMode === 'PO'
-                            ? 'Phê duyệt Đơn đặt hàng (PO)'
-                            : 'Phê duyệt Đề nghị thanh toán (ĐNTT)'}
-                        </p>
-                        <p className="text-sm font-bold text-white truncate mt-0.5">
-                          {openedFormMode === 'PO' && directActivePo
-                            ? `${directActivePo.poNumber} · ${directActivePo.partnerName}`
-                            : activeDirectDntt
-                            ? `${activeDirectDntt.requestNumber} · ${activeDirectDntt.beneficiaryName || activeDirectDntt.partnerName}`
-                            : ''}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-                        <button
-                          type="button"
-                          data-testid="director-quick-approve-btn"
-                          disabled={directorActionBusy}
-                          onClick={() => void handleDirectorQuickApprove()}
-                          className="flex-1 sm:flex-none h-12 md:h-13 px-6 md:px-8 text-base font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
-                        >
-                          <span>{directorActionBusy ? 'Đang xử lý...' : '✅ Phê duyệt'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="director-quick-return-btn"
-                          disabled={directorActionBusy}
-                          onClick={() => setShowDirectorReturnBox((v) => !v)}
-                          className="flex-1 sm:flex-none h-12 md:h-13 px-6 md:px-8 text-base font-extrabold rounded-xl shadow-md flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition-all active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
-                        >
-                          <span>↩️ Trả lại</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {showDirectorReturnBox && (
-                      <div
-                        data-testid="director-return-reason-box"
-                        className="rounded-xl bg-white p-3 border border-rose-200 space-y-2.5"
-                      >
-                        <label className="block text-xs font-extrabold text-rose-800">
-                          Nhập lý do trả lại hồ sơ để bộ phận chỉnh sửa:
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={directorReturnReason}
-                          onChange={(e) => setDirectorReturnReason(e.target.value)}
-                          placeholder="Ví dụ: Cần bổ sung báo giá, điều chỉnh đơn giá hoặc điều khoản thanh toán..."
-                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-rose-500 focus:outline-none"
-                        />
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowDirectorReturnBox(false);
-                              setDirectorReturnReason('');
-                            }}
-                            className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                          >
-                            Hủy
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="director-confirm-return-btn"
-                            disabled={directorActionBusy}
-                            onClick={() => void handleDirectorQuickReturn()}
-                            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                          >
-                            {directorActionBusy ? 'Đang gửi...' : 'Xác nhận trả lại'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
               {/* TAB 1 FORM: Direct Inline-Editable Official Nikkoh PO A4 Form */}
               {openedFormMode === 'PO' && (
                 <EditablePoA4Sheet
@@ -3928,7 +3737,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   users={users}
                   partnerDirectory={partnerDirectory}
                   companyLogoUrl={companyLogoUrl}
-                  canEdit={canStrictEditOrDeletePo || canManage}
+                  canEdit={currentUser.role === 'SUPER_ADMIN' || canStrictEditOrDeletePo || canManage}
                   onSavePo={async (payload) => {
                     if (!onUpsertPurchaseOrder) {
                       return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
@@ -3983,7 +3792,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setDirectSelectedPoId(poId);
                   }}
                   currentUser={currentUser}
-                  canManage={canStrictEditOrDeletePo || canManage}
+                  canManage={currentUser.role === 'SUPER_ADMIN' || canStrictEditOrDeletePo || canManage}
                   onSaveContract={async (poId, updates) => {
                     if (!onUpdateLinkedContract) {
                       return { ok: false, error: 'Chưa kết nối thao tác lưu Hợp đồng.' };
@@ -4099,9 +3908,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       currentUser={currentUser}
                       users={users}
                       companyLogoUrl={companyLogoUrl}
-                      canEdit={canEditDntt || canStrictEditOrDeletePo}
+                      canEdit={currentUser.role === 'SUPER_ADMIN' || canEditDntt || canStrictEditOrDeletePo}
                       embedded
-                      defaultEditMode={canEditDntt || canStrictEditOrDeletePo}
+                      defaultEditMode={false}
                       siblingPaymentRequests={directPoDntts}
                       onSelectSiblingRequest={(reqId) => setDirectSelectedDnttId(reqId)}
                       onClose={handleCloseOpenedForm}
