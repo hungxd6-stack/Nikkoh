@@ -60,6 +60,10 @@ import { syncProjectToSupabase } from '../../services/nikkohStore';
 import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
 import { uploadFileToNikkohStorage, type StorageFolder } from '../../services/storageService';
 import { extractQuotationFromFile } from '../../services/quotationOcrService';
+import {
+  loadProjectBankReceiptLedger,
+  type BankReceiptLedgerRecord,
+} from '../../features/bank-receipt-import/receiptReconciler';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canApproveSiteAdvance,
@@ -2108,6 +2112,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [isSavingLiquidation, setIsSavingLiquidation] = useState(false);
   const contractDocFileInputRef = useRef<HTMLInputElement | null>(null);
   const liquidationUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [bankReceiptLedger, setBankReceiptLedger] = useState<BankReceiptLedgerRecord[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -2121,6 +2126,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     } catch {
       setContractDocVault({});
     }
+    void loadProjectBankReceiptLedger(project.id).then((list) => {
+      if (active) setBankReceiptLedger(list);
+    });
     if (isSupabaseConfigured && supabase && project.id) {
       void (async () => {
         try {
@@ -2148,6 +2156,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             } catch {
               // ignore storage quota warning
             }
+          }
+          const remoteBankRefs = header?._bankReceiptRefs;
+          if (Array.isArray(remoteBankRefs)) {
+            setBankReceiptLedger(remoteBankRefs as BankReceiptLedgerRecord[]);
           }
         } catch {
           // graceful fallback to local cache
@@ -3424,6 +3436,84 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 </div>
               </div>
             )}
+
+          {/* CẢNH BÁO ĐÃ CHI QUA BIÊN LAI NGÂN HÀNG NHƯNG THIẾU PO / HĐ / ĐNTT */}
+          {openedFormMode === 'NONE' &&
+            (() => {
+              const missingDocReceipts = bankReceiptLedger.filter(
+                (rec) => Array.isArray(rec.missingDocs) && rec.missingDocs.length > 0
+              );
+              if (missingDocReceipts.length === 0) return null;
+              return (
+                <div
+                  data-testid="po-missing-docs-bank-receipt-banner"
+                  className="no-print mb-3 rounded-2xl border-2 border-rose-300 bg-rose-50/95 p-3.5 shadow-sm space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-rose-900">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>
+                        ⚠️ Đã chi — Thiếu PO / HĐ / ĐNTT ({missingDocReceipts.length} khoản chuyển khoản ngân hàng)
+                      </span>
+                    </div>
+                    {canStrictEditOrDeletePo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFullListView(false);
+                          setThreeTabMode('PO');
+                          setDirectIsCreatingNew(true);
+                          setDirectPrefillContractor(null);
+                          setDirectPrefillProposal(null);
+                          setDirectSelectedPoId(null);
+                          setOpenedFormMode('PO');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tạo PO bổ sung</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {missingDocReceipts.slice(0, 6).map((rec) => (
+                      <div
+                        key={rec.referenceCode || rec.confirmedAt}
+                        className="rounded-xl border border-rose-200 bg-white px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">
+                            {rec.recipientName || 'Chưa rõ người nhận'} ·{' '}
+                            <span className="text-rose-700 tabular-nums">
+                              {formatVND(rec.amount)}
+                            </span>
+                          </div>
+                          <div className="text-slate-600 truncate">
+                            Mã FT: <span className="font-mono font-semibold">{rec.referenceCode}</span>{' '}
+                            · {formatDateVN(rec.transactionDate)} ·{' '}
+                            <span className="text-rose-700 font-bold">
+                              Thiếu {rec.missingDocs.join(' / ')}
+                            </span>
+                          </div>
+                        </div>
+                        {rec.receiptUrl && (
+                          <a
+                            href={rec.receiptUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold"
+                            title="Mở ảnh biên lai ngân hàng"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Biên lai</span>
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* ==================================================================== */}
           {/* MODE A: GAME UI GRADIENT BANNER CARDS (DEFAULT VIEW — ẨN FORM GIẤY)  */}

@@ -137,6 +137,7 @@ import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray'
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { RowActionMenu, type RowActionItem } from '../RowActionMenu';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
+import { ProjectBankReceiptDropzone } from '../../features/bank-receipt-import/ProjectBankReceiptDropzone';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import {
   collectPoRowAuditLogs,
@@ -1973,6 +1974,19 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* KHU VỰC KÉO THẢ & ĐỐI SOÁT BIÊN LAI CHUYỂN KHOẢN NGÂN HÀNG */}
+      <ProjectBankReceiptDropzone
+        project={project}
+        allProjects={allProjects && allProjects.length > 0 ? allProjects : [project]}
+        currentUser={currentUser}
+        onAddExpense={onAddExpense}
+        onKt02AddInstallment={onKt02AddInstallment}
+        onKt02AccountantUpsert={onKt02AccountantUpsert}
+        onJumpToPurchaseOrdersTab={
+          onJumpToPurchaseOrdersTab ? () => onJumpToPurchaseOrdersTab() : undefined
+        }
+      />
+
       {/* TOP HEADER BAR + 4 SUMMARY KPI CARDS */}
       <div
         id="alert-target-kt02-summary"
