@@ -156,11 +156,16 @@ export function isDnttSubmittedForApproval(
   return isDnttPurchasingSigned(req);
 }
 
-/** Kiểm tra Phiếu ĐNTT đã có chữ ký xác nhận của Phòng Kế toán chưa (`dnttAccountantSigned`). */
+/** Kiểm tra Phiếu ĐNTT đã có chữ ký / xác nhận hồ sơ của Phòng Kế toán chưa (`dnttAccountantSigned`). */
 export function isDnttAccountantSigned(
-  req: Pick<PaymentRequest, 'accountantApproval'> | null | undefined
+  req:
+    | (Pick<PaymentRequest, 'accountantApproval'> & {
+        accountantApprovedForPrint?: boolean;
+      })
+    | null
+    | undefined
 ): boolean {
-  return Boolean(req?.accountantApproval);
+  return Boolean(req?.accountantApproval || req?.accountantApprovedForPrint);
 }
 
 /** Kiểm tra Phiếu ĐNTT đã được Giám đốc ký duyệt & đóng dấu đỏ APPROVED chưa (`dnttDirectorApproved`). */
@@ -176,10 +181,10 @@ export function isDnttDirectorApproved(
  */
 export function canAccountantSignDnttNow(
   req:
-    | Pick<
+    | (Pick<
         PaymentRequest,
         'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
-      >
+      > & { accountantApprovedForPrint?: boolean })
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -187,7 +192,7 @@ export function canAccountantSignDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveDnttAsAccountant(user)) return false;
-  if (req.status === 'PAID') return false;
+  if (req.status === 'DRAFT' || req.status === 'PAID') return false;
   if (!isDnttPurchasingSigned(req)) return false;
   if (isDnttAccountantSigned(req)) return false;
   if (isDnttDirectorApproved(req)) return false;
@@ -195,19 +200,19 @@ export function canAccountantSignDnttNow(
 }
 
 /**
- * Chặng 2 — Bước 2C: Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt ĐNTT (APPROVED)` trên Phiếu ĐNTT:
- * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`) hoặc đã có `directorApproval`.
- * - Đối với phiếu chưa thanh toán: CHỈ mở cho Giám đốc (`SUPER_ADMIN`) khi đã có ĐỦ CẢ 2 chữ ký:
- *   `dnttPurchasingSigned === true` VÀ `dnttAccountantSigned === true`.
- * - Đối với phiếu ĐÃ thanh toán (`status === 'PAID'`) nhưng chưa có `directorApproval`:
- *   vẫn mở để Giám đốc đóng dấu đỏ `APPROVED` bổ sung mà vẫn giữ nguyên dấu `ĐÃ THANH TOÁN`.
+ * Chặng 2 — Bước 2C: Khóa chặt điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt ĐNTT (APPROVED)`:
+ * - CHỈ trả về `true` khi:
+ *   1. `user.role === 'SUPER_ADMIN'` (Giám đốc)
+ *   2. Phiếu đã lưu (`!isUnsavedDraft`) và KHÔNG ở trạng thái `DRAFT`
+ *   3. Chưa có `directorApproval`
+ *   4. Purchasing đã ký (`isDnttPurchasingSigned`) VÀ Kế toán đã kiểm tra/ký xác nhận (`accountantApproval || accountantApprovedForPrint`).
  */
 export function canDirectorApproveDnttNow(
   req:
-    | Pick<
+    | (Pick<
         PaymentRequest,
         'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
-      >
+      > & { accountantApprovedForPrint?: boolean })
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -217,7 +222,6 @@ export function canDirectorApproveDnttNow(
   if (!canApproveAsDirector(user)) return false;
   if (req.status === 'DRAFT') return false;
   if (isDnttDirectorApproved(req)) return false;
-  if (req.status === 'PAID') return true;
   return isDnttPurchasingSigned(req) && isDnttAccountantSigned(req);
 }
 
@@ -231,10 +235,10 @@ export function canDirectorApproveDnttNow(
  */
 export function canAccountantConfirmDnttPaidNow(
   req:
-    | Pick<
+    | (Pick<
         PaymentRequest,
         'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
-      >
+      > & { accountantApprovedForPrint?: boolean })
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -243,7 +247,7 @@ export function canAccountantConfirmDnttPaidNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user || !project) return false;
   if (!canConfirmPaymentRequestPaid(user, project)) return false;
-  if (req.status === 'PAID') return false;
+  if (req.status === 'DRAFT' || req.status === 'PAID') return false;
   return (
     isDnttPurchasingSigned(req) &&
     isDnttAccountantSigned(req) &&

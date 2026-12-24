@@ -490,6 +490,18 @@ export interface CalculateProjectFinancialsOptions {
   kt02EntriesOverride?: Kt02Entry[];
 }
 
+export interface ProjectCostBreakdownItem {
+  id: string;
+  bucket: CostAccountingBucket;
+  sourceBadge: string;
+  title: string;
+  subtitle?: string;
+  grossAmount: number;
+  vatDeducted: number;
+  netAmount: number;
+  taxNote?: string;
+}
+
 export interface ProjectFinancialsSummary {
   /** Tổng Giá trị Quyết toán CĐT cuối cùng (hoặc Giá trị HĐ CĐT + Phát sinh CĐT) */
   effectiveContractValue: number;
@@ -497,6 +509,12 @@ export interface ProjectFinancialsSummary {
   initialBudget: number;
   /** True nếu dự án đã hoàn thành / bàn giao / chốt quyết toán */
   isCompleted: boolean;
+  /** True nếu vẫn còn công nợ PO / HĐ / Tổ thợ chưa thanh toán hết */
+  hasPendingPoPayables: boolean;
+  /** True nếu vẫn còn Tạm ứng công trường đã xuất quỹ nhưng chưa hoàn ứng tất toán */
+  hasOpenSiteAdvances: boolean;
+  /** True CHỈ khi KHÔNG còn công nợ PO chưa trả VÀ KHÔNG còn tạm ứng công trường chưa hoàn ứng */
+  isProfitFinalized: boolean;
 
   // --- Nhóm 1: PO / Hợp đồng / Tổ thợ (từ purchaseOrders & bảng KT-02 hợp lệ) ---
   group1PoActualPaid: number;
@@ -556,10 +574,12 @@ export interface ProjectFinancialsSummary {
   netProjectedPayable: number;
   /** Tổng Cam Kết Chi thuần (Chưa VAT đầu vào) */
   netCommittedSpend: number;
-  /** Tổng chi phí thuần áp dụng tính Lợi nhuận (= netActualSpent nếu đã kết thúc, ngược lại netCommittedSpend) */
+  /** Tổng chi phí thuần áp dụng tính Lợi nhuận (luôn bằng netCommittedSpend — không bỏ sót công nợ PO chưa trả) */
   netEffectiveTotalCost: number;
   /** Tổng thuế VAT đầu vào được khấu trừ (đã loại trừ khỏi chi phí tính lợi nhuận) */
   inputVatDeducted: number;
+  /** Bảng kê chi tiết từng khoản chi thực tế/cam kết tạo nên 3 nhóm chi phí thuần (khớp 100% từng đồng) */
+  costBreakdownItems: ProjectCostBreakdownItem[];
 
   /** Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp (Chưa VAT) */
   grossProfit: number;
@@ -572,7 +592,7 @@ export interface ProjectFinancialsSummary {
   /** Lợi nhuận Ròng Sau Thuế = EBT - Thuế TNDN tạm tính (có dấu, âm nếu dự án lỗ) */
   netProfitAfterTax: number;
 
-  /** Tổng chi phí Gross áp dụng (dòng tiền bao gồm VAT) */
+  /** Tổng chi phí Gross áp dụng (dòng tiền bao gồm VAT — luôn bằng totalCommittedSpend) */
   effectiveTotalCost: number;
   /** Lợi nhuận ròng sau thuế có dấu (= netProfitAfterTax) */
   rawNetProfit: number;
@@ -632,6 +652,7 @@ export function calculateProjectFinancials(
 
   let group2SiteAdvancesOpenPaid = 0;
   let group2SiteAdvancesSettledPaid = 0;
+  const costBreakdownItems: ProjectCostBreakdownItem[] = [];
 
   for (const adv of allAdvances) {
     if (adv.linkedExpenseId) advanceLinkedExpenseIds.add(adv.linkedExpenseId);
@@ -646,17 +667,40 @@ export function calculateProjectFinancials(
       advanceKt02Ids.add(adv.sourceKt02EntryId);
     }
 
+    let advAmount = 0;
+    let advStatusLabel = '';
     if (adv.status === 'DISBURSED_OPEN' || adv.status === 'SETTLEMENT_SUBMITTED') {
       const disbursed = Math.max(0, Math.round(Number(adv.disbursedAmount) || 0));
       if (adv.status === 'SETTLEMENT_SUBMITTED' && adv.reconciliationAction === 'OVERAGE_PM_APPROVED') {
         const recon = computeAdvanceReconciliation(adv, project);
-        group2SiteAdvancesOpenPaid += Math.max(disbursed, Math.round(recon.totalActualSpent));
+        advAmount = Math.max(disbursed, Math.round(recon.totalActualSpent));
       } else {
-        group2SiteAdvancesOpenPaid += disbursed;
+        advAmount = disbursed;
       }
+      group2SiteAdvancesOpenPaid += advAmount;
+      advStatusLabel =
+        adv.status === 'SETTLEMENT_SUBMITTED'
+          ? 'Đang chờ duyệt hoàn ứng'
+          : 'Đang tạm ứng (chưa hoàn ứng)';
     } else if (adv.status === 'SETTLED') {
       const recon = computeAdvanceReconciliation(adv, project);
-      group2SiteAdvancesSettledPaid += Math.max(0, Math.round(recon.totalActualSpent));
+      advAmount = Math.max(0, Math.round(recon.totalActualSpent));
+      group2SiteAdvancesSettledPaid += advAmount;
+      advStatusLabel = 'Đã hoàn ứng tất toán';
+    }
+
+    if (advAmount > 0) {
+      costBreakdownItems.push({
+        id: `adv-${adv.id}`,
+        bucket: 'DIRECT_CONSTRUCTION',
+        sourceBadge: adv.code || 'Tạm ứng CT',
+        title: (adv.description || adv.note || '').trim() || 'Tạm ứng chi công trường',
+        subtitle: `${adv.createdByName ? `Người đề nghị: ${adv.createdByName} · ` : ''}${advStatusLabel}`,
+        grossAmount: advAmount,
+        vatDeducted: 0,
+        netAmount: advAmount,
+        taxNote: 'Không khấu trừ VAT',
+      });
     }
   }
 
@@ -711,7 +755,10 @@ export function calculateProjectFinancials(
   netCommittedSpend += group2SiteAdvancesPaid;
   addToBucket('DIRECT_CONSTRUCTION', group2SiteAdvancesPaid);
 
+  const vndNumFmt = new Intl.NumberFormat('vi-VN');
+
   // Duyệt từng dòng KT-02 hợp lệ để loại trừ VAT đầu vào chính xác theo thuế suất của dòng/PO
+  // LUÔN dùng `committedStripped` (Thực chi + Công nợ PO còn phải trả), tuyệt đối không bỏ sót công nợ chưa thanh toán ngay cả khi dự án COMPLETED.
   for (const entry of activeKt02Entries) {
     const linkedPo = resolveLinkedPoForKt02Entry(entry, project);
     const metrics = computeKt02RowMetrics(entry, linkedPo);
@@ -723,16 +770,42 @@ export function calculateProjectFinancials(
 
     netActualSpent += paidStripped.netAmount;
     netCommittedSpend += committedStripped.netAmount;
-
-    const effectiveStripped = isCompleted ? paidStripped : committedStripped;
-    inputVatDeducted += effectiveStripped.inputVatAmount;
+    inputVatDeducted += committedStripped.inputVatAmount;
 
     const bucket = classifyCostAccountingBucket(
       entry.category,
       `${entry.vendorName || ''} ${entry.workScope || ''} ${entry.note || ''}`,
       1
     );
-    addToBucket(bucket, effectiveStripped.netAmount);
+    addToBucket(bucket, committedStripped.netAmount);
+
+    const committedGross = Math.max(0, Math.round(metrics.effectiveBaseline));
+    if (committedStripped.netAmount > 0 || committedGross > 0) {
+      const poBadge = linkedPo?.poNumber
+        ? `${linkedPo.poNumber}${linkedPo.revision > 0 ? `-R${linkedPo.revision}` : ''}`
+        : 'KT-02';
+      const remainingPo = Math.max(0, committedGross - Math.round(metrics.paidTotal));
+      const scopeText = (entry.workScope || linkedPo?.workScope || '').trim() || 'Gói PO / KT-02';
+      costBreakdownItems.push({
+        id: `kt02-${entry.id}`,
+        bucket,
+        sourceBadge: poBadge,
+        title: entry.vendorName || linkedPo?.partnerName || 'Nhà cung cấp / Thầu phụ',
+        subtitle:
+          remainingPo > 0
+            ? `${scopeText} · Còn phải trả: ${vndNumFmt.format(remainingPo)} đ`
+            : `${scopeText} · Đã thanh toán đủ`,
+        grossAmount: committedGross,
+        vatDeducted: committedStripped.inputVatAmount,
+        netAmount: committedStripped.netAmount,
+        taxNote:
+          tncnPct > 0
+            ? `TNCN ${tncnPct}% (Không khấu trừ VAT)`
+            : vatPct > 0
+            ? `VAT ${vatPct}%`
+            : 'Không VAT',
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -780,6 +853,30 @@ export function calculateProjectFinancials(
       sourceGroup
     );
     addToBucket(bucket, stripped.netAmount);
+
+    if (stripped.netAmount > 0) {
+      costBreakdownItems.push({
+        id: `exp-${exp.id}`,
+        bucket,
+        sourceBadge:
+          sourceGroup === 4
+            ? 'Thuế & Phí HĐ'
+            : sourceGroup === 2
+            ? 'Hoàn ứng'
+            : 'Chi phí ngoài',
+        title: (exp.description || exp.note || '').trim() || 'Khoản chi dự án',
+        subtitle: String(exp.category || 'Chi phí phát sinh / nội bộ'),
+        grossAmount: amountAfterTax,
+        vatDeducted: stripped.inputVatAmount,
+        netAmount: stripped.netAmount,
+        taxNote:
+          tncnPct > 0
+            ? `TNCN ${tncnPct}%`
+            : vatPct > 0
+            ? `VAT ${vatPct}%`
+            : 'Không VAT',
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -797,11 +894,17 @@ export function calculateProjectFinancials(
   // Công thức đối trừ tổng thể bắt buộc: Dự chi = Math.max(0, Tổng Cam Kết Chi Dự Án - Thực chi)
   // Đảm bảo tuyệt đối Thực chi + Dự chi === Tổng Cam Kết Chi Dự Án, không bao giờ cộng thừa
   const totalProjectedPayable = Math.max(0, totalCommittedSpend - totalActualSpent);
-  const effectiveTotalCost = isCompleted ? totalActualSpent : totalCommittedSpend;
+  // LUÔN hạch toán trên Tổng Cam Kết Chi (không bỏ sót công nợ PO chưa trả ngay cả khi dự án COMPLETED)
+  const effectiveTotalCost = totalCommittedSpend;
 
   const netProjectedPayable = Math.max(0, netCommittedSpend - netActualSpent);
   const netEffectiveTotalCost =
     netDirectConstructionCost + netFinancialCost + netManagementAndSalesCost;
+
+  // Trạng thái Lợi nhuận: Tạm tính (còn công nợ PO hoặc còn tạm ứng công trường chưa hoàn ứng) vs Thực tế (cả 2 = 0)
+  const hasPendingPoPayables = group1PoProjectedPayable > 0;
+  const hasOpenSiteAdvances = group2SiteAdvancesOpenPaid > 0;
+  const isProfitFinalized = !hasPendingPoPayables && !hasOpenSiteAdvances;
 
   // 1. Lợi nhuận gộp = Doanh thu thuần (Chưa VAT) - Giá vốn thi công trực tiếp (Chưa VAT)
   const grossProfit = netRevenue - netDirectConstructionCost;
@@ -822,6 +925,9 @@ export function calculateProjectFinancials(
     effectiveContractValue,
     initialBudget,
     isCompleted,
+    hasPendingPoPayables,
+    hasOpenSiteAdvances,
+    isProfitFinalized,
     group1PoActualPaid,
     group1PoCommitted,
     group1PoProjectedPayable,
@@ -851,6 +957,7 @@ export function calculateProjectFinancials(
     netCommittedSpend,
     netEffectiveTotalCost,
     inputVatDeducted,
+    costBreakdownItems,
     grossProfit,
     profitBeforeTax,
     corporateTaxRate,
