@@ -151,8 +151,12 @@ import {
   type SubmitSiteAdvanceSettlementPayload,
 } from '../../utils/siteSupervisorWorkflow';
 
-const PO_VISUAL_MERGE_STORAGE_PREFIX = 'nikkoh_po_visual_merge_groups_v1:';
 const PO_VISUAL_MERGE_SYNC_EVENT = 'nikkoh:po-visual-merge-updated';
+const OPTIMISTIC_PO_MERGE_MEMORY_KEY = '__nikkohOptimisticPoMergeGroups__';
+
+type PurchaseOrderWithMerge = PurchaseOrder & {
+  mergedGroupId?: string | null;
+};
 
 interface PoVisualMergeGroup {
   id: string;
@@ -161,24 +165,39 @@ interface PoVisualMergeGroup {
   updatedAt: string;
 }
 
-function loadPoVisualMergeGroups(projectId: string): PoVisualMergeGroup[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(`${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (g): g is PoVisualMergeGroup =>
-        Boolean(g) &&
-        typeof g.id === 'string' &&
-        typeof g.normalizedVendor === 'string' &&
-        Array.isArray(g.memberPoIds) &&
-        g.memberPoIds.length >= 2
-    );
-  } catch {
-    return [];
+function getOptimisticPoMergeCache(): Record<string, PoVisualMergeGroup[]> {
+  const g = globalThis as unknown as Record<string, Record<string, PoVisualMergeGroup[]> | undefined>;
+  if (!g[OPTIMISTIC_PO_MERGE_MEMORY_KEY]) {
+    g[OPTIMISTIC_PO_MERGE_MEMORY_KEY] = {};
   }
+  return g[OPTIMISTIC_PO_MERGE_MEMORY_KEY]!;
+}
+
+function derivePoMergeGroupsFromPurchaseOrders(
+  purchaseOrders: PurchaseOrder[] | undefined
+): PoVisualMergeGroup[] {
+  const byGroupId = new Map<string, PurchaseOrder[]>();
+  for (const po of purchaseOrders ?? []) {
+    if (po.status === 'CANCELLED') continue;
+    const rawGroupId = (po as PurchaseOrderWithMerge).mergedGroupId;
+    const gid = typeof rawGroupId === 'string' ? rawGroupId.trim() : '';
+    if (!gid) continue;
+    const list = byGroupId.get(gid) ?? [];
+    list.push(po);
+    byGroupId.set(gid, list);
+  }
+  const groups: PoVisualMergeGroup[] = [];
+  for (const [gid, members] of byGroupId.entries()) {
+    if (members.length < 2) continue;
+    const sorted = [...members].sort(comparePoChronologicalForKt02Group);
+    groups.push({
+      id: gid,
+      normalizedVendor: (sorted[0].partnerName || '').trim().toLowerCase(),
+      memberPoIds: sorted.map((m) => m.id),
+      updatedAt: sorted[sorted.length - 1].updatedAt || new Date().toISOString(),
+    });
+  }
+  return groups;
 }
 
 function comparePoChronologicalForKt02Group(
@@ -874,35 +893,48 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     kt02ActionReasonById,
   ]);
 
-  // Live sync with Drag & Drop PO Merge Groups from ProjectPurchaseOrdersTab
-  const [poVisualMergeGroups, setPoVisualMergeGroups] = useState<PoVisualMergeGroup[]>(() =>
-    loadPoVisualMergeGroups(project.id)
+  // Live sync with Drag & Drop PO Merge Groups persisted in Supabase (`po.mergedGroupId`)
+  const dbDerivedPoMergeGroups = useMemo(
+    () => derivePoMergeGroupsFromPurchaseOrders(project.purchaseOrders),
+    [project.purchaseOrders]
   );
+  const [optimisticPoMergeGroups, setOptimisticPoMergeGroups] = useState<
+    PoVisualMergeGroup[] | null
+  >(() => getOptimisticPoMergeCache()[project.id] ?? null);
   const [expandedMergedGroupIds, setExpandedMergedGroupIds] = useState<Record<string, boolean>>(
     {}
   );
 
+  const prevPoMergeSigRef = useRef<string>('');
   useEffect(() => {
-    setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+    const sig = (project.purchaseOrders ?? [])
+      .map((p) => `${p.id}:${(p as PurchaseOrderWithMerge).mergedGroupId ?? ''}`)
+      .join('|');
+    if (prevPoMergeSigRef.current && prevPoMergeSigRef.current !== sig) {
+      delete getOptimisticPoMergeCache()[project.id];
+      setOptimisticPoMergeGroups(null);
+    }
+    prevPoMergeSigRef.current = sig;
+  }, [project.id, project.purchaseOrders]);
+
+  useEffect(() => {
+    setOptimisticPoMergeGroups(getOptimisticPoMergeCache()[project.id] ?? null);
     setExpandedMergedGroupIds({});
     const handleSync = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ projectId?: string }>).detail;
-      if (!detail?.projectId || detail.projectId === project.id) {
-        setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
-      }
-    };
-    const handleStorage = (evt: StorageEvent) => {
-      if (evt.key === `${PO_VISUAL_MERGE_STORAGE_PREFIX}${project.id}`) {
-        setPoVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      const detail = (
+        evt as CustomEvent<{ projectId?: string; groups?: PoVisualMergeGroup[] }>
+      ).detail;
+      if (detail?.projectId === project.id && Array.isArray(detail.groups)) {
+        setOptimisticPoMergeGroups(detail.groups);
       }
     };
     window.addEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
-    window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
-      window.removeEventListener('storage', handleStorage);
     };
   }, [project.id]);
+
+  const poVisualMergeGroups = optimisticPoMergeGroups ?? dbDerivedPoMergeGroups;
 
   // Group KT-02 rows belonging to the same merged PO group into 1 consolidated vendor row
   // (pure display aggregation — exact sum of member rows, 0 VND drift vs table totals)

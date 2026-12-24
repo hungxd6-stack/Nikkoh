@@ -50,6 +50,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../../types/nikkoh';
+import { syncProjectToSupabase } from '../../services/nikkohStore';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canApproveSiteAdvance,
@@ -166,14 +167,27 @@ function formatShortDayMonth(iso?: string): string {
   return `${dd}/${mm}`;
 }
 
-const PO_VISUAL_MERGE_STORAGE_PREFIX = 'nikkoh_po_visual_merge_groups_v1:';
 const PO_VISUAL_MERGE_SYNC_EVENT = 'nikkoh:po-visual-merge-updated';
+
+type PurchaseOrderWithMerge = PurchaseOrder & {
+  mergedGroupId?: string | null;
+};
 
 interface PoVisualMergeGroup {
   id: string;
   normalizedVendor: string;
   memberPoIds: string[];
   updatedAt: string;
+}
+
+const OPTIMISTIC_PO_MERGE_MEMORY_KEY = '__nikkohOptimisticPoMergeGroups__';
+
+function getOptimisticPoMergeCache(): Record<string, PoVisualMergeGroup[]> {
+  const g = globalThis as unknown as Record<string, Record<string, PoVisualMergeGroup[]> | undefined>;
+  if (!g[OPTIMISTIC_PO_MERGE_MEMORY_KEY]) {
+    g[OPTIMISTIC_PO_MERGE_MEMORY_KEY] = {};
+  }
+  return g[OPTIMISTIC_PO_MERGE_MEMORY_KEY]!;
 }
 
 function normalizeVendorKeyForVisualMerge(rawName: string | undefined | null): string {
@@ -202,40 +216,35 @@ function comparePoChronologicalForMerge(a: PurchaseOrder, b: PurchaseOrder): num
   return (a.poNumber || '').localeCompare(b.poNumber || '', undefined, { numeric: true });
 }
 
-function loadPoVisualMergeGroups(projectId: string): PoVisualMergeGroup[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(`${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (g): g is PoVisualMergeGroup =>
-        Boolean(g) &&
-        typeof g.id === 'string' &&
-        typeof g.normalizedVendor === 'string' &&
-        Array.isArray(g.memberPoIds) &&
-        g.memberPoIds.length >= 2
-    );
-  } catch {
-    return [];
+/**
+ * Xây dựng danh sách nhóm gộp PO trực tiếp từ thuộc tính `mergedGroupId` trên từng `PurchaseOrder`
+ * đã được đồng bộ trong Supabase (`du_an._purchaseOrders`), đảm bảo khớp 100% giữa PC & Mobile.
+ */
+function derivePoMergeGroupsFromPurchaseOrders(
+  purchaseOrders: PurchaseOrder[] | undefined
+): PoVisualMergeGroup[] {
+  const byGroupId = new Map<string, PurchaseOrder[]>();
+  for (const po of purchaseOrders ?? []) {
+    if (po.status === 'CANCELLED') continue;
+    const rawGroupId = (po as PurchaseOrderWithMerge).mergedGroupId;
+    const gid = typeof rawGroupId === 'string' ? rawGroupId.trim() : '';
+    if (!gid) continue;
+    const list = byGroupId.get(gid) ?? [];
+    list.push(po);
+    byGroupId.set(gid, list);
   }
-}
-
-function savePoVisualMergeGroups(projectId: string, groups: PoVisualMergeGroup[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const sanitized = groups.filter((g) => g.memberPoIds.length >= 2);
-    window.localStorage.setItem(
-      `${PO_VISUAL_MERGE_STORAGE_PREFIX}${projectId}`,
-      JSON.stringify(sanitized)
-    );
-    window.dispatchEvent(
-      new CustomEvent(PO_VISUAL_MERGE_SYNC_EVENT, { detail: { projectId } })
-    );
-  } catch {
-    // Ignore storage quota errors
+  const groups: PoVisualMergeGroup[] = [];
+  for (const [gid, members] of byGroupId.entries()) {
+    if (members.length < 2) continue;
+    const sorted = [...members].sort(comparePoChronologicalForMerge);
+    groups.push({
+      id: gid,
+      normalizedVendor: normalizeVendorKeyForVisualMerge(sorted[0].partnerName),
+      memberPoIds: sorted.map((m) => m.id),
+      updatedAt: sorted[sorted.length - 1].updatedAt || new Date().toISOString(),
+    });
   }
+  return groups;
 }
 
 interface MergeGlowPalette {
@@ -1988,36 +1997,55 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     return 15;
   };
 
-  // ── VISUAL DRAG & DROP PO MERGE STATE (PURCHASING / ACCOUNTANT / SUPER_ADMIN) ──
+  // ── VISUAL DRAG & DROP PO MERGE STATE (SYNCED VIA SUPABASE mergedGroupId ON PurchaseOrder) ──
   const canDragMergePo =
     currentUser.role === 'PURCHASING' ||
     currentUser.role === 'ACCOUNTANT' ||
     currentUser.role === 'SUPER_ADMIN';
 
-  const [visualMergeGroups, setVisualMergeGroups] = useState<PoVisualMergeGroup[]>(() =>
-    loadPoVisualMergeGroups(project.id)
+  const dbDerivedMergeGroups = useMemo(
+    () => derivePoMergeGroupsFromPurchaseOrders(project.purchaseOrders),
+    [project.purchaseOrders]
   );
 
+  const [optimisticMergeGroups, setOptimisticMergeGroups] = useState<PoVisualMergeGroup[] | null>(
+    () => {
+      const cached = getOptimisticPoMergeCache()[project.id];
+      return cached ?? null;
+    }
+  );
+
+  // Khi dữ liệu `project.purchaseOrders` từ Supabase / Realtime cập nhật, đồng bộ trực tiếp theo DB
+  const prevPoSignatureRef = useRef<string>('');
   useEffect(() => {
-    setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+    const sig = (project.purchaseOrders ?? [])
+      .map((p) => `${p.id}:${(p as PurchaseOrderWithMerge).mergedGroupId ?? ''}`)
+      .join('|');
+    if (prevPoSignatureRef.current && prevPoSignatureRef.current !== sig) {
+      delete getOptimisticPoMergeCache()[project.id];
+      setOptimisticMergeGroups(null);
+    }
+    prevPoSignatureRef.current = sig;
+  }, [project.id, project.purchaseOrders]);
+
+  useEffect(() => {
+    const cached = getOptimisticPoMergeCache()[project.id];
+    setOptimisticMergeGroups(cached ?? null);
     const handleSync = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ projectId?: string }>).detail;
-      if (!detail?.projectId || detail.projectId === project.id) {
-        setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
-      }
-    };
-    const handleStorage = (evt: StorageEvent) => {
-      if (evt.key === `${PO_VISUAL_MERGE_STORAGE_PREFIX}${project.id}`) {
-        setVisualMergeGroups(loadPoVisualMergeGroups(project.id));
+      const detail = (
+        evt as CustomEvent<{ projectId?: string; groups?: PoVisualMergeGroup[] }>
+      ).detail;
+      if (detail?.projectId === project.id && Array.isArray(detail.groups)) {
+        setOptimisticMergeGroups(detail.groups);
       }
     };
     window.addEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
-    window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener(PO_VISUAL_MERGE_SYNC_EVENT, handleSync);
-      window.removeEventListener('storage', handleStorage);
     };
   }, [project.id]);
+
+  const visualMergeGroups = optimisticMergeGroups ?? dbDerivedMergeGroups;
 
   const [draggingMergeCard, setDraggingMergeCard] = useState<{
     cardKey: string;
@@ -2035,8 +2063,52 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const persistMergeGroups = (nextGroups: PoVisualMergeGroup[]) => {
     const cleaned = nextGroups.filter((g) => g.memberPoIds.length >= 2);
-    setVisualMergeGroups(cleaned);
-    savePoVisualMergeGroups(project.id, cleaned);
+    const groupIdByPoId = new Map<string, string>();
+    for (const grp of cleaned) {
+      for (const poId of grp.memberPoIds) {
+        groupIdByPoId.set(poId, grp.id);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedPurchaseOrders: PurchaseOrder[] = (project.purchaseOrders ?? []).map((po) => {
+      const nextGroupId = groupIdByPoId.get(po.id);
+      const currentGroupId = (po as PurchaseOrderWithMerge).mergedGroupId ?? undefined;
+      if (currentGroupId === nextGroupId) {
+        return po;
+      }
+      const nextPo: PurchaseOrderWithMerge = {
+        ...po,
+        mergedGroupId: nextGroupId,
+        updatedAt: nowIso,
+      };
+      if (!nextGroupId) {
+        delete nextPo.mergedGroupId;
+      }
+      return nextPo;
+    });
+
+    getOptimisticPoMergeCache()[project.id] = cleaned;
+    setOptimisticMergeGroups(cleaned);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(PO_VISUAL_MERGE_SYNC_EVENT, {
+          detail: { projectId: project.id, groups: cleaned },
+        })
+      );
+    }
+
+    void syncProjectToSupabase({
+      ...project,
+      purchaseOrders: updatedPurchaseOrders,
+    }).then((res) => {
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể đồng bộ nhóm gộp PO lên cơ sở dữ liệu.',
+        });
+      }
+    });
   };
 
   const handleMergePoSets = (
