@@ -33,10 +33,8 @@ import {
   X,
 } from 'lucide-react';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
-import {
-  ContractTabWorkspace,
-  EditablePoA4Sheet,
-} from '../PoDirectDocumentSheets';
+import { EditablePoA4Sheet } from '../PoDirectDocumentSheets';
+import { LinkedContractModal } from '../LinkedContractModal';
 import { CurrencyInput } from '../CurrencyInput';
 import {
   ExcelStyleFilterBar,
@@ -5026,13 +5024,98 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   };
                 };
 
+                const isDirectorReadOnly = currentUser.role === 'SUPER_ADMIN';
+                const missingStatusParts: string[] = [];
+                if (vaultDebtInfo) {
+                  if (vaultDebtInfo.missingLabels.length > 0) {
+                    missingStatusParts.push(...vaultDebtInfo.missingLabels);
+                  } else {
+                    if (!vaultDebtInfo.hasSignedContract) missingStatusParts.push('HĐ / Báo giá đã ký');
+                    if (!vaultDebtInfo.hasAcceptance) missingStatusParts.push('BB Nghiệm thu');
+                  }
+                }
+                const directorHasCompleteDocs = Boolean(
+                  vaultDebtInfo && vaultDebtInfo.hasSignedContract && vaultDebtInfo.hasAcceptance && !vaultDebtInfo.hasDebt
+                );
+
                 return (
                 <div className="space-y-3" data-testid="contract-tab-enhanced-wrapper">
-                  <div className="no-print rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-[11px] font-semibold text-slate-700 flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      📝 <strong>Hợp đồng &amp; Thanh lý Hợp đồng ký ngoài</strong> — Không duyệt qua app. Chỉ hỗ trợ: Lập/Chỉnh sửa, Lưu, In PDF, Upload bản đã ký (Scan/Ảnh) và Bỏ qua sang ĐNTT.
-                    </span>
-                  </div>
+                  {isDirectorReadOnly ? (
+                    <>
+                      {/* GIÁM ĐỐC (SUPER_ADMIN) — 1 THANH TRẠNG THÁI CHỈ ĐỌC NGẮN GỌN */}
+                      {targetPoForVault && vaultDebtInfo && (
+                        <div
+                          data-testid="contract-director-readonly-status"
+                          className={`no-print rounded-xl border px-3.5 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+                            directorHasCompleteDocs
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                              : 'border-amber-300 bg-amber-50 text-amber-950'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            {directorHasCompleteDocs ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                            )}
+                            <span>
+                              {directorHasCompleteDocs
+                                ? '✅ Đã đủ chứng từ gốc (Bản scan HĐ đã ký & BB Nghiệm thu)'
+                                : `ℹ️ Tình trạng hồ sơ: Chờ Purchasing & Kế toán bổ sung bản scan ${
+                                    missingStatusParts.length > 0
+                                      ? missingStatusParts.join(' / ')
+                                      : 'HĐ / Nghiệm thu'
+                                  }`}
+                            </span>
+                          </span>
+                          <span className="text-[11px] font-semibold opacity-80 whitespace-nowrap">
+                            {vaultDebtInfo.files.length} tệp đính kèm · Chế độ xem chỉ đọc
+                          </span>
+                        </div>
+                      )}
+
+                      {/* DANH SÁCH FILE ĐÃ TẢI LÊN (CHỈ MỞ TỆP, KHÔNG CÓ UPLOAD/XÓA) */}
+                      {targetPoForVault && vaultDebtInfo && vaultDebtInfo.files.length > 0 && (
+                        <div
+                          data-testid="contract-director-readonly-files"
+                          className="no-print rounded-xl border border-slate-200 bg-white p-3 space-y-2"
+                        >
+                          <p className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
+                            Chứng từ gốc đã lưu ({vaultDebtInfo.files.length} tệp)
+                          </p>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {vaultDebtInfo.files.map((f) => {
+                              const catMeta = CONTRACT_DOC_CATEGORIES.find((c) => c.id === f.category);
+                              return (
+                                <div
+                                  key={f.id}
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 truncate">{f.fileName}</p>
+                                    <p className="text-[10px] text-slate-500 truncate">
+                                      {catMeta ? catMeta.shortLabel : 'Chứng từ'}
+                                      {f.uploadedByName ? ` · ${f.uploadedByName}` : ''}
+                                    </p>
+                                  </div>
+                                  <a
+                                    href={f.fileUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold shrink-0 whitespace-nowrap"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    <span>Mở tệp</span>
+                                  </a>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
                   {/* 1. KHU VỰC KÉO THẢ / UPLOAD 4 NHÓM CHỨNG TỪ GỐC THẦU PHỤ (ĐẶT TRƯỚC FORM SOẠN MẪU) */}
                   {targetPoForVault && vaultDebtInfo && (
                     <div className="rounded-2xl border-2 border-slate-300 bg-white shadow-sm overflow-hidden">
@@ -5416,111 +5499,74 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </div>
                     </div>
                   )}
+                    </>
+                  )}
 
-                  {/* Existing Contract Template Direct Editor */}
-                <ContractTabWorkspace
-                  project={project}
-                  po={directActivePo}
-                  pendingContractPos={pendingContractPos}
-                  onSelectPo={(poId) => {
-                    setDirectIsCreatingNew(false);
-                    setDirectSelectedPoId(poId);
-                  }}
-                  currentUser={currentUser}
-                  canManage={currentUser.role === 'SUPER_ADMIN' || canStrictEditOrDeletePo || canManage}
-                  onSaveContract={async (poId, updates) => {
-                    if (!onUpdateLinkedContract) {
-                      return { ok: false, error: 'Chưa kết nối thao tác lưu Hợp đồng.' };
-                    }
-                    return onUpdateLinkedContract(project.id, poId, updates);
-                  }}
-                  onCompleteContract={async (poId) => {
-                    if (!onCompleteLinkedContract) {
-                      return { ok: false, error: 'Chưa kết nối thao tác hoàn tất Hợp đồng.' };
-                    }
-                    return onCompleteLinkedContract(project.id, poId);
-                  }}
-                  onSkipContract={
-                    onSkipLinkedContract
-                      ? (poId) => onSkipLinkedContract(project.id, poId)
-                      : undefined
-                  }
-                  onTransferExtractedToDntt={async (targetPo, extracted) => {
-                    // 1) Update contract number on PO if available
-                    if (onUpdateLinkedContract && extracted.contractNumber) {
-                      await onUpdateLinkedContract(project.id, targetPo.id, {
-                        contractNumber: extracted.contractNumber,
-                      });
-                    }
-                    // 2) Locate existing unpaid ĐNTT for this PO, or create one via ad-hoc callback
-                    const existingDntt =
-                      paymentRequests.find((pr) => pr.poId === targetPo.id && pr.status !== 'PAID') ??
-                      paymentRequests.find((pr) => pr.poId === targetPo.id);
-                    if (existingDntt && onUpsertPaymentRequest) {
-                      const res = await onUpsertPaymentRequest(project.id, existingDntt.id, {
-                        contractNumber: extracted.contractNumber || existingDntt.contractNumber,
-                        partnerName: extracted.partnerName || existingDntt.partnerName,
-                        contractTotalAmount:
-                          extracted.contractTotalAmount || existingDntt.contractTotalAmount,
-                        requestedAmount:
-                          extracted.requestedAmount || existingDntt.requestedAmount,
-                        actualPaymentAmount:
-                          extracted.requestedAmount || existingDntt.actualPaymentAmount,
-                        bankAccountNumber:
-                          extracted.bankAccountNumber || existingDntt.bankAccountNumber,
-                        bankName: extracted.bankName || existingDntt.bankName,
-                        beneficiaryName:
-                          extracted.beneficiaryName || existingDntt.beneficiaryName,
-                        note: extracted.note || existingDntt.note,
-                      });
-                      if (res.ok) {
-                        setDirectSelectedDnttId(existingDntt.id);
-                        setFeedback({
-                          type: 'ok',
-                          text: `Đã tự động điền dữ liệu từ bản scan Hợp đồng & Đề nghị TT vào Phiếu ĐNTT của ${targetPo.partnerName}!`,
-                        });
+                  {/* 3. VĂN BẢN HỢP ĐỒNG CHUẨN (Bỏ dải 2 thẻ chọn thừa; SUPER_ADMIN chỉ xem + In PDF) */}
+                  {!directActivePo ? (
+                    <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+                      <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-sm font-bold text-slate-800">
+                        Chưa chọn Đơn đặt hàng (PO) để xem Hợp đồng
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Hãy chọn một PO ở Tab <strong>ĐẶT HÀNG PO</strong> hoặc danh sách phía trên.
+                      </p>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid={
+                        isDirectorReadOnly
+                          ? 'contract-director-readonly-sheet'
+                          : 'contract-template-direct-sheet'
                       }
-                      return res;
-                    }
-                    if (onCreateAdHocPaymentRequest) {
-                      const res = await onCreateAdHocPaymentRequest(project.id, targetPo.id, {
-                        label: `ĐNTT theo hồ sơ thầu phụ (${extracted.contractNumber || targetPo.poNumber})`,
-                        amount: extracted.requestedAmount || computePoFinancials(targetPo).totalAmount,
-                        reason: extracted.note,
-                      });
-                      if (res.ok && res.paymentRequest) {
-                        if (onUpsertPaymentRequest) {
-                          await onUpsertPaymentRequest(project.id, res.paymentRequest.id, {
-                            contractNumber: extracted.contractNumber || targetPo.contractNumber,
-                            partnerName: extracted.partnerName || targetPo.partnerName,
-                            contractTotalAmount:
-                              extracted.contractTotalAmount || computePoFinancials(targetPo).totalAmount,
-                            requestedAmount: extracted.requestedAmount,
-                            actualPaymentAmount: extracted.requestedAmount,
-                            bankAccountNumber: extracted.bankAccountNumber,
-                            bankName: extracted.bankName,
-                            beneficiaryName: extracted.beneficiaryName,
-                            note: extracted.note,
-                          });
+                      className={
+                        isDirectorReadOnly
+                          ? '[&_[data-testid=contract-complete-and-send-btn]]:hidden [&_[data-testid=contract-edit-toggle-btn]]:hidden [&_[data-testid=contract-save-btn]]:hidden [&_[data-testid=contract-skip-to-dntt-btn]]:hidden'
+                          : undefined
+                      }
+                    >
+                      <LinkedContractModal
+                        project={project}
+                        po={directActivePo}
+                        currentUser={currentUser}
+                        canManage={
+                          isDirectorReadOnly ? false : canStrictEditOrDeletePo || canManage
                         }
-                        setDirectSelectedDnttId(res.paymentRequest.id);
-                        setFeedback({
-                          type: 'ok',
-                          text: `Đã tạo và điền tự động Phiếu ĐNTT cho ${targetPo.partnerName}!`,
-                        });
-                      }
-                      return res;
-                    }
-                    return {
-                      ok: false,
-                      error: 'PO này chưa có đợt ĐNTT — hãy lưu PO có đợt thanh toán trước.',
-                    };
-                  }}
-                  onGoToDnttTab={() => {
-                    setThreeTabMode('DNTT');
-                    setOpenedFormMode('DNTT');
-                  }}
-                />
+                        embedded
+                        defaultEditMode={false}
+                        overrideTemplateType={
+                          directActivePo.partnerType === 'LABOR' ? 'HDGKTG' : 'HDTC'
+                        }
+                        onClose={() => undefined}
+                        onSaveContract={async (updates) => {
+                          if (!onUpdateLinkedContract) {
+                            return { ok: false, error: 'Chưa kết nối thao tác lưu Hợp đồng.' };
+                          }
+                          return onUpdateLinkedContract(project.id, directActivePo.id, updates);
+                        }}
+                        onCompleteContract={async () => {
+                          if (!onCompleteLinkedContract) {
+                            return { ok: false, error: 'Chưa kết nối thao tác hoàn tất Hợp đồng.' };
+                          }
+                          return onCompleteLinkedContract(project.id, directActivePo.id);
+                        }}
+                        onSkipContract={
+                          !isDirectorReadOnly && onSkipLinkedContract
+                            ? () => onSkipLinkedContract(project.id, directActivePo.id)
+                            : undefined
+                        }
+                        onAdvanceToDntt={
+                          isDirectorReadOnly
+                            ? undefined
+                            : () => {
+                                setThreeTabMode('DNTT');
+                                setOpenedFormMode('DNTT');
+                              }
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
                 );
               })()}
