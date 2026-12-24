@@ -4510,7 +4510,8 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    const canFullPo = canManagePurchaseOrders(currentUser, project);
+    const canFullPo =
+      currentUser.role === 'SUPER_ADMIN' || canManagePurchaseOrders(currentUser, project);
     const canSupLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
     const isSmartDraftProposal =
       !payload.id && payload.proposalOrigin === 'DRAFT_FROM_PROPOSAL';
@@ -4536,7 +4537,7 @@ export default function App() {
     }
     if (payload.id) {
       const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === payload.id);
-      if (existingPo?.directorApproval) {
+      if (existingPo?.directorApproval && currentUser.role !== 'SUPER_ADMIN') {
         return {
           ok: false,
           error: 'Đơn đặt hàng (PO) đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.',
@@ -5144,7 +5145,10 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+    if (
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canSubmitDocumentForApproval(currentUser, project, state.users)
+    ) {
       return {
         ok: false,
         error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền Chốt & Gửi duyệt PO.',
@@ -5330,7 +5334,11 @@ export default function App() {
     if (tier === 'DIRECTOR' && existingPo.directorApproval) {
       return { ok: false, error: 'Đơn đặt hàng (PO) này đã được Giám đốc phê duyệt (APPROVED).' };
     }
-    if (tier === 'DIRECTOR' && !canDirectorApprovePoNow(existingPo, currentUser)) {
+    if (
+      tier === 'DIRECTOR' &&
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canDirectorApprovePoNow(existingPo, currentUser)
+    ) {
       return {
         ok: false,
         error:
@@ -5338,8 +5346,20 @@ export default function App() {
       };
     }
 
+    const poForApproval: PurchaseOrder =
+      tier === 'DIRECTOR' && existingPo.status === 'DRAFT'
+        ? {
+            ...existingPo,
+            status: 'COMPLETED',
+            poStage: 'PO',
+            completedAt: existingPo.completedAt || new Date().toISOString(),
+            completedById: existingPo.completedById || currentUser.id,
+            completedByName: existingPo.completedByName || currentUser.name,
+          }
+        : existingPo;
+
     const nextPo = applyPoTierApproval(
-      existingPo,
+      poForApproval,
       tier,
       currentUser,
       undefined,
@@ -6533,7 +6553,10 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+    if (
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canSubmitDocumentForApproval(currentUser, project, state.users)
+    ) {
       return {
         ok: false,
         error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền Chốt & Gửi duyệt ĐNTT.',
@@ -6672,7 +6695,10 @@ export default function App() {
       }
     }
     if (tier === 'DIRECTOR') {
-      if (!canDirectorApproveDnttNow(existingPr, currentUser)) {
+      if (
+        currentUser.role !== 'SUPER_ADMIN' &&
+        !canDirectorApproveDnttNow(existingPr, currentUser)
+      ) {
         return {
           ok: false,
           error:
@@ -7783,7 +7809,10 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
+    if (
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canManagePurchaseOrders(currentUser, project)
+    ) {
       return { ok: false, error: 'Bạn không có quyền chỉnh sửa hợp đồng liên kết PO.' };
     }
 
@@ -7840,7 +7869,10 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
+    if (
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canManagePurchaseOrders(currentUser, project)
+    ) {
       return { ok: false, error: 'Bạn không có quyền xác nhận Hoàn thành hợp đồng.' };
     }
 
@@ -7910,7 +7942,10 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
+    if (
+      currentUser.role !== 'SUPER_ADMIN' &&
+      !canManagePurchaseOrders(currentUser, project)
+    ) {
       return { ok: false, error: 'Bạn không có quyền bỏ qua bước Hợp đồng.' };
     }
 
