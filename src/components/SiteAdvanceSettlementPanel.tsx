@@ -83,6 +83,18 @@ interface SiteAdvanceSettlementPanelProps {
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onJumpToPurchaseOrdersTab?: (poId?: string) => void;
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: {
+      label: string;
+      amount: number;
+      expectedDate?: string;
+      reason?: string;
+    }
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: { id: string } }>
+    | { ok: boolean; error?: string; paymentRequest?: { id: string } };
   onCreateFieldPoProposal?: (
     projectId: string,
     payload: CreateFieldPoProposalPayload
@@ -111,6 +123,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
   onJumpToPurchaseOrdersTab,
+  onCreateAdHocPaymentRequest,
   onCreateFieldPoProposal,
   onReviewFieldPoProposalAdvance,
   actionReasonByAdvanceId,
@@ -215,6 +228,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
   const [scanningRowKey, setScanningRowKey] = useState<string | null>(null);
   const [receiptProgressText, setReceiptProgressText] = useState('');
   const [busyAdvanceId, setBusyAdvanceId] = useState<string | null>(null);
+  const [finalActualSpentMap, setFinalActualSpentMap] = useState<Record<string, number>>({});
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -587,7 +601,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
       case 'SETTLEMENT_SUBMITTED':
         return (
           <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-semibold">
-            Đã gửi hồ sơ hoàn ứng — Chờ đối soát
+            Chờ Kế toán kiểm tra hoàn ứng
           </span>
         );
       case 'SETTLED':
@@ -1915,46 +1929,219 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       )}
                     </div>
 
-                    {/* Difference Reconciliation Banner & Sequential Actions */}
-                    {adv.status !== 'SETTLED' ? (
+                    {/* Difference Reconciliation Banner & Accountant Final Actual Spent Verification */}
+                    {adv.status !== 'SETTLED' ? (() => {
+                      const canAcctVerify =
+                        canDisburseOrReconcile && adv.status === 'SETTLEMENT_SUBMITTED';
+                      const confirmedFinalSpent =
+                        canAcctVerify && finalActualSpentMap[adv.id] !== undefined
+                          ? Math.max(0, Math.round(finalActualSpentMap[adv.id]))
+                          : summary.totalActualSpent;
+                      const effectiveDiff = summary.disbursedAmount - confirmedFinalSpent;
+                      const effectiveSurplus = effectiveDiff > 0 ? effectiveDiff : 0;
+                      const effectiveShortage = effectiveDiff < 0 ? Math.abs(effectiveDiff) : 0;
+
+                      const syncConfirmedSpentIfNeeded = async () => {
+                        if (
+                          !onSaveSiteAdvanceDraft ||
+                          confirmedFinalSpent === summary.totalActualSpent
+                        ) {
+                          return;
+                        }
+                        const delta = confirmedFinalSpent - summary.linkedPoSpent;
+                        const nextManual = Math.max(0, Math.round(delta));
+                        const baseItems = settleDraft.expenseItems;
+                        const adjItemId = `adv-acct-confirm-${adv.id}`;
+                        const existingWithoutAdj = baseItems.filter((it) => it.id !== adjItemId);
+                        const existingSum = existingWithoutAdj.reduce(
+                          (s, it) => s + Math.max(0, Math.round(Number(it.amount) || 0)),
+                          0
+                        );
+                        const diffToAdd = nextManual - existingSum;
+                        const nextItems =
+                          diffToAdd === 0
+                            ? existingWithoutAdj
+                            : [
+                                ...existingWithoutAdj,
+                                {
+                                  id: adjItemId,
+                                  date: new Date().toISOString().slice(0, 10),
+                                  description: 'Điều chỉnh chốt thực chi sau Kế toán kiểm tra hóa đơn',
+                                  amount: Math.max(0, diffToAdd),
+                                },
+                              ];
+                        await onSaveSiteAdvanceDraft(project.id, adv.id, {
+                          manualSpentAmount: nextManual,
+                          expenseItems: nextItems,
+                          attachments: settleDraft.attachments,
+                          note: settleDraft.note,
+                        });
+                      };
+
+                      const handleProposeShortageDntt = async () => {
+                        if (effectiveShortage <= 0) return;
+                        setBusyAdvanceId(adv.id);
+                        await syncConfirmedSpentIfNeeded();
+
+                        const eligiblePo = (project.purchaseOrders ?? []).find(
+                          (p) =>
+                            p.status !== 'CANCELLED' &&
+                            (p.linkedAdvanceId === adv.id ||
+                              (summary.linkedPoItems ?? []).some(
+                                (it) => it.source === 'PO' && it.id === p.id
+                              ))
+                        );
+
+                        if (eligiblePo && onCreateAdHocPaymentRequest) {
+                          const dnttRes = await onCreateAdHocPaymentRequest(
+                            project.id,
+                            eligiblePo.id,
+                            {
+                              label: `Chi bổ sung hoàn ứng công trường (${adv.code || adv.id})`,
+                              amount: effectiveShortage,
+                              reason: `Kế toán chốt thực chi ${formatVND(confirmedFinalSpent)} > tạm ứng ${formatVND(summary.disbursedAmount)}. Chi bổ sung phần thiếu ${formatVND(effectiveShortage)}.`,
+                            }
+                          );
+                          if (!dnttRes.ok) {
+                            setBusyAdvanceId(null);
+                            setFeedback({
+                              type: 'err',
+                              text:
+                                dnttRes.error ||
+                                'Không thể tạo ĐNTT chi bổ sung cho phần thiếu tạm ứng.',
+                            });
+                            return;
+                          }
+                          if (onReconcileSiteAdvance) {
+                            await onReconcileSiteAdvance(
+                              project.id,
+                              adv.id,
+                              'PM_APPROVE_OVERAGE',
+                              `Đã đề xuất chi bổ sung bằng ĐNTT ${formatVND(effectiveShortage)} (Thực chi chốt: ${formatVND(confirmedFinalSpent)})`
+                            );
+                          }
+                          setBusyAdvanceId(null);
+                          setFeedback({
+                            type: 'ok',
+                            text: `Đã tạo ĐNTT chi bổ sung ${formatVND(effectiveShortage)} cho phần thiếu tạm ứng và chuyển vào luồng duyệt ĐNTT.`,
+                          });
+                          return;
+                        }
+
+                        if (onReconcileSiteAdvance) {
+                          const recRes = await onReconcileSiteAdvance(
+                            project.id,
+                            adv.id,
+                            'PM_APPROVE_OVERAGE',
+                            `Đề xuất chi bổ sung bằng ĐNTT: ${formatVND(effectiveShortage)} (Thực chi chốt: ${formatVND(confirmedFinalSpent)} · Tạm ứng: ${formatVND(summary.disbursedAmount)})`
+                          );
+                          setBusyAdvanceId(null);
+                          if (!recRes.ok) {
+                            setFeedback({
+                              type: 'err',
+                              text:
+                                recRes.error ||
+                                'Không thể gửi đề xuất chi bổ sung.',
+                            });
+                            return;
+                          }
+                        } else {
+                          setBusyAdvanceId(null);
+                        }
+                        setFeedback({
+                          type: 'ok',
+                          text: `Đã ghi nhận thực chi chốt ${formatVND(confirmedFinalSpent)} và lập đề xuất chi bổ sung bằng ĐNTT (${formatVND(effectiveShortage)}). Vui lòng mở Tab ĐNTT để trình duyệt chi bổ sung.`,
+                        });
+                      };
+
+                      return (
                       <div
-                        className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
-                          summary.difference > 0
+                        className={`rounded-xl border p-3.5 space-y-3 ${
+                          effectiveDiff > 0
                             ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
-                            : summary.difference < 0
+                            : effectiveDiff < 0
                             ? 'border-amber-300 bg-amber-50 text-amber-950'
                             : 'border-emerald-200 bg-emerald-50 text-emerald-950'
                         }`}
                       >
+                        {canAcctVerify && (
+                          <div className="rounded-lg border border-blue-200 bg-white p-3 flex flex-wrap items-end justify-between gap-3">
+                            <div className="space-y-1 min-w-[220px]">
+                              <label className="block text-[11px] font-bold text-blue-950">
+                                Thực chi chốt sau Kế toán kiểm tra chứng từ (VNĐ)
+                              </label>
+                              <CurrencyInput
+                                value={confirmedFinalSpent}
+                                onChangeValue={(val) =>
+                                  setFinalActualSpentMap((prev) => ({
+                                    ...prev,
+                                    [adv.id]: Math.max(0, Math.round(val)),
+                                  }))
+                                }
+                                data-testid={`site-advance-final-spent-input-${adv.id}`}
+                                className="w-full sm:w-56 px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white font-mono-tabular font-extrabold text-slate-900"
+                              />
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-700 space-y-0.5 text-right">
+                              <div>
+                                Đã tạm ứng:{' '}
+                                <span className="font-mono-tabular font-bold text-blue-900">
+                                  {formatVND(summary.disbursedAmount)}
+                                </span>
+                              </div>
+                              <div>
+                                Chênh lệch (Thực chi − Tạm ứng):{' '}
+                                <span
+                                  className={`font-mono-tabular font-extrabold ${
+                                    effectiveShortage > 0
+                                      ? 'text-rose-700'
+                                      : effectiveSurplus > 0
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-900'
+                                  }`}
+                                >
+                                  {effectiveShortage > 0
+                                    ? `+${formatVND(effectiveShortage)} (Chi vượt / thiếu)`
+                                    : effectiveSurplus > 0
+                                    ? `-${formatVND(effectiveSurplus)} (Dư tiền thừa)`
+                                    : '0 đ (Khớp)'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-start gap-2 font-semibold">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                           <div className="space-y-0.5">
-                            {summary.difference > 0 && (
+                            {effectiveDiff > 0 && (
                               <div>
-                                💰 Số tiền dư phải hoàn trả công ty:{' '}
+                                💰 Số tiền thừa phải hoàn trả công ty:{' '}
                                 <span className="font-mono-tabular font-extrabold text-emerald-800">
-                                  {formatVND(summary.surplusAmount)}
+                                  {formatVND(effectiveSurplus)}
                                 </span>
                                 <span className="block text-[11px] font-normal text-emerald-800 mt-0.5">
-                                  (Tạm ứng {formatVND(summary.disbursedAmount)} − Tổng đã chi{' '}
-                                  {formatVND(summary.totalActualSpent)})
+                                  (Tạm ứng {formatVND(summary.disbursedAmount)} − Thực chi chốt{' '}
+                                  {formatVND(confirmedFinalSpent)})
                                 </span>
                               </div>
                             )}
-                            {summary.difference < 0 && (
+                            {effectiveDiff < 0 && (
                               <div>
-                                ⚠️ Chi vượt tạm ứng (Đề nghị chi bổ sung):{' '}
+                                ⚠️ Chi vượt tạm ứng (Cần chi bổ sung bằng ĐNTT):{' '}
                                 <span className="font-mono-tabular font-extrabold text-rose-700">
-                                  {formatVND(summary.overageAmount)}
+                                  {formatVND(effectiveShortage)}
                                 </span>
                                 <span className="block text-[11px] font-normal text-amber-900 mt-0.5">
-                                  Luồng duyệt tuần tự: 1. Gửi hồ sơ hoàn ứng → 2. Giám đốc [Duyệt chi bổ sung] → 3. Kế toán [Đã thanh toán bổ sung]
+                                  (Thực chi chốt {formatVND(confirmedFinalSpent)} − Tạm ứng{' '}
+                                  {formatVND(summary.disbursedAmount)})
                                   {adv.reconciliationAction === 'OVERAGE_PM_APPROVED' &&
-                                    ` · ✓ Giám đốc ${adv.overageApprovedByName} đã duyệt chi bổ sung`}
+                                    ` · ✓ Đã đề xuất / duyệt chi bổ sung`}
                                 </span>
                               </div>
                             )}
-                            {summary.difference === 0 && (
+                            {effectiveDiff === 0 && (
                               <span>
                                 Khớp số dư hoàn ứng (0 ₫) — Sẵn sàng chốt hoàn ứng
                               </span>
@@ -1964,18 +2151,21 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
                         {onReconcileSiteAdvance && (
                           <div className="flex flex-wrap items-center gap-2">
-                            {summary.difference > 0 &&
+                            {effectiveDiff > 0 &&
                               canDisburseOrReconcile &&
                               adv.status === 'SETTLEMENT_SUBMITTED' && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
+                                  data-testid={`site-advance-confirm-surplus-${adv.id}`}
                                   onClick={async () => {
                                     setBusyAdvanceId(adv.id);
+                                    await syncConfirmedSpentIfNeeded();
                                     const res = await onReconcileSiteAdvance(
                                       project.id,
                                       adv.id,
-                                      'CONFIRM_SURPLUS_RETURNED'
+                                      'CONFIRM_SURPLUS_RETURNED',
+                                      `Kế toán xác nhận đã nhận tiền thừa ${formatVND(effectiveSurplus)} (Thực chi chốt: ${formatVND(confirmedFinalSpent)})`
                                     );
                                     setBusyAdvanceId(null);
                                     if (!res.ok) {
@@ -1983,22 +2173,36 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                         type: 'err',
                                         text:
                                           res.error ||
-                                          'Không thể xác nhận thu hồi tiền dư.',
+                                          'Không thể xác nhận đã nhận tiền thừa.',
                                       });
                                     } else {
                                       setFeedback({
                                         type: 'ok',
-                                        text: 'Kế toán đã xác nhận thu hồi tiền dư và tất toán hoàn ứng.',
+                                        text: `Đã xác nhận nhận tiền thừa ${formatVND(effectiveSurplus)} và cập nhật thực chi chốt ${formatVND(confirmedFinalSpent)} vào dự án.`,
                                       });
                                     }
                                   }}
-                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                  className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold whitespace-nowrap shrink-0 cursor-pointer"
                                 >
-                                  ✓ Kế toán xác nhận đã thu hồi tiền dư
+                                  ✅ Xác nhận đã nhận tiền thừa ({formatVND(effectiveSurplus)})
                                 </button>
                               )}
 
-                            {summary.difference < 0 &&
+                            {effectiveDiff < 0 &&
+                              adv.status === 'SETTLEMENT_SUBMITTED' &&
+                              canDisburseOrReconcile && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  data-testid={`site-advance-propose-shortage-dntt-${adv.id}`}
+                                  onClick={() => void handleProposeShortageDntt()}
+                                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  💰 Đề xuất chi bổ sung bằng ĐNTT ({formatVND(effectiveShortage)})
+                                </button>
+                              )}
+
+                            {effectiveDiff < 0 &&
                               adv.status === 'SETTLEMENT_SUBMITTED' &&
                               adv.reconciliationAction !== 'OVERAGE_PM_APPROVED' &&
                               currentUser.role === 'SUPER_ADMIN' && (
@@ -2033,7 +2237,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                 </button>
                               )}
 
-                            {summary.difference < 0 &&
+                            {effectiveDiff < 0 &&
                               adv.status === 'SETTLEMENT_SUBMITTED' &&
                               adv.reconciliationAction === 'OVERAGE_PM_APPROVED' &&
                               canDisburseOrReconcile && (
@@ -2042,6 +2246,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                   disabled={isBusy}
                                   onClick={async () => {
                                     setBusyAdvanceId(adv.id);
+                                    await syncConfirmedSpentIfNeeded();
                                     const res = await onReconcileSiteAdvance(
                                       project.id,
                                       adv.id,
@@ -2068,12 +2273,13 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                 </button>
                               )}
 
-                            {summary.difference === 0 && canDisburseOrReconcile && (
+                            {effectiveDiff === 0 && canDisburseOrReconcile && (
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={async () => {
                                   setBusyAdvanceId(adv.id);
+                                  await syncConfirmedSpentIfNeeded();
                                   const res = await onReconcileSiteAdvance(
                                     project.id,
                                     adv.id,
@@ -2101,8 +2307,10 @@ export const SiteAdvanceSettlementPanel: React.FC<
                             )}
                           </div>
                         )}
+                        </div>
                       </div>
-                    ) : (
+                      );
+                    })() : (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900 font-semibold flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span>

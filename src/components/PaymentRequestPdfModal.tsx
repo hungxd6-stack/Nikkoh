@@ -1525,7 +1525,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {/* Thông báo khóa cứng cho Kế toán khi ĐNTT chưa được Giám đốc APPROVED */}
+          {/* Thông báo khóa cứng cho Kế toán theo quy trình 4 bước tuần tự */}
           {canConfirmPaid && !isPaid && !canConfirmPaidNow && (
             <div
               data-testid="dntt-waiting-director-notice"
@@ -1533,7 +1533,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             >
               <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
-                🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền
+                {!isPurchasingSubmitted
+                  ? '🔒 ĐNTT đang là Bản nháp — Chờ Purchasing ký lập & gửi Kế toán kiểm tra.'
+                  : !isAccountantSigned
+                  ? '🔒 Chờ Kế toán ký xác nhận hồ sơ ĐNTT trước khi trình Giám đốc phê duyệt.'
+                  : '🔒 Chờ Giám đốc phê duyệt ĐNTT (APPROVED) mới được bấm Xác nhận đã chi.'}
               </span>
             </div>
           )}
@@ -1685,7 +1689,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Xác nhận đã thanh toán</span>
+                    <span>💸 Xác nhận đã chi</span>
                   </button>
                 </div>
               </div>
