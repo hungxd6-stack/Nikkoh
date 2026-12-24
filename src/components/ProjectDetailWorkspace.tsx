@@ -235,6 +235,15 @@ import { ProjectHudSiteSchematic } from './ProjectHudOverviewCanvas';
 import { BonusFundsView } from './BonusFundsView';
 import { PartnerDirectoryView } from './PartnerDirectoryView';
 import type { DirectoryPartnerInput } from '../utils/partnerDirectory';
+import {
+  DRAWINGS_EVENT_NAME,
+  DrawingRevisionComparePanel,
+  canUserSeeDrawingButton,
+  createEmptyDrawingsState,
+  getPendingDrawingAlertCount,
+  loadProjectDrawingsState,
+  type ProjectDrawingsState,
+} from '../features/project-drawings';
 
 export type WorkspaceStageId =
   | 'overview'
@@ -1480,6 +1489,36 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const isExternalClient = isExternalClientRole(currentUser?.role);
   const isPartner = isExternalClient;
+  const [drawingsState, setDrawingsState] = useState<ProjectDrawingsState>(() =>
+    createEmptyDrawingsState(false)
+  );
+  const [showDrawingsPanel, setShowDrawingsPanel] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void loadProjectDrawingsState(project.id).then(({ state }) => {
+      if (active) setDrawingsState(state);
+    });
+    const onUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ projectId?: string; state?: ProjectDrawingsState }>)
+        .detail;
+      if (detail?.projectId === project.id && detail.state) {
+        setDrawingsState(detail.state);
+      }
+    };
+    window.addEventListener(DRAWINGS_EVENT_NAME, onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener(DRAWINGS_EVENT_NAME, onUpdated);
+    };
+  }, [project.id]);
+
+  const canSeeDrawingButton =
+    !isPartner && canUserSeeDrawingButton(drawingsState, currentUser?.role);
+  const pendingDrawingAlertCount = useMemo(
+    () => getPendingDrawingAlertCount(drawingsState, currentUser),
+    [drawingsState, currentUser?.id, currentUser?.role]
+  );
   const visibleWorkspaceTabs = useMemo(
     () => getVisibleWorkspaceTabsForUser(currentUser, project),
     [
@@ -3118,7 +3157,30 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 {project.client ? ` · ${project.client}` : ''}
               </p>
             </div>
-            <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 md:gap-2 shrink-0 flex-wrap justify-end">
+              {canSeeDrawingButton && (
+                <button
+                  type="button"
+                  data-testid="project-drawings-opener-btn"
+                  onClick={() => setShowDrawingsPanel(true)}
+                  className={`relative inline-flex items-center gap-1 h-8 md:h-9 px-2.5 md:px-3.5 rounded-lg md:rounded-xl text-[11px] md:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                    drawingsState.isPromotedToProduction
+                      ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                      : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border border-amber-500/70'
+                  }`}
+                >
+                  <span>
+                    {drawingsState.isPromotedToProduction
+                      ? '📐 Bản vẽ & Xử lý HT'
+                      : '🧪 Demo Bản vẽ'}
+                  </span>
+                  {pendingDrawingAlertCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm">
+                      {pendingDrawingAlertCount > 99 ? '99+' : pendingDrawingAlertCount}
+                    </span>
+                  )}
+                </button>
+              )}
               {currentUser.role === 'SUPER_ADMIN' && project.stage !== 'COMPLETED' && (
                 <button
                   type="button"
@@ -6170,6 +6232,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           />
         );
       })()}
+      {showDrawingsPanel && canSeeDrawingButton && (
+        <DrawingRevisionComparePanel
+          projectId={project.id}
+          projectCode={project.code}
+          projectName={project.name}
+          currentUser={{
+            id: currentUser.id,
+            name: currentUser.name,
+            role: currentUser.role,
+          }}
+          state={drawingsState}
+          onStateChange={setDrawingsState}
+          onClose={() => setShowDrawingsPanel(false)}
+        />
+      )}
     </div>
   );
 };
