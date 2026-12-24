@@ -107,18 +107,45 @@ export function isPoSubmittedForApproval(
 }
 
 /**
+ * Kiểm tra PO đã được Kế toán kiểm tra & xác nhận hồ sơ chưa (`contractApprovedForPrint || contractApprovedByName || contractApprovedAt`).
+ */
+export function isPoAccountantSigned(
+  po:
+    | Partial<
+        Pick<
+          PurchaseOrder,
+          'contractApprovedForPrint' | 'contractApprovedByName' | 'contractApprovedAt'
+        >
+      >
+    | null
+    | undefined
+): boolean {
+  if (!po) return false;
+  return Boolean(
+    po.contractApprovedForPrint || po.contractApprovedByName || po.contractApprovedAt
+  );
+}
+
+/**
  * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt PO (APPROVED)` trên PO:
  * - Khóa TUYỆT ĐỐI khi PO chưa lưu (`isUnsavedDraft`), đã hủy (`CANCELLED`),
  *   hoặc đang ở trạng thái Bản nháp (`status === 'DRAFT'` — Purchasing chưa bấm Chốt & Gửi duyệt).
- * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) khi PO đã được Purchasing chốt & gửi duyệt (`isPoSubmittedForApproval(po) === true`)
- *   và chưa có `po.directorApproval` (bao gồm cả PO đã điều chỉnh `Rev.01`, `Rev.02` hoặc PO đã chốt trước đó chưa có dấu APPROVED).
+ * - Quy trình 4 bước tuần tự: Chỉ mở cho Giám đốc (`SUPER_ADMIN`) khi PO đã được Purchasing
+ *   ký chốt (`isPoSubmittedForApproval(po) === true`) VÀ Kế toán đã kiểm tra xác nhận
+ *   (`isPoAccountantSigned(po) === true`), và chưa có `po.directorApproval`.
  */
 export function canDirectorApprovePoNow(
   po:
-    | Pick<
+    | (Pick<
         PurchaseOrder,
         'status' | 'requesterSignature' | 'directorApproval' | 'installments' | 'revision'
-      >
+      > &
+        Partial<
+          Pick<
+            PurchaseOrder,
+            'contractApprovedForPrint' | 'contractApprovedByName' | 'contractApprovedAt'
+          >
+        >)
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -129,6 +156,7 @@ export function canDirectorApprovePoNow(
   if (po.status === 'DRAFT' || po.status === 'CANCELLED') return false;
   if (po.directorApproval) return false;
   if (!isPoSubmittedForApproval(po)) return false;
+  if (!isPoAccountantSigned(po)) return false;
   return true;
 }
 
