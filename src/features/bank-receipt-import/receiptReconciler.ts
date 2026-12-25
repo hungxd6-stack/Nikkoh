@@ -53,13 +53,21 @@ export interface BankReceiptLedgerRecord {
   confirmedAt: string;
 }
 
+export interface BankReceiptRefInfo {
+  locationLabel: string;
+  /** Ngày ghi nhận / chuyển khoản (YYYY-MM-DD hoặc ISO) để hiển thị dd/mm/yyyy khi cảnh báo trùng mã FT */
+  date?: string;
+}
+
 export interface ReconciledReceiptRow {
   receipt: ParsedBankReceipt;
   file: File;
   selected: boolean;
-  /** Tầng 1: Trùng mã FT / LD trên toàn hệ thống */
+  /** Tầng 1: Trùng mã FT / LD trên toàn hệ thống hoặc trong cùng lô kéo thả */
   isDuplicateReference: boolean;
   duplicateLocationLabel?: string;
+  duplicateDate?: string;
+  duplicateMessage?: string;
   /** Cảnh báo nội dung CK nhắc tới dự án khác */
   wrongProjectWarning?: string;
   /** Thông tin dòng khớp gợi ý */
@@ -160,12 +168,55 @@ export function getBankReceiptLedgerKey(projectId: string): string {
   return `nikkoh_bank_receipt_ledger_${projectId}`;
 }
 
+export function formatDuplicateDateVN(rawDate?: string): string {
+  if (!rawDate) return '';
+  const trimmed = rawDate.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const dmyMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (dmyMatch) return `${dmyMatch[1]}/${dmyMatch[2]}/${dmyMatch[3]}`;
+  const dt = new Date(trimmed);
+  if (!Number.isNaN(dt.getTime())) {
+    const dd = String(dt.getDate()).padStart(2, '0');
+    const mm = String(dt.getMonth() + 1).padStart(2, '0');
+    const yyyy = dt.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  return '';
+}
+
+export function formatDuplicateReferenceMessage(refCode: string, rawDate?: string): string {
+  const code = refCode.trim() || '(không rõ mã)';
+  const dateVN = formatDuplicateDateVN(rawDate);
+  return dateVN
+    ? `🚫 Trùng mã ${code} — File này đã được cập nhật trước đó (ngày ${dateVN})`
+    : `🚫 Trùng mã ${code} — File này đã được cập nhật trước đó`;
+}
+
+function recordRefIfEmpty(
+  map: Map<string, BankReceiptRefInfo>,
+  rawRef: string,
+  locationLabel: string,
+  date?: string
+): void {
+  const norm = normalizeReferenceCode(rawRef);
+  if (!norm) return;
+  const existing = map.get(norm);
+  if (!existing) {
+    map.set(norm, { locationLabel, date: date || undefined });
+  } else if (!existing.date && date) {
+    map.set(norm, { locationLabel: existing.locationLabel, date });
+  }
+}
+
 export async function fetchAllSystemBankReceiptRefs(
   allProjects: Project[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
+): Promise<Map<string, BankReceiptRefInfo>> {
+  const map = new Map<string, BankReceiptRefInfo>();
 
-  // 1. Scan in-memory allProjects (kt02 notes, expense notes, paymentRequest vouchers, localStorage)
+  // 1. Scan in-memory allProjects (kt02 notes/installments, expense vouchers, PO installments, paymentRequest vouchers, localStorage)
   for (const proj of allProjects) {
     const label = `[${proj.code}] ${proj.name}`;
     for (const kt of proj.kt02Entries ?? []) {
@@ -173,21 +224,30 @@ export async function fetchAllSystemBankReceiptRefs(
       for (const inst of kt.installments ?? []) {
         const text = `${inst.note || ''} ${inst.label || ''}`;
         const matches = text.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
-        for (const m of matches) map.set(normalizeReferenceCode(m), label);
+        const instDate = inst.date || inst.approvedAt || kt.updatedAt;
+        for (const m of matches) recordRefIfEmpty(map, m, label, instDate);
       }
       const ktNoteMatches = `${kt.note || ''}`.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
-      for (const m of ktNoteMatches) map.set(normalizeReferenceCode(m), label);
+      for (const m of ktNoteMatches) recordRefIfEmpty(map, m, label, kt.updatedAt || kt.createdAt);
+    }
+    for (const po of proj.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      for (const inst of po.installments ?? []) {
+        if (!inst.isPaid || !inst.voucherNumber) continue;
+        const matches = inst.voucherNumber.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
+        for (const m of matches) recordRefIfEmpty(map, m, label, inst.paidDate);
+      }
     }
     for (const exp of proj.expenses ?? []) {
       if (exp.recordState === 'DELETED') continue;
       const expText = `${exp.companyPrepaidVoucher || ''} ${exp.note || ''} ${exp.description || ''}`;
       const matches = expText.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
-      for (const m of matches) map.set(normalizeReferenceCode(m), label);
+      for (const m of matches) recordRefIfEmpty(map, m, label, exp.date);
     }
     for (const pr of proj.paymentRequests ?? []) {
       const prText = `${pr.voucherNumber || ''} ${pr.note || ''}`;
       const matches = prText.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
-      for (const m of matches) map.set(normalizeReferenceCode(m), label);
+      for (const m of matches) recordRefIfEmpty(map, m, label, pr.paidDate || pr.updatedAt || pr.createdAt);
     }
     try {
       if (typeof window !== 'undefined') {
@@ -196,7 +256,12 @@ export async function fetchAllSystemBankReceiptRefs(
           const list = JSON.parse(raw) as BankReceiptLedgerRecord[];
           for (const rec of list) {
             if (rec.referenceCode) {
-              map.set(normalizeReferenceCode(rec.referenceCode), `[${rec.projectCode || proj.code}] ${proj.name}`);
+              recordRefIfEmpty(
+                map,
+                rec.referenceCode,
+                `[${rec.projectCode || proj.code}] ${proj.name}`,
+                rec.confirmedAt || rec.transactionDate
+              );
             }
           }
         }
@@ -206,7 +271,7 @@ export async function fetchAllSystemBankReceiptRefs(
     }
   }
 
-  // 2. Scan remote Supabase du_an.sample_header._bankReceiptRefs across ALL projects
+  // 2. Scan remote Supabase du_an.sample_header across ALL projects
   if (isSupabaseConfigured && supabase) {
     try {
       const { data } = await supabase.from('du_an').select('id, code, name, sample_header');
@@ -217,12 +282,37 @@ export async function fetchAllSystemBankReceiptRefs(
           name?: string;
           sample_header?: Record<string, unknown> | null;
         }>) {
-          const refs = row.sample_header?._bankReceiptRefs;
+          const header = row.sample_header;
+          if (!header) continue;
+          const label = `[${row.code || row.id}] ${row.name || ''}`.trim();
+
+          const refs = header._bankReceiptRefs;
           if (Array.isArray(refs)) {
-            const label = `[${row.code || row.id}] ${row.name || ''}`.trim();
             for (const item of refs as BankReceiptLedgerRecord[]) {
               if (item?.referenceCode) {
-                map.set(normalizeReferenceCode(item.referenceCode), label);
+                recordRefIfEmpty(map, item.referenceCode, label, item.confirmedAt || item.transactionDate);
+              }
+            }
+          }
+          const remoteKt02 = header._kt02Entries;
+          if (Array.isArray(remoteKt02)) {
+            for (const kt of remoteKt02 as Kt02Entry[]) {
+              if (!kt || kt.recordState === 'DELETED') continue;
+              for (const inst of kt.installments ?? []) {
+                const text = `${inst.note || ''} ${inst.label || ''}`;
+                const matches = text.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
+                for (const m of matches) recordRefIfEmpty(map, m, label, inst.date || inst.approvedAt);
+              }
+            }
+          }
+          const remotePos = header._purchaseOrders;
+          if (Array.isArray(remotePos)) {
+            for (const po of remotePos as PurchaseOrder[]) {
+              if (!po || po.status === 'CANCELLED') continue;
+              for (const inst of po.installments ?? []) {
+                if (!inst.isPaid || !inst.voucherNumber) continue;
+                const matches = inst.voucherNumber.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/gi) ?? [];
+                for (const m of matches) recordRefIfEmpty(map, m, label, inst.paidDate);
               }
             }
           }
@@ -304,9 +394,10 @@ export function reconcileReceiptsAgainstProject(params: {
   receipts: Array<{ receipt: ParsedBankReceipt; file: File }>;
   project: Project;
   allProjects: Project[];
-  systemRefs: Map<string, string>;
+  systemRefs: Map<string, BankReceiptRefInfo | string>;
+  pendingPreviewRefs?: Set<string>;
 }): ReconciledReceiptRow[] {
-  const { receipts, project, allProjects, systemRefs } = params;
+  const { receipts, project, allProjects, systemRefs, pendingPreviewRefs } = params;
   const activePos = (project.purchaseOrders ?? []).filter((p) => p.status !== 'CANCELLED');
   const activeKt02 = (project.kt02Entries ?? []).filter(
     (k) => k.recordState !== 'DELETED' && k.recordState !== 'TRANSFERRED_OUT'
@@ -314,11 +405,27 @@ export function reconcileReceiptsAgainstProject(params: {
   const activeExpenses = (project.expenses ?? []).filter(
     (e) => e.recordState !== 'DELETED' && e.recordState !== 'TRANSFERRED_OUT'
   );
+  const seenBatchRefs = new Set<string>(pendingPreviewRefs ? Array.from(pendingPreviewRefs) : []);
 
   return receipts.map(({ receipt, file }) => {
     const refNorm = normalizeReferenceCode(receipt.referenceCode);
-    const duplicateLoc = refNorm ? systemRefs.get(refNorm) : undefined;
-    const isDuplicateReference = Boolean(duplicateLoc);
+    const rawRefEntry = refNorm ? systemRefs.get(refNorm) : undefined;
+    const duplicateInfo: BankReceiptRefInfo | undefined =
+      typeof rawRefEntry === 'string'
+        ? { locationLabel: rawRefEntry }
+        : rawRefEntry;
+    const isBatchDuplicate = Boolean(refNorm && !duplicateInfo && seenBatchRefs.has(refNorm));
+    if (refNorm && !duplicateInfo) {
+      seenBatchRefs.add(refNorm);
+    }
+    const isDuplicateReference = Boolean(duplicateInfo || isBatchDuplicate);
+    const duplicateLoc = duplicateInfo?.locationLabel ?? (isBatchDuplicate ? 'Danh sách đang xem trước' : undefined);
+    const duplicateDate = duplicateInfo?.date;
+    const duplicateMessage = isDuplicateReference
+      ? isBatchDuplicate
+        ? `🚫 Trùng mã ${receipt.referenceCode || refNorm} — File này đã có trong danh sách xem trước`
+        : formatDuplicateReferenceMessage(receipt.referenceCode || refNorm, duplicateDate)
+      : undefined;
     const wrongProjectWarning = detectWrongProjectWarning(receipt, project, allProjects);
 
     // Match PO by PO number / contract number inside description, or normalized vendor name / exact amount
@@ -507,6 +614,8 @@ export function reconcileReceiptsAgainstProject(params: {
       selected,
       isDuplicateReference,
       duplicateLocationLabel: duplicateLoc,
+      duplicateDate,
+      duplicateMessage,
       wrongProjectWarning,
       matchedPo: effectivePo,
       matchedKt02,
@@ -661,9 +770,12 @@ export async function persistConfirmedBankReceipts(params: {
         kt02UpdatedViaCallback = !res || res.ok !== false;
       }
 
-      // 2) Đồng bộ trạng thái đã thanh toán trực tiếp vào purchaseOrder.installments
+      // 2) Ghi nhận trực tiếp vào _kt02Entries (nếu callback bị chặn bởi ĐNTT gate hoặc lỗi) và đồng bộ purchaseOrder.installments
       const linkedPoId = targetKt?.purchaseOrderId || row.targetPoId;
-      if (linkedPoId && isSupabaseConfigured && supabase) {
+      const needsKt02Fallback = !alreadyInKt02 && !kt02UpdatedViaCallback;
+      let kt02UpdatedViaFallback = false;
+
+      if ((linkedPoId || needsKt02Fallback) && isSupabaseConfigured && supabase) {
         try {
           const { data: freshRow } = await supabase
             .from('du_an')
@@ -681,74 +793,76 @@ export async function persistConfirmedBankReceipts(params: {
             ? (freshHeader._purchaseOrders as PurchaseOrder[])
             : (project.purchaseOrders ?? []);
 
-          const nextPos = currentPos.map((po) => {
-            if (po.id !== linkedPoId) return po;
-            const existingInsts = po.installments ?? [];
-            const alreadyInPo = Boolean(
-              refNorm &&
-                existingInsts.some(
-                  (inst) =>
-                    inst.isPaid &&
-                    inst.voucherNumber &&
-                    normalizeReferenceCode(inst.voucherNumber) === refNorm
-                )
-            );
-            if (alreadyInPo) return po;
+          const nextPos = linkedPoId
+            ? currentPos.map((po) => {
+                if (po.id !== linkedPoId) return po;
+                const existingInsts = po.installments ?? [];
+                const alreadyInPo = Boolean(
+                  refNorm &&
+                    existingInsts.some(
+                      (inst) =>
+                        inst.isPaid &&
+                        inst.voucherNumber &&
+                        normalizeReferenceCode(inst.voucherNumber) === refNorm
+                    )
+                );
+                if (alreadyInPo) return po;
 
-            // Tìm đợt chưa chi khớp số tiền hoặc đợt duy nhất chưa chi để đánh dấu isPaid = true
-            let matchedIdx = existingInsts.findIndex(
-              (inst) => !inst.isPaid && Math.abs((Number(inst.amount) || 0) - r.amountDigits) <= 1
-            );
-            if (matchedIdx < 0) {
-              const unpaidIndices = existingInsts
-                .map((inst, idx) => (!inst.isPaid ? idx : -1))
-                .filter((idx) => idx >= 0);
-              if (unpaidIndices.length === 1) {
-                matchedIdx = unpaidIndices[0];
-              }
-            }
+                // Tìm đợt chưa chi khớp số tiền hoặc đợt duy nhất chưa chi để đánh dấu isPaid = true
+                let matchedIdx = existingInsts.findIndex(
+                  (inst) => !inst.isPaid && Math.abs((Number(inst.amount) || 0) - r.amountDigits) <= 1
+                );
+                if (matchedIdx < 0) {
+                  const unpaidIndices = existingInsts
+                    .map((inst, idx) => (!inst.isPaid ? idx : -1))
+                    .filter((idx) => idx >= 0);
+                  if (unpaidIndices.length === 1) {
+                    matchedIdx = unpaidIndices[0];
+                  }
+                }
 
-            let nextInsts: PoPaymentInstallment[];
-            if (matchedIdx >= 0) {
-              nextInsts = existingInsts.map((inst, idx) =>
-                idx === matchedIdx
-                  ? {
-                      ...inst,
+                let nextInsts: PoPaymentInstallment[];
+                if (matchedIdx >= 0) {
+                  nextInsts = existingInsts.map((inst, idx) =>
+                    idx === matchedIdx
+                      ? {
+                          ...inst,
+                          isPaid: true,
+                          paidDate: r.transactionDate,
+                          voucherNumber: r.referenceCode || inst.voucherNumber,
+                          paidByName: currentUser.name,
+                        }
+                      : inst
+                  );
+                } else {
+                  const baseAmt = Number(po.preTaxAmount) || 0;
+                  const poTotal =
+                    po.finalSettlementAmount && po.finalSettlementAmount > 0
+                      ? Math.round(po.finalSettlementAmount)
+                      : Math.max(0, Math.round(baseAmt * (1 + (Number(po.vatPercent) || 0) / 100)));
+                  nextInsts = [
+                    ...existingInsts,
+                    {
+                      id: `po-inst-br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
+                      percent:
+                        poTotal > 0 ? Math.min(100, Math.round((r.amountDigits / poTotal) * 100)) : 0,
+                      amount: r.amountDigits,
+                      dueCondition: 'Biên lai chuyển khoản ngân hàng',
                       isPaid: true,
                       paidDate: r.transactionDate,
-                      voucherNumber: r.referenceCode || inst.voucherNumber,
+                      voucherNumber: r.referenceCode || undefined,
                       paidByName: currentUser.name,
-                    }
-                  : inst
-              );
-            } else {
-              const baseAmt = Number(po.preTaxAmount) || 0;
-              const poTotal =
-                po.finalSettlementAmount && po.finalSettlementAmount > 0
-                  ? Math.round(po.finalSettlementAmount)
-                  : Math.max(0, Math.round(baseAmt * (1 + (Number(po.vatPercent) || 0) / 100)));
-              nextInsts = [
-                ...existingInsts,
-                {
-                  id: `po-inst-br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
-                  percent:
-                    poTotal > 0 ? Math.min(100, Math.round((r.amountDigits / poTotal) * 100)) : 0,
-                  amount: r.amountDigits,
-                  dueCondition: 'Biên lai chuyển khoản ngân hàng',
-                  isPaid: true,
-                  paidDate: r.transactionDate,
-                  voucherNumber: r.referenceCode || undefined,
-                  paidByName: currentUser.name,
-                },
-              ];
-            }
-            return { ...po, installments: nextInsts };
-          });
+                    },
+                  ];
+                }
+                return { ...po, installments: nextInsts };
+              })
+            : currentPos;
 
-          // Fallback an toàn nếu callback KT-02 chưa ghi được -> tự ghi thêm installment vào _kt02Entries
+          // Fallback an toàn nếu callback KT-02 chưa ghi được (VD: chờ duyệt ĐNTT) -> tự ghi thêm installment đã thanh toán vào _kt02Entries
           let nextKt02Header = freshHeader._kt02Entries;
-          if (!alreadyInKt02 && !kt02UpdatedViaCallback) {
+          if (needsKt02Fallback) {
             const currentKtList = Array.isArray(freshHeader._kt02Entries)
               ? (freshHeader._kt02Entries as Kt02Entry[])
               : (project.kt02Entries ?? []);
@@ -768,29 +882,42 @@ export async function persistConfirmedBankReceipts(params: {
                 ? {
                     ...entry,
                     installments: [...(entry.installments ?? []), newInst],
-                    note: missingBadgeText
-                      ? `${entry.note || ''} ${missingBadgeText}`.trim()
-                      : entry.note,
+                    note:
+                      missingBadgeText && !(entry.note || '').includes(missingBadgeText)
+                        ? `${entry.note || ''} ${missingBadgeText}`.trim()
+                        : entry.note,
                     updatedAt: nowIso,
                   }
                 : entry
             );
           }
 
-          await supabase
+          const { error: updErr } = await supabase
             .from('du_an')
             .update({
               sample_header: {
                 ...freshHeader,
-                _purchaseOrders: nextPos,
-                ...(nextKt02Header ? { _kt02Entries: nextKt02Header } : {}),
+                ...(linkedPoId ? { _purchaseOrders: nextPos } : {}),
+                ...(needsKt02Fallback ? { _kt02Entries: nextKt02Header } : {}),
               },
               updated_at: new Date().toISOString(),
             })
             .eq('id', project.id);
+          if (!updErr && needsKt02Fallback) {
+            kt02UpdatedViaFallback = true;
+          }
         } catch {
           void updateDuAnDirect;
         }
+      }
+
+      if (needsKt02Fallback && !kt02UpdatedViaFallback) {
+        return {
+          ok: false,
+          appliedCount,
+          missingDocsAlertCount,
+          error: `Không thể ghi nhận thanh toán vào dòng KT-02 cho biên lai ${r.referenceCode || row.file.name}. Vui lòng kiểm tra kết nối Supabase và thử lại.`,
+        };
       }
     } else if (row.reconcileAction === 'LINK_EXISTING_EXPENSE' && row.targetExpenseId) {
       targetKind = 'EXPENSE';
@@ -959,4 +1086,244 @@ export async function persistConfirmedBankReceipts(params: {
   }
 
   return { ok: true, appliedCount, missingDocsAlertCount };
+}
+
+/**
+ * Xóa một bản nạp nháp biên lai ngân hàng cũ khỏi project.expenses (`chi_phi`),
+ * gỡ đợt chi tương ứng khỏi `_kt02Entries` / `_purchaseOrders`, và giải phóng mã FT/LD
+ * khỏi `_bankReceiptRefs` + `localStorage` để người dùng có thể kéo thả nạp lại từ đầu.
+ */
+export async function deleteBankReceiptLedgerRecord(params: {
+  project: Project;
+  record: BankReceiptLedgerRecord;
+}): Promise<{
+  ok: boolean;
+  nextLedger: BankReceiptLedgerRecord[];
+  error?: string;
+}> {
+  const { project, record } = params;
+  const refNorm = normalizeReferenceCode(record.referenceCode);
+  const existingLedger = await loadProjectBankReceiptLedger(project.id);
+  const nextLedger = existingLedger.filter((item) => {
+    const sameRef = refNorm && normalizeReferenceCode(item.referenceCode) === refNorm;
+    const sameRecord =
+      item.referenceCode === record.referenceCode && item.confirmedAt === record.confirmedAt;
+    return !sameRef && !sameRecord;
+  });
+
+  const stripRefText = (raw?: string): string => {
+    if (!raw) return '';
+    let out = raw;
+    if (refNorm) {
+      out = out.replace(new RegExp(`\\[Mã NH:\\s*${refNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]`, 'gi'), '');
+    }
+    out = out.replace(/⚠️\s*Đã chi\s*—\s*Chờ hoàn tất\s*[^·|\n]*/gi, '');
+    out = out.replace(/·\s*·/g, '·').replace(/\s{2,}/g, ' ').trim();
+    return out;
+  };
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      // 1) Dọn chi_phi: xóa bản ghi exp-br-* do nạp nhầm, hoặc gỡ tag/biên lai nếu gắn vào chi phí có sẵn
+      const candidateExpIds = new Set<string>();
+      if (record.targetKind === 'EXPENSE' && record.targetId) {
+        candidateExpIds.add(record.targetId);
+      }
+      for (const exp of project.expenses ?? []) {
+        const voucherNorm = normalizeReferenceCode(exp.companyPrepaidVoucher || '');
+        const noteNorm = normalizeReferenceCode(exp.note || '');
+        if (
+          (refNorm && voucherNorm === refNorm) ||
+          (refNorm && noteNorm.includes(refNorm))
+        ) {
+          candidateExpIds.add(exp.id);
+        }
+      }
+
+      for (const expId of candidateExpIds) {
+        const matchedExp = (project.expenses ?? []).find((e) => e.id === expId);
+        if (expId.startsWith('exp-br-')) {
+          const { error: delErr } = await supabase
+            .from('chi_phi')
+            .delete()
+            .eq('id', expId)
+            .eq('du_an_id', project.id);
+          if (delErr) {
+            return {
+              ok: false,
+              nextLedger: existingLedger,
+              error: `Không thể xóa khoản chi phí nháp (${expId}) trên Supabase: ${delErr.message}`,
+            };
+          }
+        } else if (matchedExp) {
+          const cleanedExp: ExpenseItem = {
+            ...matchedExp,
+            companyPrepaidVoucher:
+              refNorm && normalizeReferenceCode(matchedExp.companyPrepaidVoucher || '') === refNorm
+                ? undefined
+                : matchedExp.companyPrepaidVoucher,
+            note: stripRefText(matchedExp.note),
+            uncAttachments: (matchedExp.uncAttachments ?? []).filter(
+              (att) =>
+                !(record.receiptUrl && att.url === record.receiptUrl) &&
+                !(record.receiptFileName && att.name === record.receiptFileName)
+            ),
+          };
+          await upsertChiPhiExpenseDirect(project.id, cleanedExp);
+        }
+      }
+
+      // 2) Đọc fresh sample_header từ du_an để gỡ đợt chi khỏi _kt02Entries, _purchaseOrders & giải phóng _bankReceiptRefs
+      const { data: freshRow, error: readErr } = await supabase
+        .from('du_an')
+        .select('sample_header')
+        .eq('id', project.id)
+        .maybeSingle();
+      if (readErr) {
+        return {
+          ok: false,
+          nextLedger: existingLedger,
+          error: `Không thể đọc dữ liệu dự án từ Supabase: ${readErr.message}`,
+        };
+      }
+
+      const freshHeader =
+        freshRow &&
+        typeof (freshRow as { sample_header?: unknown }).sample_header === 'object' &&
+        (freshRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+          ? { ...(freshRow as { sample_header: Record<string, unknown> }).sample_header }
+          : {};
+
+      const matchesReceiptRef = (text?: string): boolean => {
+        if (!refNorm || !text) return false;
+        return normalizeReferenceCode(text).includes(refNorm);
+      };
+
+      let nextKt02Header = freshHeader._kt02Entries;
+      if (Array.isArray(freshHeader._kt02Entries)) {
+        const currentKt = freshHeader._kt02Entries as Kt02Entry[];
+        const nowIso = new Date().toISOString();
+        nextKt02Header = currentKt
+          .filter((entry) => {
+            // Xóa dòng KT-02 mới nếu được sinh riêng từ bản nạp biên lai này
+            const createdByThisReceipt =
+              record.targetKind === 'KT02' &&
+              (entry.id.startsWith('kt02-br-') ||
+                (entry.workScope && matchesReceiptRef(entry.workScope))) &&
+              matchesReceiptRef(entry.note) &&
+              (entry.installments ?? []).length === 0;
+            return !createdByThisReceipt;
+          })
+          .map((entry) => {
+            const origInsts = entry.installments ?? [];
+            const filteredInsts = origInsts.filter(
+              (inst) =>
+                !(matchesReceiptRef(inst.label) || matchesReceiptRef(inst.note))
+            );
+            const noteHasRef = matchesReceiptRef(entry.note);
+            if (filteredInsts.length === origInsts.length && !noteHasRef) {
+              return entry;
+            }
+            return {
+              ...entry,
+              installments: filteredInsts,
+              note: noteHasRef ? stripRefText(entry.note) : entry.note,
+              updatedAt: nowIso,
+            };
+          });
+      }
+
+      let nextPosHeader = freshHeader._purchaseOrders;
+      if (Array.isArray(freshHeader._purchaseOrders)) {
+        const currentPos = freshHeader._purchaseOrders as PurchaseOrder[];
+        nextPosHeader = currentPos.map((po) => {
+          const origInsts = po.installments ?? [];
+          let changed = false;
+          const nextInsts = origInsts
+            .filter((inst) => {
+              const isAutoBrInst =
+                inst.id.startsWith('po-inst-br-') && matchesReceiptRef(inst.voucherNumber);
+              if (isAutoBrInst) changed = true;
+              return !isAutoBrInst;
+            })
+            .map((inst) => {
+              if (inst.isPaid && matchesReceiptRef(inst.voucherNumber)) {
+                changed = true;
+                return {
+                  ...inst,
+                  isPaid: false,
+                  paidDate: undefined,
+                  voucherNumber: undefined,
+                  paidByName: undefined,
+                };
+              }
+              return inst;
+            });
+          return changed ? { ...po, installments: nextInsts } : po;
+        });
+      }
+
+      const remoteRefs = Array.isArray(freshHeader._bankReceiptRefs)
+        ? (freshHeader._bankReceiptRefs as BankReceiptLedgerRecord[])
+        : existingLedger;
+      const filteredRemoteRefs = remoteRefs.filter((item) => {
+        const sameRef = refNorm && normalizeReferenceCode(item.referenceCode) === refNorm;
+        const sameRecord =
+          item.referenceCode === record.referenceCode && item.confirmedAt === record.confirmedAt;
+        return !sameRef && !sameRecord;
+      });
+
+      const { error: updErr } = await supabase
+        .from('du_an')
+        .update({
+          sample_header: {
+            ...freshHeader,
+            ...(Array.isArray(freshHeader._kt02Entries) ? { _kt02Entries: nextKt02Header } : {}),
+            ...(Array.isArray(freshHeader._purchaseOrders) ? { _purchaseOrders: nextPosHeader } : {}),
+            _bankReceiptRefs: filteredRemoteRefs,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', project.id);
+
+      if (updErr) {
+        return {
+          ok: false,
+          nextLedger: existingLedger,
+          error: `Không thể giải phóng mã FT trên Supabase: ${updErr.message}`,
+        };
+      }
+
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(
+            getBankReceiptLedgerKey(project.id),
+            JSON.stringify(filteredRemoteRefs)
+          );
+        }
+      } catch {
+        // non-fatal
+      }
+
+      return { ok: true, nextLedger: filteredRemoteRefs };
+    } catch (err) {
+      return {
+        ok: false,
+        nextLedger: existingLedger,
+        error: err instanceof Error ? err.message : 'Lỗi kết nối Supabase khi xóa bản nạp cũ.',
+      };
+    }
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(
+        getBankReceiptLedgerKey(project.id),
+        JSON.stringify(nextLedger)
+      );
+    }
+  } catch {
+    // non-fatal
+  }
+  return { ok: true, nextLedger };
 }

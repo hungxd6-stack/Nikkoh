@@ -15,14 +15,17 @@ import { ExpenseItem, Kt02Category, Project, UserAccount } from '../../types/nik
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { CurrencyInput } from '../../components/CurrencyInput';
 import {
+  normalizeReferenceCode,
   parseBankReceiptImage,
   type ParsedBankReceipt,
   verifyAmountMatchesWords,
 } from './receiptOcrParser';
 import { computeKt02RowMetrics } from '../../utils/kt02';
 import {
+  deleteBankReceiptLedgerRecord,
   detectMissingDocsForPayment,
   fetchAllSystemBankReceiptRefs,
+  formatDuplicateReferenceMessage,
   formatMissingDocsBadge,
   loadProjectBankReceiptLedger,
   persistConfirmedBankReceipts,
@@ -79,6 +82,8 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
   const [scanStatusText, setScanStatusText] = useState('');
   const [rows, setRows] = useState<ReconciledReceiptRow[]>([]);
   const [committing, setCommitting] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [ledger, setLedger] = useState<BankReceiptLedgerRecord[]>([]);
 
@@ -127,11 +132,17 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
         });
         parsed.push({ receipt: r, file: f });
       }
+      const pendingPreviewRefs = new Set(
+        rows
+          .map((x) => normalizeReferenceCode(x.receipt.referenceCode))
+          .filter(Boolean)
+      );
       const reconciled = reconcileReceiptsAgainstProject({
         receipts: parsed,
         project,
         allProjects: allProjects.length > 0 ? allProjects : [project],
         systemRefs,
+        pendingPreviewRefs,
       });
       setRows((prev) => [...prev, ...reconciled]);
     } finally {
@@ -181,6 +192,45 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
       });
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const handleDeleteLedgerRecord = async (rec: BankReceiptLedgerRecord, recKey: string) => {
+    if (deletingKey) return;
+    setDeletingKey(recKey);
+    setConfirmDeleteKey(null);
+    setFeedback(null);
+    try {
+      const res = await deleteBankReceiptLedgerRecord({ project, record: rec });
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Không thể xóa bản nạp nháp cũ.' });
+        return;
+      }
+      setLedger(res.nextLedger);
+      const releasedNorm = normalizeReferenceCode(rec.referenceCode);
+      if (releasedNorm) {
+        setRows((prev) =>
+          prev.map((row) =>
+            normalizeReferenceCode(row.receipt.referenceCode) === releasedNorm &&
+            row.isDuplicateReference
+              ? {
+                  ...row,
+                  isDuplicateReference: false,
+                  duplicateLocationLabel: undefined,
+                  duplicateDate: undefined,
+                  duplicateMessage: undefined,
+                  selected: row.reconcileAction !== 'SKIP',
+                }
+              : row
+          )
+        );
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Đã xóa bản nạp nháp cũ (${rec.referenceCode} · ${formatVND(rec.amount)}) và giải phóng mã FT trên Supabase. Bạn có thể kéo thả lại ảnh biên lai để nạp chuẩn từ đầu.`,
+      });
+    } finally {
+      setDeletingKey(null);
     }
   };
 
@@ -275,47 +325,86 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
           </div>
         )}
 
-        {/* Saved Missing-Doc Alerts Strip */}
-        {missingDocRecords.length > 0 && rows.length === 0 && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-3 space-y-1.5 text-xs">
-            <div className="font-bold text-rose-900 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>Các khoản đã đối soát biên lai NH nhưng đang thiếu chứng từ PO / HĐ / ĐNTT:</span>
+        {/* Saved Missing-Doc Alerts Strip (Khung vàng — kèm nút Xóa để nạp lại) */}
+        {missingDocRecords.length > 0 && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50/80 p-3 space-y-2 text-xs">
+            <div className="font-bold text-amber-950 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                ⚠️ Các khoản đã đối soát biên lai NH nhưng đang thiếu chứng từ PO/HĐ/ĐNTT ({missingDocRecords.length}):
+              </span>
             </div>
-            <div className="space-y-1">
-              {missingDocRecords.slice(0, 5).map((rec) => (
-                <div
-                  key={`${rec.referenceCode}-${rec.confirmedAt}`}
-                  className="flex flex-wrap items-center justify-between gap-2 bg-white border border-rose-200 rounded-lg px-2.5 py-1.5"
-                >
-                  <div className="min-w-0 flex flex-wrap items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
-                      {formatMissingDocsBadge(rec.missingDocs)}
-                    </span>
-                    <span className="font-semibold text-slate-900 truncate">
-                      {rec.recipientName || 'Chưa rõ NCC'}
-                    </span>
-                    <span className="font-mono-tabular text-[11px] text-slate-600">
-                      ({rec.referenceCode} · {formatDateVN(rec.transactionDate)})
-                    </span>
+            <div className="space-y-1.5">
+              {missingDocRecords.map((rec) => {
+                const recKey = `${rec.referenceCode}-${rec.confirmedAt}`;
+                const isDeleting = deletingKey === recKey;
+                const isConfirming = confirmDeleteKey === recKey;
+                return (
+                  <div
+                    key={recKey}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                        {formatMissingDocsBadge(rec.missingDocs)}
+                      </span>
+                      <span className="font-semibold text-slate-900 truncate">
+                        {rec.recipientName || 'Chưa rõ NCC'}
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-slate-600">
+                        ({rec.referenceCode} · {formatDateVN(rec.transactionDate)})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span className="font-mono-tabular font-bold text-rose-800">
+                        {formatVND(rec.amount)}
+                      </span>
+                      {rec.receiptUrl && (
+                        <a
+                          href={rec.receiptUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[11px] text-blue-700 hover:underline font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" /> Biên lai
+                        </a>
+                      )}
+                      {isConfirming ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteLedgerRecord(rec, recKey)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeleting ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                            <span>Xác nhận xóa</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="px-1.5 py-0.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10.5px] font-semibold cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(deletingKey)}
+                          onClick={() => setConfirmDeleteKey(recKey)}
+                          title="Xóa bản nạp nháp cũ khỏi chi phí / KT-02 và giải phóng mã FT để nạp lại"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-[10.5px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3 shrink-0" />
+                          <span>🗑️ Xóa để nạp lại</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-mono-tabular font-bold text-rose-800">
-                      {formatVND(rec.amount)}
-                    </span>
-                    {rec.receiptUrl && (
-                      <a
-                        href={rec.receiptUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[11px] text-blue-700 hover:underline font-semibold"
-                      >
-                        <ExternalLink className="w-3 h-3" /> Biên lai
-                      </a>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -398,9 +487,12 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                             </div>
                           </div>
                           {lockedDuplicate && (
-                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
-                              <Ban className="w-3 h-3 shrink-0" />
-                              <span>🚫 Đã hạch toán trước đó (Trùng mã FT)</span>
+                            <div className="flex items-start gap-1 px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-bold leading-snug">
+                              <Ban className="w-3 h-3 shrink-0 mt-0.5" />
+                              <span>
+                                {row.duplicateMessage ||
+                                  formatDuplicateReferenceMessage(r.referenceCode, row.duplicateDate)}
+                              </span>
                             </div>
                           )}
                           {row.duplicateLocationLabel && (
@@ -417,19 +509,39 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                             onChangeValue={(val) => {
                               const nextAmt = Math.max(0, Math.round(val));
                               const v = verifyAmountMatchesWords(nextAmt, r.amountInWords);
-                              updateRow(r.localId, (cur) => ({
-                                ...cur,
-                                receipt: {
-                                  ...cur.receipt,
-                                  amountDigits: nextAmt,
-                                  isAmountVerified: v.isVerified,
-                                  amountVerificationNote: v.note,
-                                },
-                                amountOverrideText:
-                                  cur.oldAmount && cur.oldAmount !== nextAmt
-                                    ? `⚡ Cập nhật theo biên lai NH: ${cur.oldAmount.toLocaleString('vi-VN')} đ → ${nextAmt.toLocaleString('vi-VN')} đ`
-                                    : undefined,
-                              }));
+                              updateRow(r.localId, (cur) => {
+                                let nextOverride: string | undefined;
+                                if (cur.reconcileAction === 'LINK_EXISTING_KT02' && cur.matchedKt02) {
+                                  const m = computeKt02RowMetrics(cur.matchedKt02, cur.matchedPo);
+                                  const contractTotal = Math.max(
+                                    0,
+                                    Math.round(m.effectiveBaseline || m.contractValueAfterTax)
+                                  );
+                                  const paidSoFar = Math.max(0, Math.round(m.paidTotal));
+                                  if (nextAmt > 0 && contractTotal > 0) {
+                                    const nextPaid = paidSoFar + nextAmt;
+                                    const nextRem = Math.max(0, contractTotal - nextPaid);
+                                    nextOverride =
+                                      paidSoFar === 0 && nextRem === 0
+                                        ? `✅ Khớp 100% — Sau xác nhận: ${nextPaid.toLocaleString('vi-VN')} đ / ${contractTotal.toLocaleString('vi-VN')} đ · Còn lại: 0 đ`
+                                        : nextPaid > contractTotal
+                                        ? `⚠️ Vượt tổng HĐ: Đã chi ${paidSoFar.toLocaleString('vi-VN')} đ + Biên lai ${nextAmt.toLocaleString('vi-VN')} đ > ${contractTotal.toLocaleString('vi-VN')} đ`
+                                        : `⚡ Cập nhật thanh toán KT-02: ${paidSoFar.toLocaleString('vi-VN')} đ → ${nextPaid.toLocaleString('vi-VN')} đ · Còn lại: ${nextRem.toLocaleString('vi-VN')} đ`;
+                                  }
+                                } else if (cur.oldAmount && cur.oldAmount !== nextAmt) {
+                                  nextOverride = `⚡ Cập nhật theo biên lai NH: ${cur.oldAmount.toLocaleString('vi-VN')} đ → ${nextAmt.toLocaleString('vi-VN')} đ`;
+                                }
+                                return {
+                                  ...cur,
+                                  receipt: {
+                                    ...cur.receipt,
+                                    amountDigits: nextAmt,
+                                    isAmountVerified: v.isVerified,
+                                    amountVerificationNote: v.note,
+                                  },
+                                  amountOverrideText: nextOverride,
+                                };
+                              });
                             }}
                             className={`w-full px-2 py-1 rounded border font-mono-tabular font-bold ${
                               !r.isAmountVerified
