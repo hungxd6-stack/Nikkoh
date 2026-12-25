@@ -19,8 +19,11 @@ import {
   type ParsedBankReceipt,
   verifyAmountMatchesWords,
 } from './receiptOcrParser';
+import { computeKt02RowMetrics } from '../../utils/kt02';
 import {
+  detectMissingDocsForPayment,
   fetchAllSystemBankReceiptRefs,
+  formatMissingDocsBadge,
   loadProjectBankReceiptLedger,
   persistConfirmedBankReceipts,
   reconcileReceiptsAgainstProject,
@@ -287,7 +290,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                 >
                   <div className="min-w-0 flex flex-wrap items-center gap-1.5">
                     <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
-                      ⚠️ Đã chi — Thiếu {rec.missingDocs.join(' / ')}
+                      {formatMissingDocsBadge(rec.missingDocs)}
                     </span>
                     <span className="font-semibold text-slate-900 truncate">
                       {rec.recipientName || 'Chưa rõ NCC'}
@@ -447,7 +450,15 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                             </span>
                           )}
                           {row.amountOverrideText && (
-                            <div className="text-[10.5px] font-extrabold text-amber-900 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5">
+                            <div
+                              className={`text-[10.5px] font-extrabold rounded px-1.5 py-0.5 border ${
+                                row.amountOverrideText.startsWith('✅')
+                                  ? 'text-emerald-900 bg-emerald-50 border-emerald-300'
+                                  : row.amountOverrideText.startsWith('⚠️')
+                                  ? 'text-rose-900 bg-rose-50 border-rose-300'
+                                  : 'text-amber-900 bg-amber-100 border-amber-300'
+                              }`}
+                            >
                               {row.amountOverrideText}
                             </div>
                           )}
@@ -521,22 +532,80 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                             </option>
                           </select>
 
+                          {row.matchedKt02 && row.reconcileAction === 'LINK_EXISTING_KT02' && (
+                            <div className="text-[10.5px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-1">
+                              🎯 {row.matchReasonText || 'Đã tự khớp dòng KT-02'}:{' '}
+                              <span className="text-slate-900">
+                                {row.matchedKt02Index ? `#${row.matchedKt02Index} ` : ''}
+                                {row.matchedKt02.vendorName}
+                              </span>
+                            </div>
+                          )}
+
                           {row.reconcileAction === 'LINK_EXISTING_KT02' && activeKt02List.length > 0 && (
                             <select
                               value={row.targetKt02Id || ''}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                const nextIdx = activeKt02List.findIndex((k) => k.id === nextId);
+                                const nextKt = nextIdx >= 0 ? activeKt02List[nextIdx] : undefined;
+                                const nextPo = nextKt?.purchaseOrderId
+                                  ? (project.purchaseOrders ?? []).find(
+                                      (p) => p.id === nextKt.purchaseOrderId && p.status !== 'CANCELLED'
+                                    )
+                                  : undefined;
+                                const m = nextKt ? computeKt02RowMetrics(nextKt, nextPo) : null;
+                                const contractTotal = m
+                                  ? Math.max(0, Math.round(m.effectiveBaseline || m.contractValueAfterTax))
+                                  : 0;
+                                const paidSoFar = m ? Math.max(0, Math.round(m.paidTotal)) : 0;
+                                const nextPaid = paidSoFar + r.amountDigits;
+                                const nextRem = Math.max(0, contractTotal - nextPaid);
+                                const nextOverride =
+                                  nextKt && r.amountDigits > 0 && contractTotal > 0
+                                    ? paidSoFar === 0 && nextRem === 0
+                                      ? `✅ Khớp 100% — Sau xác nhận: ${nextPaid.toLocaleString('vi-VN')} đ / ${contractTotal.toLocaleString('vi-VN')} đ · Còn lại: 0 đ`
+                                      : nextPaid > contractTotal
+                                      ? `⚠️ Vượt tổng HĐ: Đã chi ${paidSoFar.toLocaleString('vi-VN')} đ + Biên lai ${r.amountDigits.toLocaleString('vi-VN')} đ > ${contractTotal.toLocaleString('vi-VN')} đ`
+                                      : `⚡ Cập nhật thanh toán KT-02: ${paidSoFar.toLocaleString('vi-VN')} đ → ${nextPaid.toLocaleString('vi-VN')} đ · Còn lại: ${nextRem.toLocaleString('vi-VN')} đ`
+                                    : undefined;
+
                                 updateRow(r.localId, (cur) => ({
                                   ...cur,
-                                  targetKt02Id: e.target.value,
-                                }))
-                              }
-                              className="w-full px-2 py-1 rounded border border-blue-300 bg-blue-50/50 text-[11px]"
+                                  targetKt02Id: nextId,
+                                  targetPoId: nextPo?.id,
+                                  matchedKt02: nextKt,
+                                  matchedKt02Index: nextIdx >= 0 ? nextIdx + 1 : undefined,
+                                  matchedPo: nextPo,
+                                  matchReasonText: 'Đã chọn dòng KT-02',
+                                  oldAmount: paidSoFar > 0 ? paidSoFar : contractTotal,
+                                  amountOverrideText: nextOverride,
+                                  missingDocs: detectMissingDocsForPayment(
+                                    project,
+                                    nextPo,
+                                    cur.receipt.receiptCategory
+                                  ),
+                                }));
+                              }}
+                              className="w-full px-2 py-1 rounded border border-blue-300 bg-blue-50/50 text-[11px] font-semibold"
                             >
-                              {activeKt02List.map((kt) => (
-                                <option key={kt.id} value={kt.id}>
-                                  {kt.vendorName} — {kt.workScope}
-                                </option>
-                              ))}
+                              {activeKt02List.map((kt, idx) => {
+                                const lp = kt.purchaseOrderId
+                                  ? (project.purchaseOrders ?? []).find(
+                                      (p) => p.id === kt.purchaseOrderId && p.status !== 'CANCELLED'
+                                    )
+                                  : undefined;
+                                const km = computeKt02RowMetrics(kt, lp);
+                                const total = Math.max(
+                                  0,
+                                  Math.round(km.effectiveBaseline || km.contractValueAfterTax)
+                                );
+                                return (
+                                  <option key={kt.id} value={kt.id}>
+                                    #{idx + 1} {kt.vendorName} — {formatVND(total)}
+                                  </option>
+                                );
+                              })}
                             </select>
                           )}
 
@@ -561,7 +630,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
 
                           {row.missingDocs.length > 0 && row.reconcileAction !== 'SKIP' && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[10px] font-bold">
-                              ⚠️ Đã chi — Thiếu {row.missingDocs.join(' / ')}
+                              {formatMissingDocsBadge(row.missingDocs)}
                             </span>
                           )}
                         </td>

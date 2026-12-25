@@ -3,6 +3,8 @@ import {
   ExpenseItem,
   Kt02Category,
   Kt02Entry,
+  Kt02Installment,
+  PoPaymentInstallment,
   Project,
   PurchaseOrder,
   UserAccount,
@@ -13,6 +15,7 @@ import {
   updateDuAnDirect,
   upsertChiPhiExpenseDirect,
 } from '../../services/nikkohStore';
+import { computeKt02RowMetrics } from '../../utils/kt02';
 import { uploadFileToNikkohStorage, type StorageFolder } from '../../services/storageService';
 import {
   normalizeReferenceCode,
@@ -28,7 +31,7 @@ export type ReconcileActionMode =
   | 'CREATE_NEW_KT02'
   | 'CREATE_NEW_EXPENSE';
 
-export type MissingDocType = 'PO' | 'HĐ' | 'ĐNTT';
+export type MissingDocType = 'PO' | 'HĐ' | 'HĐTC' | 'ĐNTT';
 
 export interface BankReceiptLedgerRecord {
   referenceCode: string;
@@ -62,7 +65,9 @@ export interface ReconciledReceiptRow {
   /** Thông tin dòng khớp gợi ý */
   matchedPo?: PurchaseOrder;
   matchedKt02?: Kt02Entry;
+  matchedKt02Index?: number;
   matchedExpense?: ExpenseItem;
+  matchReasonText?: string;
   reconcileAction: ReconcileActionMode;
   targetKt02Id?: string;
   targetExpenseId?: string;
@@ -70,27 +75,56 @@ export interface ReconciledReceiptRow {
   /** Ghi đè theo biên lai ngân hàng nếu số cũ khác số biên lai */
   oldAmount?: number;
   amountOverrideText?: string;
-  /** Cảnh báo thiếu chứng từ PO / HĐ / ĐNTT */
+  /** Cảnh báo thiếu chứng từ PO / HĐTC / ĐNTT */
   missingDocs: MissingDocType[];
 }
 
-function cleanVendorTokens(raw: string): string {
+/**
+ * Chuẩn hóa mạnh tên Nhà thầu / NCC tiếng Việt để khớp chính xác giữa biên lai ngân hàng
+ * (không dấu, viết tắt HN / HCM / CTY / CP / TNHH / TM / XD) và dòng KT-02 / PO có dấu đầy đủ.
+ */
+export function normalizeVendorNameForMatch(raw: string): string {
   return stripVietnameseDiacritics(raw)
     .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\btp\s*hcm\b|\btphcm\b/g, 'ho chi minh')
+    .replace(/\bhcm\b/g, 'ho chi minh')
+    .replace(/\bhn\b/g, 'ha noi')
+    .replace(/\bcty\b/g, 'cong ty')
+    .replace(/\btnhh\b/g, 'trach nhiem huu han')
+    .replace(/\bcp\b/g, 'co phan')
+    .replace(/\bmtv\b/g, 'mot thanh vien')
+    .replace(/\btm\b/g, 'thuong mai')
+    .replace(/\bxd\b/g, 'xay dung')
+    .replace(/\bdv\b/g, 'dich vu')
+    .replace(/\bsx\b/g, 'san xuat')
+    .replace(/\bdt\b/g, 'dau tu')
+    .replace(/\bkt\b/g, 'ky thuat')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanVendorTokens(raw: string): string {
+  return normalizeVendorNameForMatch(raw)
     .replace(
-      /\b(cong ty|cty|tnhh|co phan|cp|mtv|tm|dv|xd|sx|thuong mai|dich vu|xay dung|san xuat|ong|ba|anh|chi|mr|mrs|ms)\b/g,
+      /\b(cong ty|trach nhiem huu han|co phan|mot thanh vien|thuong mai|dich vu|xay dung|san xuat|dau tu|ky thuat|ong|ba|anh|chi|mr|mrs|ms)\b/g,
       ' '
     )
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-function vendorSimilarity(a: string, b: string): number {
+export function vendorSimilarity(a: string, b: string): number {
+  const fullA = normalizeVendorNameForMatch(a);
+  const fullB = normalizeVendorNameForMatch(b);
+  if (!fullA || !fullB) return 0;
+  if (fullA === fullB) return 1;
+
   const na = cleanVendorTokens(a);
   const nb = cleanVendorTokens(b);
   if (!na || !nb) return 0;
   if (na === nb) return 1;
-  if (na.includes(nb) || nb.includes(na)) return 0.9;
+  if (na.includes(nb) || nb.includes(na)) return 0.94;
+
   const tokA = new Set(na.split(' ').filter((w) => w.length >= 2));
   const tokB = new Set(nb.split(' ').filter((w) => w.length >= 2));
   if (tokA.size === 0 || tokB.size === 0) return 0;
@@ -98,20 +132,21 @@ function vendorSimilarity(a: string, b: string): number {
   for (const w of tokA) {
     if (tokB.has(w)) hits++;
   }
-  return hits / Math.max(tokA.size, tokB.size);
+  const unionSize = Math.max(tokA.size, tokB.size);
+  const minSize = Math.min(tokA.size, tokB.size);
+  const strictRatio = hits / unionSize;
+  const subsetRatio = minSize >= 3 ? hits / minSize : 0;
+  return Math.max(strictRatio, subsetRatio * 0.9);
 }
 
-function getKt02PaidOrContractAmount(entry: Kt02Entry): number {
-  const instSum = (entry.installments ?? []).reduce(
-    (s, i) => s + (Number(i.amount) || 0),
-    0
-  );
-  if (instSum > 0) return Math.round(instSum);
-  if (entry.settledAmount > 0) return Math.round(entry.settledAmount);
-  const base = Number(entry.preTaxAmount) || 0;
-  const vat = Number(entry.vatPercent) || 0;
-  const tncn = Number(entry.tncnPercent) || 0;
-  return Math.max(0, Math.round(base * (1 + vat / 100 - tncn / 100)));
+function getKt02ContractTotal(entry: Kt02Entry, linkedPo?: PurchaseOrder | null): number {
+  const metrics = computeKt02RowMetrics(entry, linkedPo);
+  return Math.max(0, Math.round(metrics.effectiveBaseline || metrics.contractValueAfterTax));
+}
+
+function getKt02PaidTotal(entry: Kt02Entry): number {
+  const metrics = computeKt02RowMetrics(entry);
+  return Math.max(0, Math.round(metrics.paidTotal));
 }
 
 function getExpenseTotalAmount(exp: ExpenseItem): number {
@@ -210,21 +245,26 @@ export function detectMissingDocsForPayment(
     return [];
   }
   if (!po) {
-    return ['PO', 'HĐ', 'ĐNTT'];
+    return ['PO', 'HĐTC', 'ĐNTT'];
   }
   const missing: MissingDocType[] = [];
-  const hasContract =
+  const hasCompletedContract =
     Boolean(po.skipContract) ||
-    po.contractStatus === 'COMPLETED' ||
-    Boolean(po.contractNumber?.trim()) ||
-    Boolean(po.contractCustomText?.trim());
-  if (!hasContract) missing.push('HĐ');
+    po.contractStatus === 'COMPLETED';
+  if (!hasCompletedContract) {
+    missing.push(po.partnerType === 'LABOR' ? 'HĐ' : 'HĐTC');
+  }
 
   const hasDntt = (project.paymentRequests ?? []).some(
     (pr) => pr.poId === po.id && pr.status !== 'DRAFT'
   );
   if (!hasDntt) missing.push('ĐNTT');
   return missing;
+}
+
+export function formatMissingDocsBadge(missingDocs: MissingDocType[]): string {
+  if (missingDocs.length === 0) return '';
+  return `⚠️ Đã chi — Chờ hoàn tất ${missingDocs.join(' / ')}`;
 }
 
 function detectWrongProjectWarning(
@@ -281,38 +321,132 @@ export function reconcileReceiptsAgainstProject(params: {
     const isDuplicateReference = Boolean(duplicateLoc);
     const wrongProjectWarning = detectWrongProjectWarning(receipt, project, allProjects);
 
-    // Match PO by PO number / contract number inside description, or vendor name
+    // Match PO by PO number / contract number inside description, or normalized vendor name / exact amount
     const descUpper = (receipt.description || '').toUpperCase();
-    const matchedPo = activePos.find((po) => {
+    const descNorm = stripVietnameseDiacritics(receipt.description || '');
+    const getPoTotal = (po: PurchaseOrder) => {
+      if (po.finalSettlementAmount && po.finalSettlementAmount > 0) {
+        return Math.round(po.finalSettlementAmount);
+      }
+      const base = Number(po.preTaxAmount) || 0;
+      const vat = Number(po.vatPercent) || 0;
+      return Math.max(0, Math.round(base * (1 + vat / 100)));
+    };
+
+    const poByCode = activePos.find((po) => {
       const poNo = (po.poNumber || '').trim().toUpperCase();
       const cNo = (po.contractNumber || '').trim().toUpperCase();
       if (poNo.length >= 4 && descUpper.includes(poNo)) return true;
       if (cNo.length >= 4 && descUpper.includes(cNo)) return true;
       return false;
-    }) ?? activePos.find((po) => vendorSimilarity(receipt.recipientName, po.partnerName) >= 0.72);
+    });
 
-    // Match KT-02 row
-    const matchedKt02 =
-      (matchedPo ? activeKt02.find((k) => k.purchaseOrderId === matchedPo.id) : undefined) ??
-      activeKt02.find((k) => {
-        const sim = vendorSimilarity(receipt.recipientName, k.vendorName);
-        if (sim >= 0.72) return true;
-        const amt = getKt02PaidOrContractAmount(k);
-        return sim >= 0.45 && amt > 0 && amt === receipt.amountDigits;
-      });
+    let matchedPo: PurchaseOrder | undefined = poByCode;
+    if (!matchedPo) {
+      let bestPoScore = 0;
+      for (const po of activePos) {
+        const sim = Math.max(
+          vendorSimilarity(receipt.recipientName, po.partnerName),
+          vendorSimilarity(receipt.description, po.partnerName) * 0.85
+        );
+        const poTotal = getPoTotal(po);
+        const exactAmt = receipt.amountDigits > 0 && poTotal > 0 && poTotal === receipt.amountDigits;
+        const score = sim + (exactAmt ? 0.35 : 0);
+        if ((sim >= 0.65 || (exactAmt && sim >= 0.3)) && score > bestPoScore) {
+          bestPoScore = score;
+          matchedPo = po;
+        }
+      }
+    }
 
-    // Match Expense row
+    // Match KT-02 row with highest priority: PO link -> PO/Contract number -> normalized vendor + exact amount
+    let matchedKt02: Kt02Entry | undefined;
+    let matchedKt02Index = -1;
+    let matchReasonText: string | undefined;
+
+    if (matchedPo) {
+      const idx = activeKt02.findIndex((k) => k.purchaseOrderId === matchedPo!.id);
+      if (idx >= 0) {
+        matchedKt02 = activeKt02[idx];
+        matchedKt02Index = idx + 1;
+        matchReasonText = poByCode
+          ? `Khớp mã PO/HĐ ${matchedPo.poNumber || matchedPo.contractNumber}`
+          : `Khớp tên NCC chuẩn hóa & PO ${matchedPo.poNumber}`;
+      }
+    }
+
+    if (!matchedKt02) {
+      let bestKtScore = 0;
+      for (let idx = 0; idx < activeKt02.length; idx++) {
+        const k = activeKt02[idx];
+        const linkedPo = k.purchaseOrderId
+          ? activePos.find((p) => p.id === k.purchaseOrderId)
+          : undefined;
+        const poNo = (k.poNumberDisplay || linkedPo?.poNumber || '').trim().toUpperCase();
+        const cNo = (linkedPo?.contractNumber || '').trim().toUpperCase();
+        const matchedCode =
+          (poNo.length >= 4 && descUpper.includes(poNo)) ||
+          (cNo.length >= 4 && descUpper.includes(cNo));
+        const sim = Math.max(
+          vendorSimilarity(receipt.recipientName, k.vendorName),
+          vendorSimilarity(receipt.description, k.vendorName) * 0.85,
+          k.workScope ? vendorSimilarity(descNorm, k.workScope) * 0.75 : 0
+        );
+        const contractTotal = getKt02ContractTotal(k, linkedPo);
+        const exactAmt =
+          receipt.amountDigits > 0 && contractTotal > 0 && contractTotal === receipt.amountDigits;
+        const score = (matchedCode ? 2 : 0) + sim + (exactAmt ? 0.4 : 0);
+
+        if ((matchedCode || sim >= 0.65 || (exactAmt && sim >= 0.25)) && score > bestKtScore) {
+          bestKtScore = score;
+          matchedKt02 = k;
+          matchedKt02Index = idx + 1;
+          matchedPo = linkedPo ?? matchedPo;
+          matchReasonText = matchedCode
+            ? `Khớp số PO/HĐ trong diễn giải`
+            : sim >= 0.9 && exactAmt
+            ? `Khớp 100% tên NCC & số tiền HĐ`
+            : sim >= 0.65
+            ? `Khớp tên NCC chuẩn hóa (${Math.round(sim * 100)}%)`
+            : `Khớp số tiền HĐ & tên gần đúng`;
+        }
+      }
+    }
+
+    // Fallback: nếu chỉ có DUY NHẤT 1 dòng KT-02 trùng đúng từng đồng với số tiền trên biên lai
+    if (!matchedKt02 && receipt.amountDigits > 0 && receipt.receiptCategory === 'PROJECT_PAYMENT') {
+      const exactMatches = activeKt02
+        .map((k, idx) => ({ k, idx }))
+        .filter(({ k }) => {
+          const lp = k.purchaseOrderId
+            ? activePos.find((p) => p.id === k.purchaseOrderId)
+            : undefined;
+          const total = getKt02ContractTotal(k, lp);
+          return total > 0 && total === receipt.amountDigits;
+        });
+      if (exactMatches.length === 1) {
+        const only = exactMatches[0];
+        matchedKt02 = only.k;
+        matchedKt02Index = only.idx + 1;
+        matchedPo = only.k.purchaseOrderId
+          ? activePos.find((p) => p.id === only.k.purchaseOrderId)
+          : matchedPo;
+        matchReasonText = `Khớp duy nhất số tiền HĐ (${receipt.amountDigits.toLocaleString('vi-VN')} đ)`;
+      }
+    }
+
+    // Match Expense row (fallback only when NO KT-02/PO matches)
     const matchedExpense = activeExpenses.find((e) => {
       const sim = vendorSimilarity(
         receipt.recipientName,
         `${e.recipientName || ''} ${e.description || ''}`
       );
-      if (sim >= 0.72) return true;
+      if (sim >= 0.75) return true;
       const amt = getExpenseTotalAmount(e);
-      return sim >= 0.4 && amt > 0 && amt === receipt.amountDigits;
+      return sim >= 0.45 && amt > 0 && amt === receipt.amountDigits;
     });
 
-    // Determine default reconcile action (no double-counting!)
+    // Determine default reconcile action (always prioritize KT-02 / PO to avoid pushing into Chi phí ngoài!)
     let reconcileAction: ReconcileActionMode = 'CREATE_NEW_EXPENSE';
     let oldAmount: number | undefined;
     let amountOverrideText: string | undefined;
@@ -320,31 +454,45 @@ export function reconcileReceiptsAgainstProject(params: {
     if (isDuplicateReference) {
       reconcileAction = 'SKIP';
     } else if (receipt.receiptCategory === 'INTERNAL_CASH_WITHDRAWAL') {
-      // Cảnh báo không cộng đúp vào chi phí dự án
       reconcileAction = 'SKIP';
     } else if (receipt.receiptCategory === 'BANK_LOAN_INTEREST') {
       reconcileAction = 'CREATE_NEW_EXPENSE';
     } else if (matchedKt02) {
       reconcileAction = 'LINK_EXISTING_KT02';
-      oldAmount = getKt02PaidOrContractAmount(matchedKt02);
-      if (oldAmount > 0 && receipt.amountDigits > 0 && oldAmount !== receipt.amountDigits) {
-        amountOverrideText = `⚡ Cập nhật theo biên lai NH: ${oldAmount.toLocaleString('vi-VN')} đ → ${receipt.amountDigits.toLocaleString('vi-VN')} đ`;
+      const contractTotal = getKt02ContractTotal(matchedKt02, matchedPo);
+      const paidSoFar = getKt02PaidTotal(matchedKt02);
+      oldAmount = paidSoFar > 0 ? paidSoFar : contractTotal;
+      if (receipt.amountDigits > 0 && contractTotal > 0) {
+        const nextPaid = paidSoFar + receipt.amountDigits;
+        const nextRem = Math.max(0, contractTotal - nextPaid);
+        if (paidSoFar === 0 && nextRem === 0) {
+          amountOverrideText = `✅ Khớp 100% — Sau xác nhận: ${nextPaid.toLocaleString('vi-VN')} đ / ${contractTotal.toLocaleString('vi-VN')} đ · Còn lại: 0 đ`;
+        } else if (nextPaid > contractTotal) {
+          amountOverrideText = `⚠️ Vượt tổng HĐ: Đã chi ${paidSoFar.toLocaleString('vi-VN')} đ + Biên lai ${receipt.amountDigits.toLocaleString('vi-VN')} đ > ${contractTotal.toLocaleString('vi-VN')} đ`;
+        } else {
+          amountOverrideText = `⚡ Cập nhật thanh toán KT-02: ${paidSoFar.toLocaleString('vi-VN')} đ → ${nextPaid.toLocaleString('vi-VN')} đ · Còn lại: ${nextRem.toLocaleString('vi-VN')} đ`;
+        }
       }
+    } else if (matchedPo) {
+      reconcileAction = 'CREATE_NEW_KT02';
     } else if (matchedExpense) {
       reconcileAction = 'LINK_EXISTING_EXPENSE';
       oldAmount = getExpenseTotalAmount(matchedExpense);
       if (oldAmount > 0 && receipt.amountDigits > 0 && oldAmount !== receipt.amountDigits) {
         amountOverrideText = `⚡ Cập nhật theo biên lai NH: ${oldAmount.toLocaleString('vi-VN')} đ → ${receipt.amountDigits.toLocaleString('vi-VN')} đ`;
       }
-    } else if (matchedPo) {
-      reconcileAction = 'CREATE_NEW_KT02';
     } else {
       reconcileAction = 'CREATE_NEW_EXPENSE';
     }
 
+    const effectivePo =
+      matchedKt02?.purchaseOrderId
+        ? activePos.find((p) => p.id === matchedKt02!.purchaseOrderId) ?? matchedPo
+        : matchedPo;
+
     const missingDocs = detectMissingDocsForPayment(
       project,
-      matchedPo,
+      effectivePo,
       receipt.receiptCategory
     );
 
@@ -360,13 +508,15 @@ export function reconcileReceiptsAgainstProject(params: {
       isDuplicateReference,
       duplicateLocationLabel: duplicateLoc,
       wrongProjectWarning,
-      matchedPo,
+      matchedPo: effectivePo,
       matchedKt02,
+      matchedKt02Index: matchedKt02Index > 0 ? matchedKt02Index : undefined,
       matchedExpense,
+      matchReasonText,
       reconcileAction,
       targetKt02Id: matchedKt02?.id,
       targetExpenseId: matchedExpense?.id,
-      targetPoId: matchedPo?.id,
+      targetPoId: effectivePo?.id,
       oldAmount,
       amountOverrideText,
       missingDocs,
@@ -472,10 +622,7 @@ export async function persistConfirmedBankReceipts(params: {
     );
     const receiptUrl = uploadRes.ok && uploadRes.publicUrl ? uploadRes.publicUrl : '';
     const refTag = r.referenceCode ? `[Mã NH: ${r.referenceCode}]` : '';
-    const missingBadgeText =
-      row.missingDocs.length > 0
-        ? `⚠️ Đã chi — Thiếu ${row.missingDocs.join(' / ')}`
-        : '';
+    const missingBadgeText = formatMissingDocsBadge(row.missingDocs);
 
     let targetKind: 'KT02' | 'EXPENSE' | 'PO' = 'EXPENSE';
     let targetId = '';
@@ -484,29 +631,166 @@ export async function persistConfirmedBankReceipts(params: {
       targetKind = 'KT02';
       targetId = row.targetKt02Id;
       const targetKt = (project.kt02Entries ?? []).find((k) => k.id === row.targetKt02Id);
-      if (targetKt && onKt02AccountantUpsert && row.oldAmount && row.oldAmount !== r.amountDigits) {
-        // Ghi đè con số nhập tay bằng số thực chi trên biên lai ngân hàng
-        await onKt02AccountantUpsert(project.id, {
-          id: targetKt.id,
-          category: targetKt.category,
-          vendorName: targetKt.vendorName,
-          workScope: targetKt.workScope,
-          preTaxAmount: r.amountDigits,
-          vatPercent: 0,
-          tncnPercent: 0,
-          variationAmount: 0,
-          hasWarrantyRetention: targetKt.hasWarrantyRetention,
-          warrantyPercent: targetKt.warrantyPercent,
-          note: `${targetKt.note || ''} ${refTag} ${missingBadgeText} | Biên lai NH: ${receiptUrl}`.trim(),
-        });
-      }
-      if (onKt02AddInstallment) {
-        await onKt02AddInstallment(project.id, row.targetKt02Id, {
+      const refNorm = normalizeReferenceCode(r.referenceCode);
+      const paymentNoteParts = [
+        refTag,
+        r.description,
+        receiptUrl ? `Biên lai NH: ${receiptUrl}` : '',
+        missingBadgeText,
+      ].filter(Boolean);
+      const paymentNote = paymentNoteParts.join(' · ');
+
+      // 1) Ghi nhận trực tiếp khoản thanh toán vào kt02Entry.installments (KHÔNG ghi đè VAT/giá trị HĐ gốc!)
+      const alreadyInKt02 = Boolean(
+        refNorm &&
+          (targetKt?.installments ?? []).some(
+            (inst) =>
+              normalizeReferenceCode(inst.label || '').includes(refNorm) ||
+              normalizeReferenceCode(inst.note || '').includes(refNorm)
+          )
+      );
+
+      let kt02UpdatedViaCallback = false;
+      if (!alreadyInKt02 && onKt02AddInstallment) {
+        const res = await onKt02AddInstallment(project.id, row.targetKt02Id, {
           label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
           amount: r.amountDigits,
           date: r.transactionDate,
-          note: `${refTag} ${r.description} ${missingBadgeText}`.trim(),
+          note: paymentNote,
         });
+        kt02UpdatedViaCallback = !res || res.ok !== false;
+      }
+
+      // 2) Đồng bộ trạng thái đã thanh toán trực tiếp vào purchaseOrder.installments
+      const linkedPoId = targetKt?.purchaseOrderId || row.targetPoId;
+      if (linkedPoId && isSupabaseConfigured && supabase) {
+        try {
+          const { data: freshRow } = await supabase
+            .from('du_an')
+            .select('sample_header')
+            .eq('id', project.id)
+            .maybeSingle();
+          const freshHeader =
+            freshRow &&
+            typeof (freshRow as { sample_header?: unknown }).sample_header === 'object' &&
+            (freshRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+              ? { ...(freshRow as { sample_header: Record<string, unknown> }).sample_header }
+              : {};
+
+          const currentPos = Array.isArray(freshHeader._purchaseOrders)
+            ? (freshHeader._purchaseOrders as PurchaseOrder[])
+            : (project.purchaseOrders ?? []);
+
+          const nextPos = currentPos.map((po) => {
+            if (po.id !== linkedPoId) return po;
+            const existingInsts = po.installments ?? [];
+            const alreadyInPo = Boolean(
+              refNorm &&
+                existingInsts.some(
+                  (inst) =>
+                    inst.isPaid &&
+                    inst.voucherNumber &&
+                    normalizeReferenceCode(inst.voucherNumber) === refNorm
+                )
+            );
+            if (alreadyInPo) return po;
+
+            // Tìm đợt chưa chi khớp số tiền hoặc đợt duy nhất chưa chi để đánh dấu isPaid = true
+            let matchedIdx = existingInsts.findIndex(
+              (inst) => !inst.isPaid && Math.abs((Number(inst.amount) || 0) - r.amountDigits) <= 1
+            );
+            if (matchedIdx < 0) {
+              const unpaidIndices = existingInsts
+                .map((inst, idx) => (!inst.isPaid ? idx : -1))
+                .filter((idx) => idx >= 0);
+              if (unpaidIndices.length === 1) {
+                matchedIdx = unpaidIndices[0];
+              }
+            }
+
+            let nextInsts: PoPaymentInstallment[];
+            if (matchedIdx >= 0) {
+              nextInsts = existingInsts.map((inst, idx) =>
+                idx === matchedIdx
+                  ? {
+                      ...inst,
+                      isPaid: true,
+                      paidDate: r.transactionDate,
+                      voucherNumber: r.referenceCode || inst.voucherNumber,
+                      paidByName: currentUser.name,
+                    }
+                  : inst
+              );
+            } else {
+              const baseAmt = Number(po.preTaxAmount) || 0;
+              const poTotal =
+                po.finalSettlementAmount && po.finalSettlementAmount > 0
+                  ? Math.round(po.finalSettlementAmount)
+                  : Math.max(0, Math.round(baseAmt * (1 + (Number(po.vatPercent) || 0) / 100)));
+              nextInsts = [
+                ...existingInsts,
+                {
+                  id: `po-inst-br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
+                  percent:
+                    poTotal > 0 ? Math.min(100, Math.round((r.amountDigits / poTotal) * 100)) : 0,
+                  amount: r.amountDigits,
+                  dueCondition: 'Biên lai chuyển khoản ngân hàng',
+                  isPaid: true,
+                  paidDate: r.transactionDate,
+                  voucherNumber: r.referenceCode || undefined,
+                  paidByName: currentUser.name,
+                },
+              ];
+            }
+            return { ...po, installments: nextInsts };
+          });
+
+          // Fallback an toàn nếu callback KT-02 chưa ghi được -> tự ghi thêm installment vào _kt02Entries
+          let nextKt02Header = freshHeader._kt02Entries;
+          if (!alreadyInKt02 && !kt02UpdatedViaCallback) {
+            const currentKtList = Array.isArray(freshHeader._kt02Entries)
+              ? (freshHeader._kt02Entries as Kt02Entry[])
+              : (project.kt02Entries ?? []);
+            const nowIso = new Date().toISOString();
+            const newInst: Kt02Installment = {
+              id: `kt02-br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
+              amount: r.amountDigits,
+              date: r.transactionDate,
+              note: paymentNote,
+              approved: true,
+              approvedBy: currentUser.name,
+              approvedAt: nowIso,
+            };
+            nextKt02Header = currentKtList.map((entry) =>
+              entry.id === row.targetKt02Id
+                ? {
+                    ...entry,
+                    installments: [...(entry.installments ?? []), newInst],
+                    note: missingBadgeText
+                      ? `${entry.note || ''} ${missingBadgeText}`.trim()
+                      : entry.note,
+                    updatedAt: nowIso,
+                  }
+                : entry
+            );
+          }
+
+          await supabase
+            .from('du_an')
+            .update({
+              sample_header: {
+                ...freshHeader,
+                _purchaseOrders: nextPos,
+                ...(nextKt02Header ? { _kt02Entries: nextKt02Header } : {}),
+              },
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', project.id);
+        } catch {
+          void updateDuAnDirect;
+        }
       }
     } else if (row.reconcileAction === 'LINK_EXISTING_EXPENSE' && row.targetExpenseId) {
       targetKind = 'EXPENSE';
@@ -620,13 +904,13 @@ export async function persistConfirmedBankReceipts(params: {
     newRecords.push(ledgerRec);
     appliedCount += 1;
 
-    // 3. Push notification to PURCHASING & ACCOUNTANT when PO / HĐ / ĐNTT is missing
+    // 3. Push notification to PURCHASING & ACCOUNTANT when PO / HĐTC / ĐNTT is missing
     if (row.missingDocs.length > 0) {
       missingDocsAlertCount += 1;
       const notif: AppNotification = {
         id: `n-bank-missing-${project.id}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        title: `⚠️ Đã chi — Thiếu ${row.missingDocs.join(' / ')} (${project.code})`,
-        message: `Đã đối soát biên lai ${r.referenceCode || ''} (${r.amountDigits.toLocaleString('vi-VN')} đ) trả cho "${r.recipientName || 'Chưa rõ NCC'}". Đề nghị Purchasing & Kế toán bổ sung ${row.missingDocs.join(', ')} hoặc tải bản scan chứng từ gốc.`,
+        title: `${formatMissingDocsBadge(row.missingDocs)} (${project.code})`,
+        message: `Đã đối soát biên lai ${r.referenceCode || ''} (${r.amountDigits.toLocaleString('vi-VN')} đ) trả cho "${r.recipientName || 'Chưa rõ NCC'}". Đề nghị Purchasing & Kế toán bổ sung ${row.missingDocs.join(' / ')} hoặc tải bản scan chứng từ gốc.`,
         type: 'warning',
         targetRoles: ['PURCHASING', 'ACCOUNTANT'],
         projectId: project.id,
@@ -670,7 +954,6 @@ export async function persistConfirmedBankReceipts(params: {
         })
         .eq('id', project.id);
     } catch {
-      // safe fallback: local ledger already saved, and updateDuAnDirect not forced
       void updateDuAnDirect;
     }
   }
