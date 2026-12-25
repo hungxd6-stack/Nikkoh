@@ -1,13 +1,85 @@
-import { analyzeAnyDocumentSmart, type SmartAiProgress } from '../../utils/aiDocumentParser';
+import type { SmartAiProgress } from '../../utils/aiDocumentParser';
 import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 
-const MAX_IMAGE_WIDTH_PX = 1400;
-const INITIAL_JPEG_QUALITY = 0.85;
-const MAX_PAYLOAD_BYTES = 3.8 * 1024 * 1024;
+const TESSERACT_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+const PDFJS_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+const PDFJS_WORKER_CDN_URL =
+  'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+
+const GROQ_CHAT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
+
+const MAX_OCR_WIDTH_PX = 1400;
+const PDF_TEXT_MAX_PAGES = 5;
+const PDF_OCR_MAX_PAGES = 3;
+const PDF_MIN_TEXT_LENGTH = 30;
+const MIN_OCR_TEXT_LENGTH = 10;
 const SEQUENTIAL_GAP_MS = 800;
 
 let lastOcrRequestFinishedAt = 0;
 let ocrQueueTail: Promise<void> = Promise.resolve();
+let tesseractLoadPromise: Promise<TesseractGlobal> | null = null;
+let pdfjsLoadPromise: Promise<PdfjsGlobal> | null = null;
+
+interface TesseractRecognizeResult {
+  data?: {
+    text?: string;
+  };
+}
+
+interface TesseractLoggerMessage {
+  status?: string;
+  progress?: number;
+}
+
+interface TesseractGlobal {
+  recognize: (
+    image: HTMLCanvasElement | File | Blob | string,
+    langs?: string,
+    options?: {
+      logger?: (msg: TesseractLoggerMessage) => void;
+    }
+  ) => Promise<TesseractRecognizeResult>;
+}
+
+interface PdfTextItem {
+  str?: string;
+}
+
+interface PdfPageViewport {
+  width: number;
+  height: number;
+}
+
+interface PdfPageProxy {
+  getTextContent: () => Promise<{ items?: PdfTextItem[] }>;
+  getViewport: (params: { scale: number }) => PdfPageViewport;
+  render: (params: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: PdfPageViewport;
+  }) => { promise: Promise<void> };
+}
+
+interface PdfDocumentProxy {
+  numPages: number;
+  getPage: (pageNum: number) => Promise<PdfPageProxy>;
+}
+
+interface PdfjsGlobal {
+  GlobalWorkerOptions: { workerSrc: string };
+  getDocument: (params: { data: ArrayBuffer | Uint8Array }) => {
+    promise: Promise<PdfDocumentProxy>;
+  };
+}
+
+declare global {
+  interface Window {
+    Tesseract?: TesseractGlobal;
+    pdfjsLib?: PdfjsGlobal;
+  }
+}
 
 export type ReceiptCategory =
   | 'INTERNAL_CASH_WITHDRAWAL'
@@ -56,7 +128,6 @@ export function parseVndDigits(raw: unknown): number {
     .replace(/\s+/g, '')
     .replace(/^[-–—+]+/, '');
   if (/^\d{1,3}([.,]\d{3})+([.,]\d{1,2})?$/.test(cleaned)) {
-    // Strip trailing cents if clearly 2 decimals after last separator
     cleaned = cleaned.replace(/([.,]\d{1,2})$/, (m, _g, offset) =>
       cleaned.length - offset <= 3 && /[.,]\d{2}$/.test(m) ? '' : m
     );
@@ -68,11 +139,27 @@ export function parseVndDigits(raw: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.abs(Math.round(n)) : 0;
 }
 
+/**
+ * Chuẩn hóa mã tham chiếu ngân hàng:
+ * - Viết hoa, bỏ khoảng trắng thừa.
+ * - Tự sửa lỗi OCR hay nhầm chữ 'O' thành số '0' trong phần mã số của mã 'FT...' (VD: FT263566781O5683 -> FT26356678105683).
+ */
 export function normalizeReferenceCode(raw: string): string {
-  return (raw || '')
+  const cleaned = (raw || '')
     .trim()
     .toUpperCase()
     .replace(/\s+/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('FT')) {
+    const rest = cleaned.slice(2).replace(/O/g, '0');
+    return `FT${rest}`;
+  }
+  // Giữ nguyên phần hậu tố chữ như "\BDN" trong mã "LD2632442175\BDN"
+  const ldMatch = cleaned.match(/^(LD)([0-9O]+)([\\/].*)?$/);
+  if (ldMatch) {
+    return `${ldMatch[1]}${ldMatch[2].replace(/O/g, '0')}${ldMatch[3] || ''}`;
+  }
+  return cleaned;
 }
 
 export function normalizeDateIso(raw: string): string {
@@ -123,10 +210,6 @@ const VN_WORD_SCALE: Record<string, number> = {
   ngan: 1_000,
 };
 
-/**
- * Bộ phân tích ngược số tiền bằng chữ tiếng Việt -> số nguyên VNĐ để kiểm tra chéo với amountDigits.
- * Trả về null nếu câu chữ bị mờ/thiếu từ khóa không đủ độ tin cậy để parse số.
- */
 export function parseVietnameseWordsToNumber(words: string): number | null {
   const norm = normalizeWordsForCompare(words);
   if (!norm) return null;
@@ -140,9 +223,7 @@ export function parseVietnameseWordsToNumber(words: string): number | null {
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t === 'le' || t === 'linh' || t === 'va') {
-      continue;
-    }
+    if (t === 'le' || t === 'linh' || t === 'va') continue;
     if (t in VN_WORD_DIGIT) {
       seenAnyNumberToken = true;
       lastDigit = VN_WORD_DIGIT[t];
@@ -151,21 +232,13 @@ export function parseVietnameseWordsToNumber(words: string): number | null {
     }
     if (t === 'muoi') {
       seenAnyNumberToken = true;
-      if (lastDigit > 0) {
-        current = current - lastDigit + lastDigit * 10;
-      } else {
-        current += 10;
-      }
+      current = lastDigit > 0 ? current - lastDigit + lastDigit * 10 : current + 10;
       lastDigit = 0;
       continue;
     }
     if (t === 'tram') {
       seenAnyNumberToken = true;
-      if (lastDigit > 0) {
-        current = current - lastDigit + lastDigit * 100;
-      } else {
-        current += 100;
-      }
+      current = lastDigit > 0 ? current - lastDigit + lastDigit * 100 : current + 100;
       lastDigit = 0;
       continue;
     }
@@ -176,9 +249,7 @@ export function parseVietnameseWordsToNumber(words: string): number | null {
       total += multiplier * scale;
       current = 0;
       lastDigit = 0;
-      continue;
     }
-    // Bỏ qua từ nhiễu ngân hàng nếu có, nhưng nếu quá sớm có từ lạ có thể ảnh hưởng độ chính xác
   }
 
   const finalValue = total + current;
@@ -200,7 +271,7 @@ export function verifyAmountMatchesWords(
   if (!cleanWords) {
     return {
       isVerified: false,
-      note: 'Ảnh biên lai không có hoặc không đọc được dòng số tiền bằng chữ — vui lòng kiểm tra lại.',
+      note: 'Biên lai không có dòng số tiền bằng chữ — vui lòng kiểm tra lại số tiền.',
     };
   }
 
@@ -215,7 +286,6 @@ export function verifyAmountMatchesWords(
     };
   }
 
-  // Fallback: compare normalized generated words with OCR words
   const expectedNorm = normalizeWordsForCompare(numberToVietnameseWords(amountDigits));
   const actualNorm = normalizeWordsForCompare(cleanWords);
   if (expectedNorm && actualNorm && (expectedNorm === actualNorm || actualNorm.includes(expectedNorm))) {
@@ -268,52 +338,24 @@ export function classifyBankReceipt(params: {
   };
 }
 
-const BANK_RECEIPT_PROMPT = `Bạn là trợ lý kế toán trưởng xây dựng Nikkoh Việt Nam.
-Hãy đọc thật chính xác ảnh/PDF BIÊN LAI CHUYỂN KHOẢN / BÁO NỢ NGÂN HÀNG Việt Nam (Techcombank Business, Vietcombank, MB, BIDV, ACB, TPBank, VPBank, Agribank...).
-BẮT BUỘC trả về DUY NHẤT 1 đối tượng JSON hợp lệ với đúng các trường sau:
-{
-  "referenceCode": "Số tham chiếu / Mã giao dịch (VD: FT26356678105683, LD2632442175\\\\BDN)",
-  "transactionDate": "Ngày chuyển tiền định dạng YYYY-MM-DD (VD: 22/12/2026 -> 2026-12-22)",
-  "amount": 0,
-  "amountInWords": "Nguyên văn dòng số tiền bằng chữ trên biên lai nếu có, không có để chuỗi rỗng",
-  "recipientName": "Tên đơn vị / cá nhân nhận tiền (VD: CONG TY CO PHAN TAP DOAN KINH VIET LONG HN)",
-  "recipientBank": "Tên ngân hàng nhận",
-  "recipientAccount": "Số tài khoản nhận",
-  "description": "Toàn bộ nội dung diễn giải chuyển khoản",
-  "receiptCategory": "INTERNAL_CASH_WITHDRAWAL | BANK_LOAN_INTEREST | PROJECT_PAYMENT"
+function getGroqApiKey(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const val = (env?.VITE_GROQ_API_KEY || env?.GROQ_API_KEY || '').trim();
+    if (val) return val;
+  } catch {
+    // ignore non-vite runtime
+  }
+  try {
+    if (typeof process !== 'undefined' && process.env) {
+      const val = (process.env.VITE_GROQ_API_KEY || process.env.GROQ_API_KEY || '').trim();
+      if (val) return val;
+    }
+  } catch {
+    // ignore runtime without process
+  }
+  return '';
 }
-Quy tắc bắt buộc:
-- amount là SỐ NGUYÊN DƯƠNG VNĐ (VD: "- VND 18,661,709" -> 18661709; bỏ dấu "-", chữ "VND", dấu phẩy và phần thập phân ".00").
-- transactionDate chuẩn YYYY-MM-DD (chuyển đúng ngày/tháng/năm trên ảnh).
-- Giữ nguyên chính xác referenceCode (FT... / LD... / số khế ước) nếu có.
-- receiptCategory:
-  * "INTERNAL_CASH_WITHDRAWAL" nếu nội dung có "RUT TIEN MAT VE QUY" hoặc rút/chuyển quỹ nội bộ.
-  * "BANK_LOAN_INTEREST" nếu mã giao dịch bắt đầu bằng "LD" hoặc nội dung có "Thu no lai" / lãi vay.
-  * Còn lại là "PROJECT_PAYMENT".
-- Không thêm markdown hay giải thích ngoài đối tượng JSON.`;
-
-const BANK_RECEIPT_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    referenceCode: { type: 'STRING' },
-    transactionDate: { type: 'STRING' },
-    amount: { type: 'NUMBER' },
-    amountInWords: { type: 'STRING' },
-    recipientName: { type: 'STRING' },
-    recipientBank: { type: 'STRING' },
-    recipientAccount: { type: 'STRING' },
-    description: { type: 'STRING' },
-    receiptCategory: { type: 'STRING' },
-  },
-  required: [
-    'referenceCode',
-    'transactionDate',
-    'amount',
-    'recipientName',
-    'description',
-    'receiptCategory',
-  ],
-};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -321,13 +363,108 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-function estimateBase64Bytes(base64: string): number {
-  return Math.ceil((base64.length * 3) / 4);
+function loadExternalScript(src: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (typeof document === 'undefined') {
+      reject(new Error('Không có DOM để tải thư viện OCR trên trình duyệt.'));
+      return;
+    }
+    const existing = document.querySelector(`script[src="${src}"]`) as HTMLScriptElement | null;
+    if (existing) {
+      if (existing.dataset.loaded === 'true') {
+        resolve();
+        return;
+      }
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => reject(new Error(`Không thể tải script từ CDN: ${src}`)),
+        { once: true }
+      );
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.crossOrigin = 'anonymous';
+    script.onload = () => {
+      script.dataset.loaded = 'true';
+      resolve();
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error(`Không thể tải script từ CDN: ${src}`));
+    };
+    document.head.appendChild(script);
+  });
 }
 
-function stripDataUrlPrefix(dataUrl: string): string {
-  const commaIdx = dataUrl.indexOf(',');
-  return commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+async function ensureTesseractLoaded(): Promise<TesseractGlobal> {
+  if (typeof window !== 'undefined' && window.Tesseract) {
+    return window.Tesseract;
+  }
+  if (!tesseractLoadPromise) {
+    tesseractLoadPromise = loadExternalScript(TESSERACT_CDN_URL)
+      .then(() => {
+        if (!window.Tesseract) {
+          throw new Error('Đã tải Tesseract từ CDN nhưng không tìm thấy window.Tesseract.');
+        }
+        return window.Tesseract;
+      })
+      .catch((err) => {
+        tesseractLoadPromise = null;
+        throw err;
+      });
+  }
+  return tesseractLoadPromise;
+}
+
+async function ensurePdfjsLoaded(): Promise<PdfjsGlobal> {
+  if (typeof window !== 'undefined' && window.pdfjsLib) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_CDN_URL;
+    return window.pdfjsLib;
+  }
+  if (!pdfjsLoadPromise) {
+    pdfjsLoadPromise = loadExternalScript(PDFJS_CDN_URL)
+      .then(() => {
+        if (!window.pdfjsLib) {
+          throw new Error('Đã tải PDF.js từ CDN nhưng không tìm thấy window.pdfjsLib.');
+        }
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_CDN_URL;
+        return window.pdfjsLib;
+      })
+      .catch((err) => {
+        pdfjsLoadPromise = null;
+        throw err;
+      });
+  }
+  return pdfjsLoadPromise;
+}
+
+/**
+ * Chuyển canvas sang ảnh thang xám (grayscale) và tăng độ tương phản nhẹ
+ * để Tesseract 'vie+eng' đọc sắc nét hơn các biên lai Techcombank, VCB, MB, BIDV, ACB.
+ */
+function applyGrayscaleAndContrast(canvas: HTMLCanvasElement, contrastFactor = 1.38): HTMLCanvasElement {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+  const { width, height } = canvas;
+  if (width <= 0 || height <= 0) return canvas;
+  try {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const contrasted = Math.max(0, Math.min(255, (gray - 128) * contrastFactor + 128));
+      d[i] = contrasted;
+      d[i + 1] = contrasted;
+      d[i + 2] = contrasted;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    // Non-fatal fallback: keep original resized canvas
+  }
+  return canvas;
 }
 
 function loadImageFromFile(file: File): Promise<HTMLImageElement> {
@@ -346,52 +483,234 @@ function loadImageFromFile(file: File): Promise<HTMLImageElement> {
   });
 }
 
-/**
- * Nén nhẹ ảnh biên lai trên canvas xuống chiều ngang tối đa 1400px (JPEG 0.85)
- * và đảm bảo payload base64 luôn dưới 4MB trước khi gửi sang bộ Vision AI chung.
- */
-async function compressReceiptImageToBase64(file: File): Promise<string> {
+async function preprocessImageForOcr(file: File): Promise<HTMLCanvasElement> {
   const img = await loadImageFromFile(file);
-  const srcWidth = img.naturalWidth || img.width;
-  const srcHeight = img.naturalHeight || img.height;
-  if (!srcWidth || !srcHeight) {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (!srcW || !srcH) {
     throw new Error(`Ảnh "${file.name}" không hợp lệ (kích thước 0px).`);
   }
-
-  const attempts: Array<{ maxWidth: number; quality: number }> = [
-    { maxWidth: MAX_IMAGE_WIDTH_PX, quality: INITIAL_JPEG_QUALITY },
-    { maxWidth: MAX_IMAGE_WIDTH_PX, quality: 0.72 },
-    { maxWidth: 1100, quality: 0.65 },
-    { maxWidth: 960, quality: 0.55 },
-  ];
+  const scale = srcW > MAX_OCR_WIDTH_PX ? MAX_OCR_WIDTH_PX / srcW : 1;
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
 
   const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    throw new Error('Trình duyệt không hỗ trợ canvas để nén ảnh biên lai.');
+    throw new Error('Trình duyệt không hỗ trợ canvas để tiền xử lý ảnh.');
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  return applyGrayscaleAndContrast(canvas);
+}
+
+async function extractTextFromImageFile(
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<string> {
+  onProgress?.({
+    stage: 'extracting',
+    percent: 18,
+    message: `Đang chuyển xám & tăng tương phản ảnh ${file.name}...`,
+  });
+  const canvas = await preprocessImageForOcr(file);
+
+  onProgress?.({
+    stage: 'extracting',
+    percent: 30,
+    message: 'Đang tải bộ nhận diện chữ Tesseract (vie+eng)...',
+  });
+  const tesseract = await ensureTesseractLoaded();
+
+  const result = await tesseract.recognize(canvas, 'vie+eng', {
+    logger: (m) => {
+      if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+        const pct = Math.min(72, Math.round(35 + m.progress * 37));
+        onProgress?.({
+          stage: 'extracting',
+          percent: pct,
+          message: `Đang đọc chữ trên biên lai (${Math.round(m.progress * 100)}%)...`,
+        });
+      }
+    },
+  });
+  return (result?.data?.text || '').trim();
+}
+
+async function extractTextFromPdfFile(
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<string> {
+  onProgress?.({
+    stage: 'extracting',
+    percent: 15,
+    message: 'Đang tải PDF.js từ CDN để đọc tệp PDF...',
+  });
+  const pdfjs = await ensurePdfjsLoaded();
+  const buffer = await file.arrayBuffer();
+  const pdfDoc = await pdfjs.getDocument({ data: buffer }).promise;
+
+  const textPages = Math.min(pdfDoc.numPages, PDF_TEXT_MAX_PAGES);
+  const textChunks: string[] = [];
+  for (let p = 1; p <= textPages; p++) {
+    const page = await pdfDoc.getPage(p);
+    const content = await page.getTextContent();
+    const pageText = (content.items || [])
+      .map((item) => (item?.str || '').trim())
+      .filter(Boolean)
+      .join(' ');
+    if (pageText) textChunks.push(pageText);
+  }
+  const combinedText = textChunks.join('\n').trim();
+  if (combinedText.length >= PDF_MIN_TEXT_LENGTH) {
+    return combinedText;
   }
 
-  let lastBase64 = '';
-  for (const cfg of attempts) {
-    const scale = srcWidth > cfg.maxWidth ? cfg.maxWidth / srcWidth : 1;
-    const targetW = Math.max(1, Math.round(srcWidth * scale));
-    const targetH = Math.max(1, Math.round(srcHeight * scale));
-    canvas.width = targetW;
-    canvas.height = targetH;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+  // Fallback PDF scan: render các trang đầu ra canvas -> xám/tăng tương phản -> Tesseract OCR
+  onProgress?.({
+    stage: 'extracting',
+    percent: 32,
+    message: `PDF là bản scan — đang OCR tối đa ${Math.min(pdfDoc.numPages, PDF_OCR_MAX_PAGES)} trang đầu...`,
+  });
+  const tesseract = await ensureTesseractLoaded();
+  const ocrPages = Math.min(pdfDoc.numPages, PDF_OCR_MAX_PAGES);
+  const ocrChunks: string[] = [];
 
-    lastBase64 = stripDataUrlPrefix(canvas.toDataURL('image/jpeg', cfg.quality));
-    if (estimateBase64Bytes(lastBase64) <= MAX_PAYLOAD_BYTES) {
-      return lastBase64;
+  for (let p = 1; p <= ocrPages; p++) {
+    const page = await pdfDoc.getPage(p);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const targetScale = baseViewport.width > 0 ? Math.min(2.2, MAX_OCR_WIDTH_PX / baseViewport.width) : 1.8;
+    const viewport = page.getViewport({ scale: Math.max(1.2, targetScale) });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    applyGrayscaleAndContrast(canvas);
+    onProgress?.({
+      stage: 'extracting',
+      percent: Math.min(72, Math.round(35 + (p / ocrPages) * 35)),
+      message: `Đang OCR trang ${p}/${ocrPages} của PDF scan...`,
+    });
+    const res = await tesseract.recognize(canvas, 'vie+eng');
+    const txt = (res?.data?.text || '').trim();
+    if (txt) ocrChunks.push(txt);
+  }
+
+  return ocrChunks.join('\n').trim();
+}
+
+const BANK_RECEIPT_TEXT_PROMPT = `Bạn là trợ lý kế toán trưởng xây dựng Nikkoh Việt Nam.
+Dưới đây là toàn bộ nội dung chữ (rawText) trích xuất bằng OCR từ BIÊN LAI CHUYỂN KHOẢN / BÁO NỢ NGÂN HÀNG Việt Nam (Techcombank Business, Vietcombank, MB, BIDV, ACB, TPBank, VPBank, Agribank...).
+Hãy bóc tách chính xác và trả về DUY NHẤT 1 đối tượng JSON hợp lệ với đúng các khóa sau:
+{
+  "referenceCode": "Mã tham chiếu / Số bút toán (VD: FT26356678105683, LD2632442175\\\\BDN). Nếu OCR nhầm chữ O thành số 0 trong phần số của mã FT thì tự sửa lại thành 0.",
+  "transactionDate": "Ngày giao dịch chuẩn YYYY-MM-DD (VD: 22/12/2026 -> 2026-12-22)",
+  "amount": 0,
+  "amountInWords": "Nguyên văn dòng số tiền bằng chữ nếu có trong rawText, không có thì để chuỗi rỗng",
+  "recipientName": "Tên đơn vị / cá nhân nhận tiền (VD: CONG TY CO PHAN TAP DOAN KINH VIET LONG HN)",
+  "recipientBank": "Tên ngân hàng nhận",
+  "recipientAccount": "Số tài khoản nhận",
+  "description": "Nội dung diễn giải chuyển khoản",
+  "receiptCategory": "INTERNAL_CASH_WITHDRAWAL | BANK_LOAN_INTEREST | PROJECT_PAYMENT"
+}
+Quy tắc bắt buộc:
+- amount là SỐ NGUYÊN DƯƠNG VNĐ (VD: "- VND 18,661,709" -> 18661709; bỏ dấu "-", bỏ chữ "VND" và dấu phẩy/chấm phân cách hàng nghìn).
+- transactionDate chuẩn YYYY-MM-DD.
+- receiptCategory:
+  * "INTERNAL_CASH_WITHDRAWAL" nếu có "RUT TIEN MAT VE QUY" hoặc rút/chuyển quỹ nội bộ.
+  * "BANK_LOAN_INTEREST" nếu mã giao dịch bắt đầu bằng "LD" hoặc nội dung có "Thu no lai" / lãi vay.
+  * Còn lại là "PROJECT_PAYMENT".
+- Không bịa số tiền nếu không thấy trong rawText (để 0).
+- Chỉ trả về JSON, không kèm markdown hay giải thích.`;
+
+function parseJsonObjectFromContent(content: string): Record<string, unknown> {
+  const trimmed = content.trim();
+  const withoutFence = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(withoutFence) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const start = withoutFence.indexOf('{');
+    const end = withoutFence.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const parsed = JSON.parse(withoutFence.slice(start, end + 1)) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
     }
   }
+  throw new Error('Groq llama-3.3-70b-versatile không trả về JSON hợp lệ.');
+}
 
-  if (estimateBase64Bytes(lastBase64) > 4 * 1024 * 1024) {
-    throw new Error(`Ảnh "${file.name}" vẫn vượt giới hạn 4MB sau khi nén — vui lòng chụp cắt gọn hơn.`);
+async function callGroqTextExtractor(params: {
+  apiKey: string;
+  rawText: string;
+  fileName: string;
+}): Promise<Record<string, unknown>> {
+  const clippedText = params.rawText.slice(0, 18_000);
+  const res = await fetch(GROQ_CHAT_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: GROQ_TEXT_MODEL,
+      temperature: 0,
+      max_tokens: 1024,
+      response_format: { type: 'json_object' },
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Bạn là chuyên gia kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng schema được yêu cầu.',
+        },
+        {
+          role: 'user',
+          content: `${BANK_RECEIPT_TEXT_PROMPT}\n\nTên tệp: ${params.fileName}\n\n=== RAW TEXT OCR ===\n${clippedText}`,
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      detail = errJson?.error?.message || '';
+    } catch {
+      try {
+        detail = (await res.text()).slice(0, 220);
+      } catch {
+        detail = '';
+      }
+    }
+    throw new Error(`Groq HTTP ${res.status} (${GROQ_TEXT_MODEL})${detail ? `: ${detail}` : ''}`);
   }
-  return lastBase64;
+
+  const body = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  const content = body?.choices?.[0]?.message?.content;
+  if (!content || !content.trim()) {
+    throw new Error(`Groq (${GROQ_TEXT_MODEL}) trả về nội dung rỗng.`);
+  }
+  return parseJsonObjectFromContent(content);
 }
 
 async function runSequentiallyWithGap<T>(fn: () => Promise<T>): Promise<T> {
@@ -446,7 +765,6 @@ function resolveReceiptCategory(
   recipientName: string
 ): { category: ReceiptCategory; label: string } {
   const classified = classifyBankReceipt({ referenceCode, description, recipientName });
-  // Ưu tiên quy tắc nhận diện cứng cho Rút tiền mặt về quỹ & Thu nợ lãi / LD...
   if (classified.category !== 'PROJECT_PAYMENT') {
     return classified;
   }
@@ -476,53 +794,46 @@ export async function parseBankReceiptImage(
       ? URL.createObjectURL(file)
       : '';
 
+  const apiKey = getGroqApiKey();
+  if (!apiKey) {
+    return buildErrorReceipt({
+      localId,
+      fileName: file.name,
+      previewUrl,
+      errorMessage:
+        'Chưa cấu hình VITE_GROQ_API_KEY trên môi trường. Vui lòng thêm biến môi trường VITE_GROQ_API_KEY để phân tích biên lai bằng Groq llama-3.3-70b-versatile.',
+    });
+  }
+
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
   return runSequentiallyWithGap(async () => {
     try {
-      let filePayload: { mimeType: string; data: string } | undefined;
-      if (!isPdf) {
-        onProgress?.({
-          stage: 'extracting',
-          percent: 25,
-          message: `Đang nén nhẹ ảnh biên lai ${file.name} (<4MB)...`,
+      const rawText = isPdf
+        ? await extractTextFromPdfFile(file, onProgress)
+        : await extractTextFromImageFile(file, onProgress);
+
+      if (!rawText || rawText.replace(/\s+/g, '').length < MIN_OCR_TEXT_LENGTH) {
+        return buildErrorReceipt({
+          localId,
+          fileName: file.name,
+          previewUrl,
+          errorMessage:
+            'OCR trình duyệt không đọc được đủ nội dung chữ từ biên lai — vui lòng chụp ảnh rõ nét hơn hoặc kiểm tra lại tệp.',
         });
-        const base64Data = await compressReceiptImageToBase64(file);
-        filePayload = { mimeType: 'image/jpeg', data: base64Data };
       }
 
-      // Dùng lại đúng bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze
-      // đang chạy ổn định cho scan CCCD, Hợp đồng và Báo giá (Groq llama-3.3-70b-versatile chỉ hỗ trợ text).
-      const aiRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
-        file: isPdf ? file : undefined,
-        fileName: file.name,
-        filePayload,
-        prompt: BANK_RECEIPT_PROMPT,
-        responseSchema: BANK_RECEIPT_SCHEMA,
-        fastMode: true,
-        onProgress,
+      onProgress?.({
+        stage: 'analyzing',
+        percent: 80,
+        message: `Groq (${GROQ_TEXT_MODEL}) đang bóc tách JSON từ ${file.name}...`,
       });
 
-      if (!aiRes.ok || !aiRes.data) {
-        return buildErrorReceipt({
-          localId,
-          fileName: file.name,
-          previewUrl,
-          errorMessage:
-            aiRes.error || 'Không thể đọc ảnh biên lai qua dịch vụ AI — vui lòng kiểm tra lại cấu hình.',
-        });
-      }
-
-      const raw = aiRes.data;
-      if (raw.offlineFallback === true) {
-        return buildErrorReceipt({
-          localId,
-          fileName: file.name,
-          previewUrl,
-          errorMessage:
-            'Máy chủ chưa có khóa Vision AI (GEMINI_API_KEY) để đọc ảnh/PDF biên lai. Lưu ý: Groq llama-3.3-70b-versatile chỉ hỗ trợ phân tích văn bản.',
-        });
-      }
+      const raw = await callGroqTextExtractor({
+        apiKey,
+        rawText,
+        fileName: file.name,
+      });
 
       const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
       const referenceCode = normalizeReferenceCode(str(raw.referenceCode));
