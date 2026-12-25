@@ -29,8 +29,10 @@ import {
   formatMissingDocsBadge,
   loadProjectBankReceiptLedger,
   persistConfirmedBankReceipts,
+  persistSingleBankReceipt,
   reconcileReceiptsAgainstProject,
   type BankReceiptLedgerRecord,
+  type ReceiptConfirmationCase,
   type ReconcileActionMode,
   type ReconciledReceiptRow,
 } from './receiptReconciler';
@@ -86,6 +88,18 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [ledger, setLedger] = useState<BankReceiptLedgerRecord[]>([]);
+  /** Hàng đợi Pop-up xác nhận tuần tự cho PAID_WITHOUT_RECEIPT / PAID_WITH_RECEIPT */
+  const [confirmQueue, setConfirmQueue] = useState<ReconciledReceiptRow[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueStats, setQueueStats] = useState({
+    newApplied: 0,
+    attached: 0,
+    overwritten: 0,
+    skipped: 0,
+    missingAlerts: 0,
+  });
 
   useEffect(() => {
     let active = true;
@@ -137,12 +151,15 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
           .map((x) => normalizeReferenceCode(x.receipt.referenceCode))
           .filter(Boolean)
       );
+      const freshLedger = await loadProjectBankReceiptLedger(project.id);
+      setLedger(freshLedger);
       const reconciled = reconcileReceiptsAgainstProject({
         receipts: parsed,
         project,
         allProjects: allProjects.length > 0 ? allProjects : [project],
         systemRefs,
         pendingPreviewRefs,
+        existingLedger: freshLedger,
       });
       setRows((prev) => [...prev, ...reconciled]);
     } finally {
@@ -159,39 +176,144 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
   };
 
   const selectedValidCount = rows.filter(
-    (r) => r.selected && !r.isDuplicateReference && r.reconcileAction !== 'SKIP' && r.receipt.amountDigits > 0
+    (r) => r.selected && !r.isBatchDuplicate && r.reconcileAction !== 'SKIP' && r.receipt.amountDigits > 0
   ).length;
+
+  const finalizeQueueSummary = async (stats: {
+    newApplied: number;
+    attached: number;
+    overwritten: number;
+    skipped: number;
+    missingAlerts: number;
+  }, handledLocalIds: Set<string>) => {
+    const nextLedger = await loadProjectBankReceiptLedger(project.id);
+    setLedger(nextLedger);
+    setRows((prev) => prev.filter((x) => !handledLocalIds.has(x.receipt.localId)));
+    setConfirmQueue([]);
+    setQueueIndex(0);
+    setQueueError(null);
+    const parts: string[] = [];
+    if (stats.newApplied > 0) parts.push(`cập nhật mới ${stats.newApplied} khoản`);
+    if (stats.attached > 0) parts.push(`lưu bổ sung chứng từ ${stats.attached} khoản`);
+    if (stats.overwritten > 0) parts.push(`ghi đè ${stats.overwritten} khoản`);
+    if (stats.skipped > 0) parts.push(`bỏ qua ${stats.skipped} khoản`);
+    setFeedback({
+      type: 'ok',
+      text: `Hoàn tất đối soát: ${parts.length > 0 ? parts.join(' · ') : 'không có thay đổi'}.${
+        stats.missingAlerts > 0
+          ? ` Phát hiện ${stats.missingAlerts} khoản chi thiếu PO / HĐTC / ĐNTT — đã gắn cảnh báo và gửi thông báo tới Purchasing & Kế toán.`
+          : ''
+      }`,
+    });
+  };
 
   const handleConfirmImport = async () => {
     if (selectedValidCount === 0 || committing) return;
     setCommitting(true);
     setFeedback(null);
+    setQueueError(null);
     try {
-      const res = await persistConfirmedBankReceipts({
-        rows,
-        project,
-        currentUser,
-        onAddExpense,
-        onKt02AddInstallment,
-        onKt02AccountantUpsert,
-      });
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Không thể cập nhật biên lai.' });
+      const selectedRows = rows.filter(
+        (r) => r.selected && !r.isBatchDuplicate && r.reconcileAction !== 'SKIP' && r.receipt.amountDigits > 0
+      );
+      const newRows = selectedRows.filter((r) => r.confirmationCase === 'NEW_PAYMENT');
+      const promptRows = selectedRows.filter(
+        (r) =>
+          r.confirmationCase === 'PAID_WITHOUT_RECEIPT' ||
+          r.confirmationCase === 'PAID_WITH_RECEIPT'
+      );
+
+      let newApplied = 0;
+      let missingAlerts = 0;
+      const handledNewIds = new Set<string>();
+
+      if (newRows.length > 0) {
+        const res = await persistConfirmedBankReceipts({
+          rows: newRows,
+          project,
+          currentUser,
+          onAddExpense,
+          onKt02AddInstallment,
+          onKt02AccountantUpsert,
+        });
+        if (!res.ok) {
+          setFeedback({ type: 'err', text: res.error || 'Không thể cập nhật biên lai mới.' });
+          return;
+        }
+        newApplied = res.appliedCount;
+        missingAlerts = res.missingDocsAlertCount;
+        for (const nr of newRows) handledNewIds.add(nr.receipt.localId);
+        setRows((prev) => prev.filter((x) => !handledNewIds.has(x.receipt.localId)));
+        const nextLedger = await loadProjectBankReceiptLedger(project.id);
+        setLedger(nextLedger);
+      }
+
+      if (promptRows.length > 0) {
+        // Mở Modal Pop-up xác nhận lần lượt từng đơn (Đơn 1/N)
+        setQueueStats({
+          newApplied,
+          attached: 0,
+          overwritten: 0,
+          skipped: 0,
+          missingAlerts,
+        });
+        setConfirmQueue(promptRows);
+        setQueueIndex(0);
         return;
       }
-      const nextLedger = await loadProjectBankReceiptLedger(project.id);
-      setLedger(nextLedger);
-      setRows([]);
-      setFeedback({
-        type: 'ok',
-        text: `Đã cập nhật ${res.appliedCount} biên lai ngân hàng vào Bảng Chi Phí.${
-          res.missingDocsAlertCount > 0
-            ? ` Phát hiện ${res.missingDocsAlertCount} khoản chi thiếu PO / HĐ / ĐNTT — đã gắn cảnh báo đỏ và gửi thông báo tới Purchasing & Kế toán.`
-            : ''
-        }`,
-      });
+
+      await finalizeQueueSummary(
+        { newApplied, attached: 0, overwritten: 0, skipped: 0, missingAlerts },
+        handledNewIds
+      );
     } finally {
       setCommitting(false);
+    }
+  };
+
+  const activeQueueRow = confirmQueue[queueIndex];
+
+  const handleQueueDecision = async (decision: 'CONFIRM' | 'SKIP') => {
+    if (!activeQueueRow || queueBusy) return;
+    setQueueBusy(true);
+    setQueueError(null);
+    try {
+      const nextStats = { ...queueStats };
+      if (decision === 'SKIP') {
+        nextStats.skipped += 1;
+      } else {
+        const mode =
+          activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+            ? 'ATTACH_RECEIPT'
+            : 'OVERWRITE';
+        const res = await persistSingleBankReceipt({
+          row: activeQueueRow,
+          mode,
+          project,
+          currentUser,
+          onAddExpense,
+          onKt02AddInstallment,
+          onKt02AccountantUpsert,
+        });
+        if (!res.ok) {
+          setQueueError(res.error || 'Không thể cập nhật chứng từ cho đơn này.');
+          return;
+        }
+        if (mode === 'ATTACH_RECEIPT') nextStats.attached += 1;
+        else nextStats.overwritten += 1;
+        if (res.missingDocsAlert) nextStats.missingAlerts += 1;
+      }
+
+      const nextIdx = queueIndex + 1;
+      if (nextIdx < confirmQueue.length) {
+        setQueueStats(nextStats);
+        setQueueIndex(nextIdx);
+      } else {
+        const handledIds = new Set(confirmQueue.map((item) => item.receipt.localId));
+        await finalizeQueueSummary(nextStats, handledIds);
+      }
+    } finally {
+      setQueueBusy(false);
     }
   };
 
@@ -215,10 +337,14 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
             row.isDuplicateReference
               ? {
                   ...row,
+                  confirmationCase: 'NEW_PAYMENT',
                   isDuplicateReference: false,
+                  isBatchDuplicate: false,
                   duplicateLocationLabel: undefined,
                   duplicateDate: undefined,
                   duplicateMessage: undefined,
+                  existingReceiptUrl: undefined,
+                  existingReferenceCode: undefined,
                   selected: row.reconcileAction !== 'SKIP',
                 }
               : row
@@ -440,23 +566,31 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                 <tbody className="divide-y divide-slate-200">
                   {rows.map((row) => {
                     const r = row.receipt;
-                    const lockedDuplicate = row.isDuplicateReference;
+                    const lockedBatchDuplicate = Boolean(row.isBatchDuplicate);
+                    const isTechcombankNoWords =
+                      !r.amountInWords?.trim() &&
+                      /techcombank/i.test(`${r.bankName || ''} ${r.fileName || ''} ${r.description || ''}`);
+                    const needsAttentionAmount = !r.isAmountVerified && !isTechcombankNoWords;
                     return (
                       <tr
                         key={r.localId}
                         className={
-                          lockedDuplicate
+                          lockedBatchDuplicate
                             ? 'bg-rose-50/60'
-                            : !r.isAmountVerified
-                            ? 'bg-amber-50/50'
+                            : row.confirmationCase === 'PAID_WITH_RECEIPT'
+                            ? 'bg-amber-50/40'
+                            : row.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                            ? 'bg-sky-50/40'
+                            : needsAttentionAmount
+                            ? 'bg-amber-50/40'
                             : 'bg-white'
                         }
                       >
                         <td className="p-2.5 text-center align-top">
                           <input
                             type="checkbox"
-                            disabled={lockedDuplicate || row.reconcileAction === 'SKIP'}
-                            checked={row.selected && !lockedDuplicate && row.reconcileAction !== 'SKIP'}
+                            disabled={lockedBatchDuplicate || row.reconcileAction === 'SKIP'}
+                            checked={row.selected && !lockedBatchDuplicate && row.reconcileAction !== 'SKIP'}
                             onChange={(e) =>
                               updateRow(r.localId, (cur) => ({ ...cur, selected: e.target.checked }))
                             }
@@ -486,7 +620,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                               </div>
                             </div>
                           </div>
-                          {lockedDuplicate && (
+                          {lockedBatchDuplicate && (
                             <div className="flex items-start gap-1 px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-bold leading-snug">
                               <Ban className="w-3 h-3 shrink-0 mt-0.5" />
                               <span>
@@ -495,8 +629,18 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                               </span>
                             </div>
                           )}
+                          {!lockedBatchDuplicate && row.confirmationCase === 'PAID_WITH_RECEIPT' && (
+                            <div className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                              Đã chi &amp; có chứng từ — sẽ hỏi ghi đè
+                            </div>
+                          )}
+                          {!lockedBatchDuplicate && row.confirmationCase === 'PAID_WITHOUT_RECEIPT' && (
+                            <div className="px-2 py-0.5 rounded bg-sky-100 border border-sky-300 text-sky-900 text-[10px] font-bold">
+                              Đã xác nhận chi — sẽ hỏi lưu chứng từ
+                            </div>
+                          )}
                           {row.duplicateLocationLabel && (
-                            <div className="text-[10px] text-rose-700 font-semibold">
+                            <div className="text-[10px] text-amber-800 font-semibold">
                               Tại: {row.duplicateLocationLabel}
                             </div>
                           )}
@@ -504,7 +648,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
 
                         <td className="p-2.5 align-top space-y-1">
                           <CurrencyInput
-                            disabled={lockedDuplicate}
+                            disabled={lockedBatchDuplicate}
                             value={r.amountDigits}
                             onChangeValue={(val) => {
                               const nextAmt = Math.max(0, Math.round(val));
@@ -518,7 +662,11 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                     Math.round(m.effectiveBaseline || m.contractValueAfterTax)
                                   );
                                   const paidSoFar = Math.max(0, Math.round(m.paidTotal));
-                                  if (nextAmt > 0 && contractTotal > 0) {
+                                  if (cur.confirmationCase === 'PAID_WITHOUT_RECEIPT') {
+                                    nextOverride = `ℹ️ Đã xác nhận chi (${paidSoFar.toLocaleString('vi-VN')} đ) — Bấm Xác nhận để lưu chứng từ`;
+                                  } else if (cur.confirmationCase === 'PAID_WITH_RECEIPT') {
+                                    nextOverride = `ℹ️ Đã chi & có chứng từ — Bấm Xác nhận để hỏi ghi đè`;
+                                  } else if (nextAmt > 0 && contractTotal > 0) {
                                     const nextPaid = paidSoFar + nextAmt;
                                     const nextRem = Math.max(0, contractTotal - nextPaid);
                                     nextOverride =
@@ -528,7 +676,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                         ? `⚠️ Vượt tổng HĐ: Đã chi ${paidSoFar.toLocaleString('vi-VN')} đ + Biên lai ${nextAmt.toLocaleString('vi-VN')} đ > ${contractTotal.toLocaleString('vi-VN')} đ`
                                         : `⚡ Cập nhật thanh toán KT-02: ${paidSoFar.toLocaleString('vi-VN')} đ → ${nextPaid.toLocaleString('vi-VN')} đ · Còn lại: ${nextRem.toLocaleString('vi-VN')} đ`;
                                   }
-                                } else if (cur.oldAmount && cur.oldAmount !== nextAmt) {
+                                } else if (cur.oldAmount && cur.oldAmount !== nextAmt && cur.confirmationCase === 'NEW_PAYMENT') {
                                   nextOverride = `⚡ Cập nhật theo biên lai NH: ${cur.oldAmount.toLocaleString('vi-VN')} đ → ${nextAmt.toLocaleString('vi-VN')} đ`;
                                 }
                                 return {
@@ -544,22 +692,30 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                               });
                             }}
                             className={`w-full px-2 py-1 rounded border font-mono-tabular font-bold ${
-                              !r.isAmountVerified
+                              needsAttentionAmount
                                 ? 'border-rose-400 bg-rose-50 text-rose-900'
                                 : 'border-slate-300 bg-white text-slate-900'
                             }`}
                           />
-                          <div className="text-[10.5px] italic text-slate-600 line-clamp-2">
-                            {r.amountInWords || '(Không đọc được chữ)'}
-                          </div>
-                          {r.isAmountVerified ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700">
-                              <CheckCircle2 className="w-3 h-3" /> Khớp số &amp; chữ 100%
-                            </span>
+                          {isTechcombankNoWords ? (
+                            <div className="text-[10px] text-slate-500">
+                              Techcombank Business (Đối chiếu số tiền in trên biên lai)
+                            </div>
                           ) : (
-                            <span className="inline-block text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5">
-                              {r.amountVerificationNote || 'Vui lòng kiểm tra lại số tiền!'}
-                            </span>
+                            <>
+                              <div className="text-[10.5px] italic text-slate-600 line-clamp-2">
+                                {r.amountInWords || '(Không đọc được chữ)'}
+                              </div>
+                              {r.isAmountVerified ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700">
+                                  <CheckCircle2 className="w-3 h-3" /> Khớp số &amp; chữ 100%
+                                </span>
+                              ) : (
+                                <span className="inline-block text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5">
+                                  {r.amountVerificationNote || 'Vui lòng kiểm tra lại số tiền!'}
+                                </span>
+                              )}
+                            </>
                           )}
                           {row.amountOverrideText && (
                             <div
@@ -568,6 +724,8 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                   ? 'text-emerald-900 bg-emerald-50 border-emerald-300'
                                   : row.amountOverrideText.startsWith('⚠️')
                                   ? 'text-rose-900 bg-rose-50 border-rose-300'
+                                  : row.amountOverrideText.startsWith('ℹ️')
+                                  ? 'text-slate-700 bg-slate-100 border-slate-300'
                                   : 'text-amber-900 bg-amber-100 border-amber-300'
                               }`}
                             >
@@ -613,14 +771,14 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                             </div>
                           )}
                           <select
-                            disabled={lockedDuplicate}
+                            disabled={lockedBatchDuplicate}
                             value={row.reconcileAction}
                             onChange={(e) => {
                               const mode = e.target.value as ReconcileActionMode;
                               updateRow(r.localId, (cur) => ({
                                 ...cur,
                                 reconcileAction: mode,
-                                selected: mode !== 'SKIP' && !cur.isDuplicateReference,
+                                selected: mode !== 'SKIP' && !cur.isBatchDuplicate,
                               }));
                             }}
                             className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white text-[11px] font-semibold"
@@ -673,8 +831,41 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                 const paidSoFar = m ? Math.max(0, Math.round(m.paidTotal)) : 0;
                                 const nextPaid = paidSoFar + r.amountDigits;
                                 const nextRem = Math.max(0, contractTotal - nextPaid);
+                                const insts = nextKt?.installments ?? [];
+                                const ledgerForKt = ledger.find(
+                                  (rec) => rec.targetKind === 'KT02' && rec.targetId === nextId
+                                );
+                                const hasPaidBefore =
+                                  paidSoFar > 0 ||
+                                  Boolean(nextPo?.installments?.some((i) => i.isPaid));
+                                const hasReceiptOnKt =
+                                  Boolean(ledgerForKt?.receiptUrl || ledgerForKt?.referenceCode) ||
+                                  insts.some(
+                                    (i) =>
+                                      /https?:\/\/|\bFT\d{8,}|\bLD\d{6,}/i.test(
+                                        `${i.label || ''} ${i.note || ''}`
+                                      )
+                                  ) ||
+                                  Boolean(
+                                    nextPo?.installments?.some(
+                                      (i) =>
+                                        i.isPaid &&
+                                        i.voucherNumber &&
+                                        /\bFT\d{8,}|\bLD\d{6,}/i.test(i.voucherNumber)
+                                    )
+                                  );
+                                const nextCase: ReceiptConfirmationCase =
+                                  hasPaidBefore || Boolean(row.isDuplicateReference && !row.isBatchDuplicate)
+                                    ? hasReceiptOnKt || Boolean(row.isDuplicateReference && !row.isBatchDuplicate)
+                                      ? 'PAID_WITH_RECEIPT'
+                                      : 'PAID_WITHOUT_RECEIPT'
+                                    : 'NEW_PAYMENT';
                                 const nextOverride =
-                                  nextKt && r.amountDigits > 0 && contractTotal > 0
+                                  nextCase === 'PAID_WITHOUT_RECEIPT'
+                                    ? `ℹ️ Đã xác nhận chi (${paidSoFar.toLocaleString('vi-VN')} đ) — Bấm Xác nhận để lưu chứng từ`
+                                    : nextCase === 'PAID_WITH_RECEIPT'
+                                    ? `ℹ️ Đã chi & có chứng từ — Bấm Xác nhận để hỏi ghi đè`
+                                    : nextKt && r.amountDigits > 0 && contractTotal > 0
                                     ? paidSoFar === 0 && nextRem === 0
                                       ? `✅ Khớp 100% — Sau xác nhận: ${nextPaid.toLocaleString('vi-VN')} đ / ${contractTotal.toLocaleString('vi-VN')} đ · Còn lại: 0 đ`
                                       : nextPaid > contractTotal
@@ -684,12 +875,17 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
 
                                 updateRow(r.localId, (cur) => ({
                                   ...cur,
+                                  confirmationCase: nextCase,
                                   targetKt02Id: nextId,
                                   targetPoId: nextPo?.id,
                                   matchedKt02: nextKt,
                                   matchedKt02Index: nextIdx >= 0 ? nextIdx + 1 : undefined,
                                   matchedPo: nextPo,
                                   matchReasonText: 'Đã chọn dòng KT-02',
+                                  existingPaidAmount: paidSoFar > 0 ? paidSoFar : undefined,
+                                  existingReceiptUrl: ledgerForKt?.receiptUrl,
+                                  existingReferenceCode: ledgerForKt?.referenceCode,
+                                  existingPaidDate: ledgerForKt?.transactionDate,
                                   oldAmount: paidSoFar > 0 ? paidSoFar : contractTotal,
                                   amountOverrideText: nextOverride,
                                   missingDocs: detectMissingDocsForPayment(
@@ -791,6 +987,187 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
           </div>
         )}
       </div>
+
+      {/* Modal Pop-up xác nhận tuần tự từng đơn (Trường hợp 1 & Trường hợp 2) */}
+      {activeQueueRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs">
+            <div
+              className={`px-5 py-3.5 text-white flex items-center justify-between gap-2 ${
+                activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                  ? 'bg-sky-700'
+                  : 'bg-amber-600'
+              }`}
+            >
+              <div className="font-extrabold text-sm">
+                {activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                  ? 'Lưu bổ sung chứng từ biên lai'
+                  : 'Xác nhận ghi đè chứng từ đã cập nhật'}
+              </div>
+              <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px] font-bold shrink-0">
+                Đơn {queueIndex + 1}/{confirmQueue.length}
+              </span>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div
+                className={`rounded-xl border p-3 text-sm font-bold leading-snug ${
+                  activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                    ? 'border-sky-200 bg-sky-50 text-sky-950'
+                    : 'border-amber-300 bg-amber-50 text-amber-950'
+                }`}
+              >
+                {activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                  ? 'Khoản này đã xác nhận chi. Bạn có muốn lưu lại chứng từ?'
+                  : 'Khoản này đã được cập nhật, bạn có muốn ghi đè thông tin?'}
+              </div>
+
+              {activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT' ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Nhà thầu / NCC:</span>
+                    <span className="font-bold text-slate-900 text-right">
+                      {activeQueueRow.matchedKt02?.vendorName ||
+                        activeQueueRow.receipt.recipientName ||
+                        'Chưa rõ'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Số tiền biên lai:</span>
+                    <span className="font-mono-tabular font-bold text-emerald-700">
+                      {formatVND(activeQueueRow.receipt.amountDigits)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Ngày chuyển khoản:</span>
+                    <span className="font-semibold text-slate-800">
+                      {formatDateVN(activeQueueRow.receipt.transactionDate)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Mã FT / Tham chiếu:</span>
+                    <span className="font-mono-tabular font-bold text-slate-900">
+                      {activeQueueRow.receipt.referenceCode || '(Không rõ)'}
+                    </span>
+                  </div>
+                  {activeQueueRow.receipt.previewUrl &&
+                    activeQueueRow.file.type.startsWith('image/') && (
+                      <div className="pt-1 flex justify-center">
+                        <img
+                          src={activeQueueRow.receipt.previewUrl}
+                          alt={activeQueueRow.receipt.fileName}
+                          className="max-h-36 rounded-lg border border-slate-200 object-contain"
+                        />
+                      </div>
+                    )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-slate-700">
+                    Nhà thầu / NCC:{' '}
+                    <strong className="text-slate-900">
+                      {activeQueueRow.matchedKt02?.vendorName ||
+                        activeQueueRow.receipt.recipientName ||
+                        'Chưa rõ'}
+                    </strong>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+                      <div className="text-[10.5px] font-extrabold uppercase text-slate-500">
+                        Chứng từ cũ
+                      </div>
+                      <div className="font-mono-tabular font-bold text-slate-800">
+                        {activeQueueRow.existingReferenceCode || '(Chưa rõ mã FT)'}
+                      </div>
+                      <div className="text-slate-600">
+                        Ngày: {formatDateVN(activeQueueRow.existingPaidDate || '') || '—'}
+                      </div>
+                      <div className="font-mono-tabular font-bold text-slate-900">
+                        {activeQueueRow.existingPaidAmount
+                          ? formatVND(activeQueueRow.existingPaidAmount)
+                          : '—'}
+                      </div>
+                      {activeQueueRow.existingReceiptUrl && (
+                        <a
+                          href={activeQueueRow.existingReceiptUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" /> Xem ảnh cũ
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/60 p-3 space-y-1.5">
+                      <div className="text-[10.5px] font-extrabold uppercase text-amber-800">
+                        Biên lai mới
+                      </div>
+                      <div className="font-mono-tabular font-bold text-amber-950">
+                        {activeQueueRow.receipt.referenceCode || '(Không rõ mã FT)'}
+                      </div>
+                      <div className="text-slate-700">
+                        Ngày: {formatDateVN(activeQueueRow.receipt.transactionDate)}
+                      </div>
+                      <div className="font-mono-tabular font-bold text-emerald-700">
+                        {formatVND(activeQueueRow.receipt.amountDigits)}
+                      </div>
+                      {activeQueueRow.receipt.previewUrl &&
+                        activeQueueRow.file.type.startsWith('image/') && (
+                          <img
+                            src={activeQueueRow.receipt.previewUrl}
+                            alt={activeQueueRow.receipt.fileName}
+                            className="max-h-24 rounded border border-amber-200 object-contain"
+                          />
+                        )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500">
+                {activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                  ? 'Khi bấm Xác nhận, hệ thống chỉ gắn ảnh biên lai và mã FT vào đúng bút toán đã chi (không cộng thêm tiền).'
+                  : 'Khi bấm Xác nhận, hệ thống sẽ ghi đè thông tin biên lai mới vào đúng bút toán cũ (không tạo dòng mới hay cộng đúp tiền).'}
+              </p>
+
+              {queueError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-semibold">
+                  {queueError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={queueBusy}
+                  onClick={() => void handleQueueDecision('SKIP')}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Bỏ qua
+                </button>
+                <button
+                  type="button"
+                  disabled={queueBusy}
+                  onClick={() => void handleQueueDecision('CONFIRM')}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white font-extrabold cursor-pointer disabled:opacity-50 ${
+                    activeQueueRow.confirmationCase === 'PAID_WITHOUT_RECEIPT'
+                      ? 'bg-sky-600 hover:bg-sky-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  {queueBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Xác nhận</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -59,15 +59,29 @@ export interface BankReceiptRefInfo {
   date?: string;
 }
 
+export type ReceiptConfirmationCase =
+  | 'NEW_PAYMENT'
+  | 'PAID_WITHOUT_RECEIPT'
+  | 'PAID_WITH_RECEIPT';
+
 export interface ReconciledReceiptRow {
   receipt: ParsedBankReceipt;
   file: File;
   selected: boolean;
+  /** Phân loại 3 trạng thái để điều phối Pop-up xác nhận tuần tự khi bấm Xác nhận */
+  confirmationCase: ReceiptConfirmationCase;
   /** Tầng 1: Trùng mã FT / LD trên toàn hệ thống hoặc trong cùng lô kéo thả */
   isDuplicateReference: boolean;
+  isBatchDuplicate?: boolean;
   duplicateLocationLabel?: string;
   duplicateDate?: string;
   duplicateMessage?: string;
+  /** Thông tin chứng từ / đợt chi cũ nếu có (dùng trong Pop-up Trường hợp 1 & 2) */
+  existingReceiptUrl?: string;
+  existingReferenceCode?: string;
+  existingPaidDate?: string;
+  existingPaidAmount?: number;
+  existingInstallmentId?: string;
   /** Cảnh báo nội dung CK nhắc tới dự án khác */
   wrongProjectWarning?: string;
   /** Thông tin dòng khớp gợi ý */
@@ -390,14 +404,27 @@ function detectWrongProjectWarning(
   return undefined;
 }
 
+function extractFirstReceiptRef(text?: string): string | undefined {
+  if (!text) return undefined;
+  const m = text.match(/\b(?:FT\d{8,}|LD\d{6,}[^\s,;)]*)/i);
+  return m ? m[0].trim() : undefined;
+}
+
+function extractFirstUrl(text?: string): string | undefined {
+  if (!text) return undefined;
+  const m = text.match(/https?:\/\/[^\s·|)]+/i);
+  return m ? m[0].trim() : undefined;
+}
+
 export function reconcileReceiptsAgainstProject(params: {
   receipts: Array<{ receipt: ParsedBankReceipt; file: File }>;
   project: Project;
   allProjects: Project[];
   systemRefs: Map<string, BankReceiptRefInfo | string>;
   pendingPreviewRefs?: Set<string>;
+  existingLedger?: BankReceiptLedgerRecord[];
 }): ReconciledReceiptRow[] {
-  const { receipts, project, allProjects, systemRefs, pendingPreviewRefs } = params;
+  const { receipts, project, allProjects, systemRefs, pendingPreviewRefs, existingLedger = [] } = params;
   const activePos = (project.purchaseOrders ?? []).filter((p) => p.status !== 'CANCELLED');
   const activeKt02 = (project.kt02Entries ?? []).filter(
     (k) => k.recordState !== 'DELETED' && k.recordState !== 'TRANSFERRED_OUT'
@@ -542,23 +569,143 @@ export function reconcileReceiptsAgainstProject(params: {
       }
     }
 
-    // Match Expense row (fallback only when NO KT-02/PO matches)
-    const matchedExpense = activeExpenses.find((e) => {
-      const sim = vendorSimilarity(
-        receipt.recipientName,
-        `${e.recipientName || ''} ${e.description || ''}`
-      );
-      if (sim >= 0.75) return true;
-      const amt = getExpenseTotalAmount(e);
-      return sim >= 0.45 && amt > 0 && amt === receipt.amountDigits;
-    });
+    // Khôi phục target từ sổ biên lai nếu trùng mã FT đã lưu trong chính dự án này
+    const ledgerMatchByRef = refNorm
+      ? existingLedger.find((rec) => normalizeReferenceCode(rec.referenceCode) === refNorm)
+      : undefined;
+    if (!matchedKt02 && ledgerMatchByRef?.targetKind === 'KT02' && ledgerMatchByRef.targetId) {
+      const idx = activeKt02.findIndex((k) => k.id === ledgerMatchByRef.targetId);
+      if (idx >= 0) {
+        matchedKt02 = activeKt02[idx];
+        matchedKt02Index = idx + 1;
+        matchedPo = matchedKt02.purchaseOrderId
+          ? activePos.find((p) => p.id === matchedKt02!.purchaseOrderId) ?? matchedPo
+          : matchedPo;
+        matchReasonText = matchReasonText || `Khớp chứng từ đã lưu (${ledgerMatchByRef.referenceCode})`;
+      }
+    }
 
-    // Determine default reconcile action (always prioritize KT-02 / PO to avoid pushing into Chi phí ngoài!)
+    // Match Expense row (fallback only when NO KT-02/PO matches)
+    const matchedExpense =
+      (ledgerMatchByRef?.targetKind === 'EXPENSE' && ledgerMatchByRef.targetId
+        ? activeExpenses.find((e) => e.id === ledgerMatchByRef.targetId)
+        : undefined) ||
+      activeExpenses.find((e) => {
+        const sim = vendorSimilarity(
+          receipt.recipientName,
+          `${e.recipientName || ''} ${e.description || ''}`
+        );
+        if (sim >= 0.75) return true;
+        const amt = getExpenseTotalAmount(e);
+        return sim >= 0.45 && amt > 0 && amt === receipt.amountDigits;
+      });
+
+    const effectivePo =
+      matchedKt02?.purchaseOrderId
+        ? activePos.find((p) => p.id === matchedKt02!.purchaseOrderId) ?? matchedPo
+        : matchedPo;
+
+    // Phân loại 3 trạng thái: NEW_PAYMENT | PAID_WITHOUT_RECEIPT | PAID_WITH_RECEIPT
+    let confirmationCase: ReceiptConfirmationCase = 'NEW_PAYMENT';
+    let existingReceiptUrl: string | undefined;
+    let existingReferenceCode: string | undefined;
+    let existingPaidDate: string | undefined;
+    let existingPaidAmount: number | undefined;
+    let existingInstallmentId: string | undefined;
+
+    const isSystemDuplicate = Boolean(duplicateInfo);
+
+    if (matchedKt02 && receipt.receiptCategory !== 'BANK_LOAN_INTEREST') {
+      const paidSoFar = getKt02PaidTotal(matchedKt02);
+      const ktInsts = matchedKt02.installments ?? [];
+      const poPaidInsts = (effectivePo?.installments ?? []).filter((i) => i.isPaid);
+      const ledgerForKt =
+        ledgerMatchByRef ||
+        existingLedger.find(
+          (rec) => rec.targetKind === 'KT02' && rec.targetId === matchedKt02!.id
+        );
+
+      const matchingInst =
+        (refNorm
+          ? ktInsts.find(
+              (i) =>
+                normalizeReferenceCode(i.label || '').includes(refNorm) ||
+                normalizeReferenceCode(i.note || '').includes(refNorm)
+            )
+          : undefined) ||
+        ktInsts.find(
+          (i) => receipt.amountDigits > 0 && Math.abs((Number(i.amount) || 0) - receipt.amountDigits) <= 1
+        ) ||
+        (ktInsts.length > 0 ? ktInsts[ktInsts.length - 1] : undefined);
+
+      const instRef =
+        extractFirstReceiptRef(`${matchingInst?.label || ''} ${matchingInst?.note || ''}`) ||
+        poPaidInsts.map((i) => extractFirstReceiptRef(i.voucherNumber)).find(Boolean) ||
+        ledgerForKt?.referenceCode;
+      const instUrl =
+        extractFirstUrl(matchingInst?.note) ||
+        ledgerForKt?.receiptUrl ||
+        undefined;
+
+      const hasPaidBefore = paidSoFar > 0 || poPaidInsts.length > 0;
+      const hasReceiptBefore = Boolean(instUrl || instRef || isSystemDuplicate);
+
+      if (hasPaidBefore || isSystemDuplicate) {
+        existingInstallmentId = matchingInst?.id;
+        existingPaidAmount =
+          matchingInst?.amount ??
+          ledgerForKt?.amount ??
+          (paidSoFar > 0 ? paidSoFar : poPaidInsts[0]?.amount);
+        existingPaidDate =
+          matchingInst?.date ??
+          poPaidInsts[0]?.paidDate ??
+          ledgerForKt?.transactionDate ??
+          duplicateDate;
+        existingReferenceCode = instRef ?? (isSystemDuplicate ? receipt.referenceCode : undefined);
+        existingReceiptUrl = instUrl;
+        confirmationCase = hasReceiptBefore ? 'PAID_WITH_RECEIPT' : 'PAID_WITHOUT_RECEIPT';
+      }
+    } else if (!matchedPo && matchedExpense && receipt.receiptCategory !== 'BANK_LOAN_INTEREST') {
+      const ledgerForExp =
+        ledgerMatchByRef ||
+        existingLedger.find(
+          (rec) => rec.targetKind === 'EXPENSE' && rec.targetId === matchedExpense.id
+        );
+      const expRef =
+        extractFirstReceiptRef(
+          `${matchedExpense.companyPrepaidVoucher || ''} ${matchedExpense.note || ''}`
+        ) || ledgerForExp?.referenceCode;
+      const expUrl =
+        matchedExpense.uncAttachments?.[0]?.url ||
+        matchedExpense.attachmentUrl ||
+        ledgerForExp?.receiptUrl ||
+        undefined;
+      const alreadyPaidExp =
+        matchedExpense.approvalStatus === 'Đã duyệt' || getExpenseTotalAmount(matchedExpense) > 0;
+
+      if (alreadyPaidExp || isSystemDuplicate) {
+        existingPaidAmount = getExpenseTotalAmount(matchedExpense) || ledgerForExp?.amount;
+        existingPaidDate = matchedExpense.date || ledgerForExp?.transactionDate || duplicateDate;
+        existingReferenceCode = expRef ?? (isSystemDuplicate ? receipt.referenceCode : undefined);
+        existingReceiptUrl = expUrl;
+        confirmationCase =
+          expUrl || expRef || isSystemDuplicate ? 'PAID_WITH_RECEIPT' : 'PAID_WITHOUT_RECEIPT';
+      }
+    } else if (isSystemDuplicate) {
+      confirmationCase = 'PAID_WITH_RECEIPT';
+      existingReferenceCode = ledgerMatchByRef?.referenceCode ?? receipt.referenceCode;
+      existingPaidDate = ledgerMatchByRef?.transactionDate ?? duplicateDate;
+      existingPaidAmount = ledgerMatchByRef?.amount ?? receipt.amountDigits;
+      existingReceiptUrl = ledgerMatchByRef?.receiptUrl;
+    }
+
+    // Determine default reconcile action (KHÔNG chặn trước các đơn PAID_WITH_RECEIPT ở bảng xem trước;
+    // chỉ hỏi Pop-up lần lượt khi bấm nút Xác nhận!)
     let reconcileAction: ReconcileActionMode = 'CREATE_NEW_EXPENSE';
     let oldAmount: number | undefined;
     let amountOverrideText: string | undefined;
 
-    if (isDuplicateReference) {
+    if (isBatchDuplicate) {
       reconcileAction = 'SKIP';
     } else if (receipt.receiptCategory === 'INTERNAL_CASH_WITHDRAWAL') {
       reconcileAction = 'SKIP';
@@ -566,10 +713,14 @@ export function reconcileReceiptsAgainstProject(params: {
       reconcileAction = 'CREATE_NEW_EXPENSE';
     } else if (matchedKt02) {
       reconcileAction = 'LINK_EXISTING_KT02';
-      const contractTotal = getKt02ContractTotal(matchedKt02, matchedPo);
+      const contractTotal = getKt02ContractTotal(matchedKt02, effectivePo);
       const paidSoFar = getKt02PaidTotal(matchedKt02);
       oldAmount = paidSoFar > 0 ? paidSoFar : contractTotal;
-      if (receipt.amountDigits > 0 && contractTotal > 0) {
+      if (confirmationCase === 'PAID_WITHOUT_RECEIPT') {
+        amountOverrideText = `ℹ️ Đã xác nhận chi (${paidSoFar.toLocaleString('vi-VN')} đ) — Bấm Xác nhận để lưu chứng từ`;
+      } else if (confirmationCase === 'PAID_WITH_RECEIPT') {
+        amountOverrideText = `ℹ️ Đã chi & có chứng từ — Bấm Xác nhận để hỏi ghi đè`;
+      } else if (receipt.amountDigits > 0 && contractTotal > 0) {
         const nextPaid = paidSoFar + receipt.amountDigits;
         const nextRem = Math.max(0, contractTotal - nextPaid);
         if (paidSoFar === 0 && nextRem === 0) {
@@ -585,17 +736,20 @@ export function reconcileReceiptsAgainstProject(params: {
     } else if (matchedExpense) {
       reconcileAction = 'LINK_EXISTING_EXPENSE';
       oldAmount = getExpenseTotalAmount(matchedExpense);
-      if (oldAmount > 0 && receipt.amountDigits > 0 && oldAmount !== receipt.amountDigits) {
+      if (confirmationCase === 'PAID_WITHOUT_RECEIPT') {
+        amountOverrideText = `ℹ️ Đã xác nhận chi (${oldAmount.toLocaleString('vi-VN')} đ) — Bấm Xác nhận để lưu chứng từ`;
+      } else if (confirmationCase === 'PAID_WITH_RECEIPT') {
+        amountOverrideText = `ℹ️ Đã chi & có chứng từ — Bấm Xác nhận để hỏi ghi đè`;
+      } else if (oldAmount > 0 && receipt.amountDigits > 0 && oldAmount !== receipt.amountDigits) {
         amountOverrideText = `⚡ Cập nhật theo biên lai NH: ${oldAmount.toLocaleString('vi-VN')} đ → ${receipt.amountDigits.toLocaleString('vi-VN')} đ`;
       }
+    } else if (isSystemDuplicate && ledgerMatchByRef) {
+      reconcileAction =
+        ledgerMatchByRef.targetKind === 'KT02' ? 'LINK_EXISTING_KT02' : 'LINK_EXISTING_EXPENSE';
+      amountOverrideText = `ℹ️ Đã cập nhật trước đó — Bấm Xác nhận để hỏi ghi đè`;
     } else {
       reconcileAction = 'CREATE_NEW_EXPENSE';
     }
-
-    const effectivePo =
-      matchedKt02?.purchaseOrderId
-        ? activePos.find((p) => p.id === matchedKt02!.purchaseOrderId) ?? matchedPo
-        : matchedPo;
 
     const missingDocs = detectMissingDocsForPayment(
       project,
@@ -604,7 +758,7 @@ export function reconcileReceiptsAgainstProject(params: {
     );
 
     const selected =
-      !isDuplicateReference &&
+      !isBatchDuplicate &&
       receipt.receiptCategory !== 'INTERNAL_CASH_WITHDRAWAL' &&
       reconcileAction !== 'SKIP';
 
@@ -612,10 +766,17 @@ export function reconcileReceiptsAgainstProject(params: {
       receipt,
       file,
       selected,
+      confirmationCase,
       isDuplicateReference,
+      isBatchDuplicate,
       duplicateLocationLabel: duplicateLoc,
       duplicateDate,
       duplicateMessage,
+      existingReceiptUrl,
+      existingReferenceCode,
+      existingPaidDate,
+      existingPaidAmount,
+      existingInstallmentId,
       wrongProjectWarning,
       matchedPo: effectivePo,
       matchedKt02,
@@ -623,8 +784,8 @@ export function reconcileReceiptsAgainstProject(params: {
       matchedExpense,
       matchReasonText,
       reconcileAction,
-      targetKt02Id: matchedKt02?.id,
-      targetExpenseId: matchedExpense?.id,
+      targetKt02Id: matchedKt02?.id ?? (ledgerMatchByRef?.targetKind === 'KT02' ? ledgerMatchByRef.targetId : undefined),
+      targetExpenseId: matchedExpense?.id ?? (ledgerMatchByRef?.targetKind === 'EXPENSE' ? ledgerMatchByRef.targetId : undefined),
       targetPoId: effectivePo?.id,
       oldAmount,
       amountOverrideText,
@@ -673,6 +834,381 @@ export async function loadProjectBankReceiptLedger(
   return localList;
 }
 
+export type ReceiptPersistMode = 'NEW' | 'ATTACH_RECEIPT' | 'OVERWRITE';
+
+/**
+ * Xử lý lưu 1 biên lai ngân hàng theo 3 chế độ:
+ * - NEW: ghi nhận thanh toán mới như bình thường
+ * - ATTACH_RECEIPT (Trường hợp 1): CHỈ lưu ảnh biên lai & mã FT vào đúng bút toán đã chi (KHÔNG cộng thêm tiền)
+ * - OVERWRITE (Trường hợp 2): ghi đè ảnh biên lai, mã FT, ngày & số tiền mới vào đúng bút toán cũ (KHÔNG tạo dòng mới)
+ */
+export async function persistSingleBankReceipt(params: {
+  row: ReconciledReceiptRow;
+  mode: ReceiptPersistMode;
+  project: Project;
+  currentUser: UserAccount;
+  onAddExpense?: (
+    projectId: string,
+    item: ExpenseItem
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onKt02AddInstallment?: (
+    projectId: string,
+    entryId: string,
+    payload: { label?: string; amount: number; date: string; note?: string }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onKt02AccountantUpsert?: (
+    projectId: string,
+    payload: {
+      id?: string;
+      category: Kt02Category;
+      vendorName: string;
+      workScope: string;
+      preTaxAmount: number;
+      vatPercent: number;
+      tncnPercent: number;
+      variationAmount: number;
+      hasWarrantyRetention: boolean;
+      warrantyPercent: number;
+      note?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+}): Promise<{
+  ok: boolean;
+  missingDocsAlert: boolean;
+  ledgerRecord?: BankReceiptLedgerRecord;
+  error?: string;
+}> {
+  const { row, mode, project, currentUser, onAddExpense, onKt02AddInstallment, onKt02AccountantUpsert } =
+    params;
+  const r = row.receipt;
+  const uploadRes = await uploadFileToNikkohStorage(
+    row.file,
+    'payment-receipts' as StorageFolder,
+    project.id
+  );
+  const receiptUrl = uploadRes.ok && uploadRes.publicUrl ? uploadRes.publicUrl : '';
+  const refTag = r.referenceCode ? `[Mã NH: ${r.referenceCode}]` : '';
+  const refNorm = normalizeReferenceCode(r.referenceCode);
+  const oldRefNorm = normalizeReferenceCode(row.existingReferenceCode || '');
+  const missingBadgeText = formatMissingDocsBadge(row.missingDocs);
+
+  let targetKind: 'KT02' | 'EXPENSE' | 'PO' = 'EXPENSE';
+  let targetId = '';
+
+  const upsertLedgerRecord = async (rec: BankReceiptLedgerRecord) => {
+    const existingLedger = await loadProjectBankReceiptLedger(project.id);
+    const filtered = existingLedger.filter((item) => {
+      const itemRef = normalizeReferenceCode(item.referenceCode);
+      const matchNewRef = refNorm && itemRef === refNorm;
+      const matchOldRef = oldRefNorm && itemRef === oldRefNorm;
+      const matchTarget =
+        mode !== 'NEW' && item.targetKind === rec.targetKind && item.targetId === rec.targetId;
+      return !matchNewRef && !matchOldRef && !matchTarget;
+    });
+    const merged = [...filtered, rec];
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(getBankReceiptLedgerKey(project.id), JSON.stringify(merged));
+      }
+    } catch {
+      // non-fatal
+    }
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data: currentRow } = await supabase
+          .from('du_an')
+          .select('sample_header')
+          .eq('id', project.id)
+          .maybeSingle();
+        const existingHeader =
+          currentRow &&
+          typeof (currentRow as { sample_header?: unknown }).sample_header === 'object' &&
+          (currentRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+            ? { ...(currentRow as { sample_header: Record<string, unknown> }).sample_header }
+            : {};
+        await supabase
+          .from('du_an')
+          .update({
+            sample_header: {
+              ...existingHeader,
+              _bankReceiptRefs: merged,
+            },
+          })
+          .eq('id', project.id);
+      } catch {
+        void updateDuAnDirect;
+      }
+    }
+  };
+
+  if (mode === 'ATTACH_RECEIPT' || mode === 'OVERWRITE') {
+    const paymentNoteParts = [
+      refTag,
+      r.description,
+      receiptUrl ? `Biên lai NH: ${receiptUrl}` : row.existingReceiptUrl ? `Biên lai NH: ${row.existingReceiptUrl}` : '',
+      missingBadgeText,
+    ].filter(Boolean);
+    const paymentNote = paymentNoteParts.join(' · ');
+
+    if (row.reconcileAction === 'LINK_EXISTING_KT02' && row.targetKt02Id) {
+      targetKind = 'KT02';
+      targetId = row.targetKt02Id;
+      const targetKt = (project.kt02Entries ?? []).find((k) => k.id === row.targetKt02Id);
+      const linkedPoId = targetKt?.purchaseOrderId || row.targetPoId;
+
+      if (!isSupabaseConfigured || !supabase) {
+        return { ok: false, missingDocsAlert: false, error: 'Chưa cấu hình kết nối Supabase để cập nhật bút toán.' };
+      }
+
+      const { data: freshRow, error: readErr } = await supabase
+        .from('du_an')
+        .select('sample_header')
+        .eq('id', project.id)
+        .maybeSingle();
+      if (readErr) {
+        return { ok: false, missingDocsAlert: false, error: readErr.message };
+      }
+      const freshHeader =
+        freshRow &&
+        typeof (freshRow as { sample_header?: unknown }).sample_header === 'object' &&
+        (freshRow as { sample_header?: Record<string, unknown> | null }).sample_header !== null
+          ? { ...(freshRow as { sample_header: Record<string, unknown> }).sample_header }
+          : {};
+
+      const nowIso = new Date().toISOString();
+      const currentKtList = Array.isArray(freshHeader._kt02Entries)
+        ? (freshHeader._kt02Entries as Kt02Entry[])
+        : (project.kt02Entries ?? []);
+
+      const nextKt02Header = currentKtList.map((entry) => {
+        if (entry.id !== row.targetKt02Id) return entry;
+        const insts = entry.installments ?? [];
+        let targetIdx = -1;
+        if (row.existingInstallmentId) {
+          targetIdx = insts.findIndex((i) => i.id === row.existingInstallmentId);
+        }
+        if (targetIdx < 0 && oldRefNorm) {
+          targetIdx = insts.findIndex(
+            (i) =>
+              normalizeReferenceCode(i.label || '').includes(oldRefNorm) ||
+              normalizeReferenceCode(i.note || '').includes(oldRefNorm)
+          );
+        }
+        if (targetIdx < 0 && refNorm) {
+          targetIdx = insts.findIndex(
+            (i) =>
+              normalizeReferenceCode(i.label || '').includes(refNorm) ||
+              normalizeReferenceCode(i.note || '').includes(refNorm)
+          );
+        }
+        if (targetIdx < 0 && insts.length > 0) {
+          targetIdx = insts.length - 1;
+        }
+
+        const nextInsts =
+          targetIdx >= 0
+            ? insts.map((inst, idx) => {
+                if (idx !== targetIdx) return inst;
+                if (mode === 'ATTACH_RECEIPT') {
+                  // KHÔNG cộng thêm tiền — chỉ bổ sung ảnh biên lai & mã FT
+                  return {
+                    ...inst,
+                    note: [inst.note || '', refTag, receiptUrl ? `Biên lai NH: ${receiptUrl}` : '']
+                      .filter(Boolean)
+                      .join(' · '),
+                  };
+                }
+                // OVERWRITE: ghi đè mã FT, ảnh biên lai, ngày & số tiền mới vào đúng đợt đó
+                return {
+                  ...inst,
+                  label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
+                  amount: r.amountDigits,
+                  date: r.transactionDate || inst.date,
+                  note: paymentNote,
+                  approved: true,
+                  approvedBy: currentUser.name,
+                  approvedAt: nowIso,
+                };
+              })
+            : [
+                ...insts,
+                {
+                  id: `kt02-br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  label: `Thanh toán NH ${r.referenceCode || r.transactionDate}`,
+                  amount: r.amountDigits,
+                  date: r.transactionDate,
+                  note: paymentNote,
+                  approved: true,
+                  approvedBy: currentUser.name,
+                  approvedAt: nowIso,
+                },
+              ];
+
+        return {
+          ...entry,
+          installments: nextInsts,
+          note:
+            missingBadgeText && !(entry.note || '').includes(missingBadgeText)
+              ? `${entry.note || ''} ${missingBadgeText}`.trim()
+              : entry.note,
+          updatedAt: nowIso,
+        };
+      });
+
+      const currentPos = Array.isArray(freshHeader._purchaseOrders)
+        ? (freshHeader._purchaseOrders as PurchaseOrder[])
+        : (project.purchaseOrders ?? []);
+      const nextPos = linkedPoId
+        ? currentPos.map((po) => {
+            if (po.id !== linkedPoId) return po;
+            const pInsts = po.installments ?? [];
+            let pIdx = -1;
+            if (oldRefNorm) {
+              pIdx = pInsts.findIndex(
+                (i) => i.voucherNumber && normalizeReferenceCode(i.voucherNumber) === oldRefNorm
+              );
+            }
+            if (pIdx < 0 && refNorm) {
+              pIdx = pInsts.findIndex(
+                (i) => i.voucherNumber && normalizeReferenceCode(i.voucherNumber) === refNorm
+              );
+            }
+            if (pIdx < 0) {
+              pIdx = pInsts.findIndex((i) => i.isPaid);
+            }
+            if (pIdx < 0) return po;
+            return {
+              ...po,
+              installments: pInsts.map((inst, idx) =>
+                idx !== pIdx
+                  ? inst
+                  : mode === 'ATTACH_RECEIPT'
+                  ? {
+                      ...inst,
+                      voucherNumber: r.referenceCode || inst.voucherNumber,
+                      paidDate: inst.paidDate || r.transactionDate,
+                    }
+                  : {
+                      ...inst,
+                      isPaid: true,
+                      amount: r.amountDigits,
+                      paidDate: r.transactionDate || inst.paidDate,
+                      voucherNumber: r.referenceCode || inst.voucherNumber,
+                      paidByName: currentUser.name,
+                    }
+              ),
+            };
+          })
+        : currentPos;
+
+      const { error: updErr } = await supabase
+        .from('du_an')
+        .update({
+          sample_header: {
+            ...freshHeader,
+            _kt02Entries: nextKt02Header,
+            ...(linkedPoId ? { _purchaseOrders: nextPos } : {}),
+          },
+          updated_at: nowIso,
+        })
+        .eq('id', project.id);
+      if (updErr) {
+        return { ok: false, missingDocsAlert: false, error: updErr.message };
+      }
+    } else if (row.targetExpenseId) {
+      targetKind = 'EXPENSE';
+      targetId = row.targetExpenseId;
+      const existingExp = (project.expenses ?? []).find((e) => e.id === row.targetExpenseId);
+      if (existingExp) {
+        const nextUnc = receiptUrl
+          ? [
+              ...(mode === 'OVERWRITE'
+                ? (existingExp.uncAttachments ?? []).filter(
+                    (att) =>
+                      !(row.existingReceiptUrl && att.url === row.existingReceiptUrl)
+                  )
+                : existingExp.uncAttachments ?? []),
+              {
+                id: `br-unc-${Date.now()}`,
+                name: uploadRes.fileName || row.file.name,
+                url: receiptUrl,
+                uploadedAt: new Date().toISOString(),
+                uploadedByName: currentUser.name,
+              },
+            ]
+          : existingExp.uncAttachments;
+        const updatedExp: ExpenseItem =
+          mode === 'ATTACH_RECEIPT'
+            ? {
+                ...existingExp,
+                companyPrepaidVoucher: r.referenceCode || existingExp.companyPrepaidVoucher,
+                attachmentUrl: receiptUrl || existingExp.attachmentUrl,
+                attachmentName: uploadRes.fileName || existingExp.attachmentName,
+                note: [existingExp.note || '', refTag].filter(Boolean).join(' ').trim(),
+                uncAttachments: nextUnc,
+              }
+            : {
+                ...existingExp,
+                preTaxAmount: r.amountDigits,
+                date: r.transactionDate || existingExp.date,
+                companyPrepaidVoucher: r.referenceCode || existingExp.companyPrepaidVoucher,
+                attachmentUrl: receiptUrl || existingExp.attachmentUrl,
+                attachmentName: uploadRes.fileName || existingExp.attachmentName,
+                note: `${refTag} ${r.description || ''} ${missingBadgeText}`.trim(),
+                uncAttachments: nextUnc,
+              };
+        const dbRes = await upsertChiPhiExpenseDirect(project.id, updatedExp);
+        if (!dbRes.ok) {
+          return { ok: false, missingDocsAlert: false, error: dbRes.error };
+        }
+      }
+    } else {
+      return {
+        ok: false,
+        missingDocsAlert: false,
+        error: `Không xác định được bút toán cũ để ${mode === 'ATTACH_RECEIPT' ? 'lưu chứng từ' : 'ghi đè'}.`,
+      };
+    }
+
+    const ledgerRec: BankReceiptLedgerRecord = {
+      referenceCode: normalizeReferenceCode(r.referenceCode || row.existingReferenceCode || `NO-REF-${Date.now()}`),
+      projectId: project.id,
+      projectCode: project.code,
+      transactionDate: r.transactionDate || row.existingPaidDate || new Date().toISOString().slice(0, 10),
+      amount: mode === 'ATTACH_RECEIPT' && row.existingPaidAmount ? row.existingPaidAmount : r.amountDigits,
+      recipientName: r.recipientName,
+      recipientAccount: r.recipientAccount,
+      bankName: r.bankName,
+      description: r.description,
+      receiptCategory: r.receiptCategory,
+      receiptUrl: receiptUrl || row.existingReceiptUrl || '',
+      receiptFileName: uploadRes.fileName || row.file.name,
+      targetKind,
+      targetId,
+      missingDocs: row.missingDocs,
+      confirmedByName: currentUser.name,
+      confirmedAt: new Date().toISOString(),
+    };
+    await upsertLedgerRecord(ledgerRec);
+    return { ok: true, missingDocsAlert: row.missingDocs.length > 0, ledgerRecord: ledgerRec };
+  }
+
+  // Mode === 'NEW' (thanh toán mới)
+  const batchRes = await persistConfirmedBankReceipts({
+    rows: [{ ...row, selected: true, isDuplicateReference: false }],
+    project,
+    currentUser,
+    onAddExpense,
+    onKt02AddInstallment,
+    onKt02AccountantUpsert,
+  });
+  return {
+    ok: batchRes.ok,
+    missingDocsAlert: batchRes.missingDocsAlertCount > 0,
+    error: batchRes.error,
+  };
+}
+
 export async function persistConfirmedBankReceipts(params: {
   rows: ReconciledReceiptRow[];
   project: Project;
@@ -711,7 +1247,7 @@ export async function persistConfirmedBankReceipts(params: {
   const { rows, project, currentUser, onAddExpense, onKt02AddInstallment, onKt02AccountantUpsert } =
     params;
   const toProcess = rows.filter(
-    (r) => r.selected && !r.isDuplicateReference && r.reconcileAction !== 'SKIP' && r.receipt.amountDigits > 0
+    (r) => r.selected && !r.isBatchDuplicate && r.reconcileAction !== 'SKIP' && r.receipt.amountDigits > 0
   );
   if (toProcess.length === 0) {
     return { ok: false, appliedCount: 0, missingDocsAlertCount: 0, error: 'Chưa chọn biên lai hợp lệ nào để cập nhật.' };
