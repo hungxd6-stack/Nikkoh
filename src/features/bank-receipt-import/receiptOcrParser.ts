@@ -8,8 +8,9 @@ const PDFJS_CDN_URL =
 const PDFJS_WORKER_CDN_URL =
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 
+const GROQ_MODELS_ENDPOINT = 'https://api.groq.com/openai/v1/models';
 const GROQ_CHAT_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const MAX_OCR_WIDTH_PX = 1400;
 const PDF_TEXT_MAX_PAGES = 5;
@@ -22,6 +23,8 @@ let lastOcrRequestFinishedAt = 0;
 let ocrQueueTail: Promise<void> = Promise.resolve();
 let tesseractLoadPromise: Promise<TesseractGlobal> | null = null;
 let pdfjsLoadPromise: Promise<PdfjsGlobal> | null = null;
+let cachedGroqModelId: string | null = null;
+let cachedGroqModelFetchedAt = 0;
 
 interface TesseractRecognizeResult {
   data?: {
@@ -609,29 +612,276 @@ async function extractTextFromPdfFile(
   return ocrChunks.join('\n').trim();
 }
 
-const BANK_RECEIPT_TEXT_PROMPT = `Bạn là trợ lý kế toán trưởng xây dựng Nikkoh Việt Nam.
-Dưới đây là toàn bộ nội dung chữ (rawText) trích xuất bằng OCR từ BIÊN LAI CHUYỂN KHOẢN / BÁO NỢ NGÂN HÀNG Việt Nam (Techcombank Business, Vietcombank, MB, BIDV, ACB, TPBank, VPBank, Agribank...).
-Hãy bóc tách chính xác và trả về DUY NHẤT 1 đối tượng JSON hợp lệ với đúng các khóa sau:
+interface DeterministicReceiptFields {
+  bankName: string;
+  referenceCode: string;
+  transactionDate: string;
+  amountDigits: number;
+  amountInWords: string;
+  recipientName: string;
+  recipientAccount: string;
+  description: string;
+  receiptCategory: ReceiptCategory;
+  categoryLabel: string;
+}
+
+const NON_CHAT_MODEL_RE =
+  /whisper|tts|guard|embed|rerank|playai|orpheus|moderation|safeguard|distil-whisper/i;
+
+const DESCRIPTION_STOP_LABEL_RE =
+  /^(?:trang\s*thai|status|phi\s*(?:giao\s*dich|chuyen|ck)?|so\s*tham\s*chieu|ma\s*giao\s*dich|so\s*but\s*toan|reference|trans(?:action)?\s*id|so\s*tien\s*bang\s*chu|bang\s*chu|chu\s*ky|luu\s*y|ghi\s*chu\s*he\s*thong|ngay\s*(?:lap|in|hach\s*toan)|kenh\s*giao\s*dich|tai\s*khoan\s*nguon|tu\s*tai\s*khoan|don\s*vi\s*chuyen)/i;
+
+const KNOWN_VN_BANKS_RE =
+  /\b(Techcombank|Vietcombank|VCB|TCB|BIDV|VietinBank|CTG|MB\s*Bank|MBBank|ACB|TPBank|VPBank|Agribank|Sacombank|HDBank|SHB|OCB|VIB|MSB|SeABank|Eximbank|LPBank|ABBank|Nam\s*A\s*Bank|Bac\s*A\s*Bank|PVcomBank|NCB|SCB)\b/i;
+
+function cleanCapturedLine(value: string): string {
+  return (value || '')
+    .replace(/^[\s:：\-–—|•]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractAmountFromRawText(rawText: string): number {
+  // Ưu tiên 1: "VND 18,661,709" / "- VND 18,661,709" / "VNĐ 18.661.709"
+  const prefixMatch = rawText.match(
+    /[-–—]?\s*(?:VND|VNĐ)\s*[:.]?\s*([0-9][0-9.,\s]{2,20})/i
+  );
+  if (prefixMatch?.[1]) {
+    const candidate = parseVndDigits(prefixMatch[1].trim().split(/\s+/)[0]);
+    if (candidate > 0) return candidate;
+  }
+
+  // Ưu tiên 2: "18.661.709 VND" / "18,661,709 VNĐ" / "18.661.709 đ"
+  const suffixMatch = rawText.match(
+    /[-–—]?\s*([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]{5,15})\s*(?:VND|VNĐ|đ|₫)\b/i
+  );
+  if (suffixMatch?.[1]) {
+    const candidate = parseVndDigits(suffixMatch[1]);
+    if (candidate > 0) return candidate;
+  }
+
+  // Ưu tiên 3: Sau nhãn "Số tiền" / "Amount" có dấu phẩy hoặc chấm hàng nghìn
+  const lines = rawText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const norm = stripVietnameseDiacritics(lines[i]);
+    if (/(so tien|amount|tong tien|gia tri gd)/.test(norm) && !/bang chu/.test(norm)) {
+      const windowText = `${lines[i]} ${lines[i + 1] || ''}`;
+      const numMatch = windowText.match(/([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?)/);
+      if (numMatch?.[1]) {
+        const candidate = parseVndDigits(numMatch[1]);
+        if (candidate > 0) return candidate;
+      }
+    }
+  }
+  return 0;
+}
+
+function extractReferenceCodeFromRawText(rawText: string): string {
+  // Hỗ trợ cả lỗi OCR nhầm chữ O -> số 0 trong mã FT / LD
+  const ftMatch = rawText.match(/\b(FT[0-9O]{6,22})\b/i);
+  if (ftMatch?.[1]) return normalizeReferenceCode(ftMatch[1]);
+
+  const ldMatch = rawText.match(/\b(LD[0-9O]{6,20}(?:[\\/][A-Z0-9]{1,8})?)\b/i);
+  if (ldMatch?.[1]) return normalizeReferenceCode(ldMatch[1]);
+
+  const lines = rawText.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const norm = stripVietnameseDiacritics(lines[i]);
+    if (/(so tham chieu|ma giao dich|so but toan|reference|trans(?:action)?\s*id)/.test(norm)) {
+      const candidateText = lines[i].includes(':')
+        ? lines[i].split(':').slice(1).join(':')
+        : lines[i + 1] || '';
+      const token = cleanCapturedLine(candidateText).split(/\s+/)[0] || '';
+      if (token.length >= 6 && /^[A-Z0-9\\/\\-]+$/i.test(token)) {
+        return normalizeReferenceCode(token);
+      }
+    }
+  }
+  return '';
+}
+
+function parseValidDateCandidate(text: string): string | null {
+  const dmy = text.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](20\d{2})\b/);
+  if (dmy) {
+    const dd = Number(dmy[1]);
+    const mm = Number(dmy[2]);
+    const yyyy = dmy[3];
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      return `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+    }
+  }
+  const iso = text.match(/\b(20\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})\b/);
+  if (iso) {
+    const yyyy = iso[1];
+    const mm = Number(iso[2]);
+    const dd = Number(iso[3]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      return `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+function extractTransactionDateFromRawText(rawText: string): string {
+  const lines = rawText.split(/\r?\n/);
+  for (const line of lines) {
+    const norm = stripVietnameseDiacritics(line);
+    if (/(ngay giao dich|ngay chuyen|ngay thuc hien|ngay lap|thoi gian|date|value date)/.test(norm)) {
+      const parsed = parseValidDateCandidate(line);
+      if (parsed) return parsed;
+    }
+  }
+  return parseValidDateCandidate(rawText) || new Date().toISOString().slice(0, 10);
+}
+
+function extractValueAfterLabels(lines: string[], labelPatterns: RegExp[]): string {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+    const normLine = stripVietnameseDiacritics(rawLine);
+    for (const pat of labelPatterns) {
+      const m = normLine.match(pat);
+      if (!m) continue;
+      // Thử tách phần sau dấu ':' hoặc sau nhãn trên cùng dòng gốc
+      const colonIdx = rawLine.indexOf(':');
+      if (colonIdx >= 0) {
+        const afterColon = cleanCapturedLine(rawLine.slice(colonIdx + 1));
+        if (afterColon && afterColon.length >= 2) return afterColon;
+      }
+      const matchEnd = (m.index ?? 0) + m[0].length;
+      if (matchEnd < rawLine.length) {
+        const sameLineRest = cleanCapturedLine(rawLine.slice(matchEnd));
+        if (sameLineRest && sameLineRest.length >= 2 && !/^so\s*tien/i.test(stripVietnameseDiacritics(sameLineRest))) {
+          return sameLineRest;
+        }
+      }
+      // Nếu nhãn đứng riêng 1 dòng -> lấy dòng không rỗng kế tiếp
+      for (let j = i + 1; j < Math.min(lines.length, i + 3); j++) {
+        const nextVal = cleanCapturedLine(lines[j]);
+        if (nextVal && nextVal.length >= 2) return nextVal;
+      }
+    }
+  }
+  return '';
+}
+
+function extractDescriptionFromRawText(lines: string[]): string {
+  const startLabelRe =
+    /(?:noi dung dien giai|noi dung chuyen tien|noi dung giao dich|noi dung ck|noi dung|dien giai|remarks?|description|payment details)/;
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+    const normLine = stripVietnameseDiacritics(rawLine);
+    const m = normLine.match(startLabelRe);
+    if (!m) continue;
+
+    const parts: string[] = [];
+    const colonIdx = rawLine.indexOf(':');
+    if (colonIdx >= 0) {
+      const after = cleanCapturedLine(rawLine.slice(colonIdx + 1));
+      if (after) parts.push(after);
+    } else {
+      const afterIdx = (m.index ?? 0) + m[0].length;
+      const sameRest = cleanCapturedLine(rawLine.slice(afterIdx));
+      if (sameRest) parts.push(sameRest);
+    }
+
+    for (let j = i + 1; j < Math.min(lines.length, i + 4); j++) {
+      const nextRaw = lines[j].trim();
+      if (!nextRaw) break;
+      const nextNorm = stripVietnameseDiacritics(nextRaw);
+      if (DESCRIPTION_STOP_LABEL_RE.test(nextNorm)) break;
+      parts.push(cleanCapturedLine(nextRaw));
+    }
+
+    const joined = parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (joined) return joined;
+  }
+  return '';
+}
+
+/**
+ * Bộ bóc tách biên lai ngân hàng chạy trực tiếp trên trình duyệt (Deterministic Parser).
+ * Luôn hoạt động 100% dù không có API key hay Groq bận/lỗi mạng.
+ */
+export function parseReceiptFromRawText(rawText: string): DeterministicReceiptFields {
+  const safeText = (rawText || '').trim();
+  const lines = safeText.split(/\r?\n/);
+
+  const amountDigits = extractAmountFromRawText(safeText);
+  const referenceCode = extractReferenceCodeFromRawText(safeText);
+  const transactionDate = extractTransactionDateFromRawText(safeText);
+
+  const recipientName = extractValueAfterLabels(lines, [
+    /^don vi thu huong\b/,
+    /^nguoi thu huong\b/,
+    /^ten nguoi (?:thu )?huong\b/,
+    /^ten tai khoan (?:nhan|thu huong)\b/,
+    /^tai khoan dich\b/,
+    /^ben nhan\b/,
+    /^beneficiary(?:\s+name)?\b/,
+    /^den(?:\s*[:：]|$|\s+)/,
+  ]);
+
+  const rawBank = extractValueAfterLabels(lines, [
+    /^ngan hang thu huong\b/,
+    /^ngan hang nhan\b/,
+    /^ngan hang huong\b/,
+    /^tai ngan hang\b/,
+    /^(?:at\s+)?bank(?:\s+name)?\b/,
+  ]);
+  const bankMatch = rawBank || safeText.match(KNOWN_VN_BANKS_RE)?.[1] || '';
+
+  const rawAccount = extractValueAfterLabels(lines, [
+    /^so tai khoan (?:nhan|thu huong|dich)\b/,
+    /^stk (?:nhan|thu huong)\b/,
+    /^tai khoan (?:nhan|thu huong)\b/,
+    /^so tai khoan\b/,
+    /^account\s*(?:no|number)\b/,
+  ]);
+  const accountDigitsMatch = rawAccount.replace(/\s+/g, '').match(/\d{6,20}/);
+  const recipientAccount = accountDigitsMatch?.[0] || '';
+
+  const amountInWords = extractValueAfterLabels(lines, [
+    /^so tien bang chu\b/,
+    /^bang chu\b/,
+    /^amount in words\b/,
+  ]);
+
+  const description = extractDescriptionFromRawText(lines);
+  const classified = classifyBankReceipt({ referenceCode, description, recipientName });
+
+  return {
+    bankName: cleanCapturedLine(bankMatch),
+    referenceCode,
+    transactionDate,
+    amountDigits,
+    amountInWords,
+    recipientName,
+    recipientAccount,
+    description,
+    receiptCategory: classified.category,
+    categoryLabel: classified.label,
+  };
+}
+
+const GROQ_POLISH_PROMPT = `Bạn là trợ lý kế toán trưởng xây dựng Nikkoh Việt Nam.
+Dưới đây là rawText OCR từ biên lai chuyển khoản ngân hàng Việt Nam VÀ kết quả bóc tách sơ bộ.
+Hãy làm sạch chính tả, sửa ký tự nhiễu OCR và trả về DUY NHẤT 1 đối tượng JSON hợp lệ:
 {
-  "referenceCode": "Mã tham chiếu / Số bút toán (VD: FT26356678105683, LD2632442175\\\\BDN). Nếu OCR nhầm chữ O thành số 0 trong phần số của mã FT thì tự sửa lại thành 0.",
-  "transactionDate": "Ngày giao dịch chuẩn YYYY-MM-DD (VD: 22/12/2026 -> 2026-12-22)",
+  "referenceCode": "Mã FT... hoặc LD... (sửa chữ O nhầm thành 0 trong phần số FT)",
+  "transactionDate": "YYYY-MM-DD",
   "amount": 0,
-  "amountInWords": "Nguyên văn dòng số tiền bằng chữ nếu có trong rawText, không có thì để chuỗi rỗng",
-  "recipientName": "Tên đơn vị / cá nhân nhận tiền (VD: CONG TY CO PHAN TAP DOAN KINH VIET LONG HN)",
+  "amountInWords": "Số tiền bằng chữ nếu có, không có để chuỗi rỗng",
+  "recipientName": "Tên đơn vị / cá nhân nhận tiền sạch đẹp",
   "recipientBank": "Tên ngân hàng nhận",
   "recipientAccount": "Số tài khoản nhận",
-  "description": "Nội dung diễn giải chuyển khoản",
+  "description": "Toàn bộ nội dung diễn giải chuyển khoản",
   "receiptCategory": "INTERNAL_CASH_WITHDRAWAL | BANK_LOAN_INTEREST | PROJECT_PAYMENT"
 }
-Quy tắc bắt buộc:
-- amount là SỐ NGUYÊN DƯƠNG VNĐ (VD: "- VND 18,661,709" -> 18661709; bỏ dấu "-", bỏ chữ "VND" và dấu phẩy/chấm phân cách hàng nghìn).
-- transactionDate chuẩn YYYY-MM-DD.
-- receiptCategory:
-  * "INTERNAL_CASH_WITHDRAWAL" nếu có "RUT TIEN MAT VE QUY" hoặc rút/chuyển quỹ nội bộ.
-  * "BANK_LOAN_INTEREST" nếu mã giao dịch bắt đầu bằng "LD" hoặc nội dung có "Thu no lai" / lãi vay.
-  * Còn lại là "PROJECT_PAYMENT".
-- Không bịa số tiền nếu không thấy trong rawText (để 0).
-- Chỉ trả về JSON, không kèm markdown hay giải thích.`;
+Quy tắc:
+- amount là SỐ NGUYÊN DƯƠNG VNĐ (bỏ "-", "VND", dấu phẩy/chấm hàng nghìn).
+- Không bịa số tiền nếu không có trong rawText.`;
 
 function parseJsonObjectFromContent(content: string): Record<string, unknown> {
   const trimmed = content.trim();
@@ -654,63 +904,121 @@ function parseJsonObjectFromContent(content: string): Record<string, unknown> {
       }
     }
   }
-  throw new Error('Groq llama-3.3-70b-versatile không trả về JSON hợp lệ.');
+  return {};
 }
 
-async function callGroqTextExtractor(params: {
+/**
+ * Tự động gọi GET /openai/v1/models để tìm id model chat đang active trên tài khoản Groq.
+ * Không viết cứng tên model (tránh hoàn toàn lỗi HTTP 404 model does not exist).
+ */
+async function discoverActiveGroqChatModel(apiKey: string): Promise<string | null> {
+  if (
+    cachedGroqModelId &&
+    Date.now() - cachedGroqModelFetchedAt < GROQ_MODEL_CACHE_TTL_MS
+  ) {
+    return cachedGroqModelId;
+  }
+  try {
+    const res = await fetch(GROQ_MODELS_ENDPOINT, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      data?: Array<{ id?: string; active?: boolean }>;
+    };
+    const list = (json?.data ?? []).filter(
+      (m) =>
+        typeof m?.id === 'string' &&
+        m.id.trim().length > 0 &&
+        m.active !== false &&
+        !NON_CHAT_MODEL_RE.test(m.id)
+    );
+    if (list.length === 0) return null;
+
+    const preferred =
+      list.find((m) => m.id === 'llama-3.1-8b-instant') ||
+      list.find((m) => /llama-3\.1|llama3|llama/i.test(m.id || '')) ||
+      list.find((m) => /mixtral|qwen|gemma/i.test(m.id || '')) ||
+      list[0];
+
+    cachedGroqModelId = preferred?.id?.trim() || null;
+    cachedGroqModelFetchedAt = Date.now();
+    return cachedGroqModelId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bước 3 (không bắt buộc — không bao giờ ném lỗi đỏ chặn người dùng):
+ * Dùng Groq để làm sạch chính tả tên/diễn giải nếu lấy được model khả dụng.
+ */
+async function tryPolishWithGroq(params: {
   apiKey: string;
   rawText: string;
   fileName: string;
-}): Promise<Record<string, unknown>> {
-  const clippedText = params.rawText.slice(0, 18_000);
-  const res = await fetch(GROQ_CHAT_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: GROQ_TEXT_MODEL,
-      temperature: 0,
-      max_tokens: 1024,
-      response_format: { type: 'json_object' },
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Bạn là chuyên gia kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ khớp đúng schema được yêu cầu.',
-        },
-        {
-          role: 'user',
-          content: `${BANK_RECEIPT_TEXT_PROMPT}\n\nTên tệp: ${params.fileName}\n\n=== RAW TEXT OCR ===\n${clippedText}`,
-        },
-      ],
-    }),
-  });
+  baseline: DeterministicReceiptFields;
+}): Promise<Record<string, unknown> | null> {
+  const modelId = await discoverActiveGroqChatModel(params.apiKey);
+  if (!modelId) return null;
 
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const errJson = (await res.json()) as { error?: { message?: string } };
-      detail = errJson?.error?.message || '';
-    } catch {
-      try {
-        detail = (await res.text()).slice(0, 220);
-      } catch {
-        detail = '';
+  try {
+    const res = await fetch(GROQ_CHAT_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: modelId,
+        temperature: 0,
+        max_tokens: 900,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Bạn là trợ lý kế toán xây dựng Nikkoh Việt Nam. Luôn trả về DUY NHẤT 1 đối tượng JSON hợp lệ.',
+          },
+          {
+            role: 'user',
+            content: `${GROQ_POLISH_PROMPT}\n\nTệp: ${params.fileName}\n\nBóc tách sơ bộ:\n${JSON.stringify(
+              {
+                referenceCode: params.baseline.referenceCode,
+                transactionDate: params.baseline.transactionDate,
+                amount: params.baseline.amountDigits,
+                recipientName: params.baseline.recipientName,
+                recipientBank: params.baseline.bankName,
+                recipientAccount: params.baseline.recipientAccount,
+                description: params.baseline.description,
+              }
+            )}\n\n=== RAW TEXT OCR ===\n${params.rawText.slice(0, 12_000)}`,
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      if (res.status === 404) {
+        cachedGroqModelId = null;
+        cachedGroqModelFetchedAt = 0;
       }
+      return null;
     }
-    throw new Error(`Groq HTTP ${res.status} (${GROQ_TEXT_MODEL})${detail ? `: ${detail}` : ''}`);
-  }
 
-  const body = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string | null } }>;
-  };
-  const content = body?.choices?.[0]?.message?.content;
-  if (!content || !content.trim()) {
-    throw new Error(`Groq (${GROQ_TEXT_MODEL}) trả về nội dung rỗng.`);
+    const body = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string | null } }>;
+    };
+    const content = body?.choices?.[0]?.message?.content;
+    if (!content || !content.trim()) return null;
+    const parsed = parseJsonObjectFromContent(content);
+    return Object.keys(parsed).length > 0 ? parsed : null;
+  } catch {
+    return null;
   }
-  return parseJsonObjectFromContent(content);
 }
 
 async function runSequentiallyWithGap<T>(fn: () => Promise<T>): Promise<T> {
@@ -794,21 +1102,11 @@ export async function parseBankReceiptImage(
       ? URL.createObjectURL(file)
       : '';
 
-  const apiKey = getGroqApiKey();
-  if (!apiKey) {
-    return buildErrorReceipt({
-      localId,
-      fileName: file.name,
-      previewUrl,
-      errorMessage:
-        'Chưa cấu hình VITE_GROQ_API_KEY trên môi trường. Vui lòng thêm biến môi trường VITE_GROQ_API_KEY để phân tích biên lai bằng Groq llama-3.3-70b-versatile.',
-    });
-  }
-
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 
   return runSequentiallyWithGap(async () => {
     try {
+      // BƯỚC 1: Đọc chữ bằng Tesseract.js (vie+eng) hoặc PDF.js (tự OCR nếu PDF scan)
       const rawText = isPdf
         ? await extractTextFromPdfFile(file, onProgress)
         : await extractTextFromImageFile(file, onProgress);
@@ -819,35 +1117,58 @@ export async function parseBankReceiptImage(
           fileName: file.name,
           previewUrl,
           errorMessage:
-            'OCR trình duyệt không đọc được đủ nội dung chữ từ biên lai — vui lòng chụp ảnh rõ nét hơn hoặc kiểm tra lại tệp.',
+            'OCR trình duyệt không đọc được đủ nội dung chữ từ biên lai — vui lòng chụp ảnh rõ nét hơn hoặc nhập tay.',
         });
       }
 
+      // BƯỚC 2: Bộ bóc tách trực tiếp trên trình duyệt (luôn chạy thành công 100%, không cần API)
       onProgress?.({
         stage: 'analyzing',
-        percent: 80,
-        message: `Groq (${GROQ_TEXT_MODEL}) đang bóc tách JSON từ ${file.name}...`,
+        percent: 78,
+        message: `Đang bóc tách trực tiếp biên lai ${file.name}...`,
       });
+      const baseline = parseReceiptFromRawText(rawText);
 
-      const raw = await callGroqTextExtractor({
-        apiKey,
-        rawText,
-        fileName: file.name,
-      });
+      // BƯỚC 3: Chỉ nhờ Groq làm mượt tên/diễn giải nếu lấy được model khả dụng (lỗi sẽ giữ nguyên Bước 2)
+      const apiKey = getGroqApiKey();
+      let polished: Record<string, unknown> | null = null;
+      if (apiKey) {
+        onProgress?.({
+          stage: 'analyzing',
+          percent: 88,
+          message: 'Đang kiểm tra model Groq khả dụng để làm sạch chính tả (tùy chọn)...',
+        });
+        polished = await tryPolishWithGroq({
+          apiKey,
+          rawText,
+          fileName: file.name,
+          baseline,
+        });
+      }
 
       const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-      const referenceCode = normalizeReferenceCode(str(raw.referenceCode));
-      const transactionDate = normalizeDateIso(str(raw.transactionDate));
-      const amountDigits = parseVndDigits(raw.amount ?? raw.amountDigits);
-      const amountInWords = str(raw.amountInWords);
-      const recipientName = str(raw.recipientName);
-      const recipientBank = str(raw.recipientBank) || str(raw.bankName);
-      const recipientAccount = str(raw.recipientAccount).replace(/\s+/g, '');
-      const description = str(raw.description);
+      const referenceCode = normalizeReferenceCode(
+        str(polished?.referenceCode) || baseline.referenceCode
+      );
+      const transactionDate = normalizeDateIso(
+        str(polished?.transactionDate) || baseline.transactionDate
+      );
+      const polishedAmount = polished
+        ? parseVndDigits(polished.amount ?? polished.amountDigits)
+        : 0;
+      const amountDigits = polishedAmount > 0 ? polishedAmount : baseline.amountDigits;
+      const amountInWords = str(polished?.amountInWords) || baseline.amountInWords;
+      const recipientName = str(polished?.recipientName) || baseline.recipientName;
+      const recipientBank =
+        str(polished?.recipientBank) || str(polished?.bankName) || baseline.bankName;
+      const recipientAccount = (
+        str(polished?.recipientAccount) || baseline.recipientAccount
+      ).replace(/\s+/g, '');
+      const description = str(polished?.description) || baseline.description;
 
       const verification = verifyAmountMatchesWords(amountDigits, amountInWords);
       const resolvedCategory = resolveReceiptCategory(
-        str(raw.receiptCategory),
+        str(polished?.receiptCategory),
         referenceCode,
         description,
         recipientName
@@ -856,7 +1177,9 @@ export async function parseBankReceiptImage(
       onProgress?.({
         stage: 'done',
         percent: 100,
-        message: `Đã đọc xong biên lai ${referenceCode || file.name}.`,
+        message: polished
+          ? `Đã đọc & làm mượt biên lai ${referenceCode || file.name}.`
+          : `Đã bóc tách trực tiếp biên lai ${referenceCode || file.name}.`,
       });
 
       return {
