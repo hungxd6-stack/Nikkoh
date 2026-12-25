@@ -26,6 +26,7 @@ import {
 import {
   detectMissingDocsForPayment,
   fetchAllSystemBankReceiptRefs,
+  fetchCompanyStaffDirectory,
   formatDuplicateReferenceMessage,
   formatMissingDocsBadge,
   loadProjectBankReceiptLedger,
@@ -37,6 +38,7 @@ import {
   type ReceiptConfirmationCase,
   type ReconcileActionMode,
   type ReconciledReceiptRow,
+  type StaffMatchCandidate,
 } from './receiptReconciler';
 
 export interface GlobalBankReceiptModalProps {
@@ -147,8 +149,9 @@ function scoreReceiptForProject(params: {
   allProjects: Project[];
   systemRefs: Map<string, BankReceiptRefInfo>;
   ledger: BankReceiptLedgerRecord[];
+  staffDirectory: StaffMatchCandidate[];
 }): { score: number; reconciled: ReconciledReceiptRow; hint: string } {
-  const { receipt, file, project, allProjects, systemRefs, ledger } = params;
+  const { receipt, file, project, allProjects, systemRefs, ledger, staffDirectory } = params;
   const hay = stripVietnameseDiacritics(
     `${receipt.description || ''} ${receipt.recipientName || ''} ${receipt.fileName || ''}`
   );
@@ -162,6 +165,7 @@ function scoreReceiptForProject(params: {
     allProjects,
     systemRefs,
     existingLedger: ledger,
+    staffDirectory,
   })[0];
 
   let score = 0;
@@ -256,6 +260,12 @@ function computeTargetValue(row?: ReconciledReceiptRow): string {
   if (row.reconcileAction === 'CREATE_NEW_KT02') {
     return 'CREATE_NEW_KT02';
   }
+  if (row.reconcileAction === 'CREATE_SITE_ADVANCE') {
+    return 'CREATE_SITE_ADVANCE';
+  }
+  if (row.reconcileAction === 'CREATE_TVGS_KT02') {
+    return 'CREATE_TVGS_KT02';
+  }
   return 'CREATE_NEW_EXPENSE';
 }
 
@@ -273,6 +283,7 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
   const [scanStatusText, setScanStatusText] = useState('');
   const [items, setItems] = useState<GlobalReceiptItem[]>([]);
   const [systemRefs, setSystemRefs] = useState<Map<string, BankReceiptRefInfo>>(new Map());
+  const [staffDirectory, setStaffDirectory] = useState<StaffMatchCandidate[]>([]);
   const [ledgersByProject, setLedgersByProject] = useState<
     Record<string, BankReceiptLedgerRecord[]>
   >({});
@@ -310,8 +321,12 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
     setGlobalFeedback(null);
     setScanning(true);
     try {
-      const refs = await fetchAllSystemBankReceiptRefs(projects);
+      const [refs, staffList] = await Promise.all([
+        fetchAllSystemBankReceiptRefs(projects),
+        fetchCompanyStaffDirectory(),
+      ]);
       setSystemRefs(refs);
+      setStaffDirectory(staffList);
 
       const ledgerMap: Record<string, BankReceiptLedgerRecord[]> = { ...ledgersByProject };
       await Promise.all(
@@ -339,6 +354,7 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
               allProjects: projects,
               systemRefs: refs,
               ledger: ledgerMap[proj.id] ?? [],
+              staffDirectory: staffList,
             }),
           }))
           .sort((a, b) => b.score - a.score);
@@ -433,6 +449,7 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
       allProjects: projects,
       systemRefs,
       existingLedger: projLedger,
+      staffDirectory,
     })[0];
 
     setItems((prev) =>
@@ -551,7 +568,13 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
         }
 
         const mode: ReconcileActionMode =
-          value === 'CREATE_NEW_KT02' ? 'CREATE_NEW_KT02' : 'CREATE_NEW_EXPENSE';
+          value === 'CREATE_NEW_KT02'
+            ? 'CREATE_NEW_KT02'
+            : value === 'CREATE_SITE_ADVANCE'
+            ? 'CREATE_SITE_ADVANCE'
+            : value === 'CREATE_TVGS_KT02'
+            ? 'CREATE_TVGS_KT02'
+            : 'CREATE_NEW_EXPENSE';
         return {
           ...it,
           reconciled: {
@@ -560,6 +583,12 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
             confirmationCase: 'NEW_PAYMENT',
             targetKt02Id: undefined,
             targetExpenseId: undefined,
+            missingDocs:
+              mode === 'CREATE_NEW_KT02'
+                ? ['PO', 'HĐ', 'ĐNTT']
+                : mode === 'CREATE_TVGS_KT02'
+                ? ['HĐTVGS', 'ĐNTT', 'Thuế TNCN 10%']
+                : [],
           },
         };
       })
@@ -705,6 +734,10 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
                     ? 'Đã lưu bổ sung chứng từ'
                     : mode === 'OVERWRITE'
                     ? 'Đã ghi đè chứng từ'
+                    : activeDialogItem.reconciled?.reconcileAction === 'CREATE_SITE_ADVANCE'
+                    ? 'Đã lưu vào Tạm ứng công trường'
+                    : activeDialogItem.reconciled?.reconcileAction === 'CREATE_TVGS_KT02'
+                    ? 'Đã tạo dòng KT-02 (TVGS)'
                     : 'Đã lưu vào Bảng Chi Phí',
                 errorMsg: undefined,
               }
@@ -816,6 +849,12 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
                 {item.matchHint}
               </span>
             )}
+            {(item.reconciled?.specialCaseLabel || item.reconciled?.matchedStaffName) &&
+              !item.saved && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-indigo-900 text-[10px] font-bold">
+                  👷 {item.reconciled.specialCaseLabel || `Nhân sự: ${item.reconciled.matchedStaffName}`}
+                </span>
+              )}
             {rowCase === 'PAID_WITH_RECEIPT' && !item.saved && (
               <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
                 Đã chi &amp; có chứng từ
@@ -891,8 +930,10 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
                   CP ngoài: {ex.description} ({formatVND(ex.preTaxAmount)})
                 </option>
               ))}
-              <option value="CREATE_NEW_KT02">+ Tạo dòng thanh toán KT-02 mới</option>
-              <option value="CREATE_NEW_EXPENSE">+ Ghi nhận Chi phí ngoài mới</option>
+              <option value="CREATE_NEW_KT02">📦 Tạo mới dòng Nhà thầu / PO (Thiếu chứng từ)</option>
+              <option value="CREATE_NEW_EXPENSE">🧾 Chi phí ngoài / Quản lý dự án</option>
+              <option value="CREATE_SITE_ADVANCE">🏗️ Lưu vào Tạm ứng công trường (siteAdvances)</option>
+              <option value="CREATE_TVGS_KT02">👷 Chi phí Tư vấn giám sát / Nhân sự công trường (KT-02)</option>
             </select>
           )}
         </div>

@@ -25,6 +25,7 @@ import {
   deleteBankReceiptLedgerRecord,
   detectMissingDocsForPayment,
   fetchAllSystemBankReceiptRefs,
+  fetchCompanyStaffDirectory,
   formatDuplicateReferenceMessage,
   formatMissingDocsBadge,
   loadProjectBankReceiptLedger,
@@ -151,7 +152,10 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
           .map((x) => normalizeReferenceCode(x.receipt.referenceCode))
           .filter(Boolean)
       );
-      const freshLedger = await loadProjectBankReceiptLedger(project.id);
+      const [freshLedger, staffDirectory] = await Promise.all([
+        loadProjectBankReceiptLedger(project.id),
+        fetchCompanyStaffDirectory(),
+      ]);
       setLedger(freshLedger);
       const reconciled = reconcileReceiptsAgainstProject({
         receipts: parsed,
@@ -160,6 +164,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
         systemRefs,
         pendingPreviewRefs,
         existingLedger: freshLedger,
+        staffDirectory,
       });
       setRows((prev) => [...prev, ...reconciled]);
     } finally {
@@ -746,17 +751,24 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                           <div className="text-[11px] text-slate-600 line-clamp-2">
                             {r.description || '(Không có diễn giải)'}
                           </div>
-                          <span
-                            className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              r.receiptCategory === 'INTERNAL_CASH_WITHDRAWAL'
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                : r.receiptCategory === 'BANK_LOAN_INTEREST'
-                                ? 'bg-violet-100 text-violet-900 border border-violet-300'
-                                : 'bg-blue-100 text-blue-900 border border-blue-200'
-                            }`}
-                          >
-                            {r.categoryLabel}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                r.receiptCategory === 'INTERNAL_CASH_WITHDRAWAL'
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : r.receiptCategory === 'BANK_LOAN_INTEREST'
+                                  ? 'bg-violet-100 text-violet-900 border border-violet-300'
+                                  : 'bg-blue-100 text-blue-900 border border-blue-200'
+                              }`}
+                            >
+                              {r.categoryLabel}
+                            </span>
+                            {(row.specialCaseLabel || row.matchedStaffName) && (
+                              <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300">
+                                👷 {row.specialCaseLabel || `Nhân sự: ${row.matchedStaffName}`}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         <td className="p-2.5 align-top space-y-1.5">
@@ -779,6 +791,22 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                 ...cur,
                                 reconcileAction: mode,
                                 selected: mode !== 'SKIP' && !cur.isBatchDuplicate,
+                                missingDocs:
+                                  mode === 'CREATE_NEW_KT02'
+                                    ? ['PO', 'HĐ', 'ĐNTT']
+                                    : mode === 'CREATE_TVGS_KT02'
+                                    ? ['HĐTVGS', 'ĐNTT', 'Thuế TNCN 10%']
+                                    : mode === 'CREATE_SITE_ADVANCE' ||
+                                      mode === 'CREATE_NEW_EXPENSE' ||
+                                      mode === 'SKIP'
+                                    ? []
+                                    : mode === 'LINK_EXISTING_KT02'
+                                    ? detectMissingDocsForPayment(
+                                        project,
+                                        cur.matchedPo,
+                                        cur.receipt.receiptCategory
+                                      )
+                                    : cur.missingDocs,
                               }));
                             }}
                             className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white text-[11px] font-semibold"
@@ -795,10 +823,16 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                               </option>
                             )}
                             <option value="CREATE_NEW_KT02">
-                              + Tạo dòng thanh toán KT-02 mới
+                              📦 Tạo mới dòng Nhà thầu / PO (Thiếu chứng từ)
                             </option>
                             <option value="CREATE_NEW_EXPENSE">
-                              + Ghi nhận Chi phí mới {r.receiptCategory === 'BANK_LOAN_INTEREST' ? '(Lãi vay)' : ''}
+                              🧾 Chi phí ngoài / Quản lý dự án{r.receiptCategory === 'BANK_LOAN_INTEREST' ? ' (Lãi vay)' : ''}
+                            </option>
+                            <option value="CREATE_SITE_ADVANCE">
+                              🏗️ Lưu vào Tạm ứng công trường (siteAdvances)
+                            </option>
+                            <option value="CREATE_TVGS_KT02">
+                              👷 Chi phí Tư vấn giám sát / Nhân sự công trường (KT-02)
                             </option>
                           </select>
 
