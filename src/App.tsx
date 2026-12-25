@@ -13,6 +13,7 @@ import {
   FileSignature,
   FolderOpen,
   KeyRound,
+  Landmark,
   Loader2,
   LogOut,
   Package,
@@ -198,6 +199,7 @@ import {
   type InlineAddendumUpsertPayload,
 } from './utils/poInlineAddendums';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
+import { GlobalBankReceiptModal } from './features/bank-receipt-import/GlobalBankReceiptModal';
 import {
   softDeleteKt02Entry,
   softDeleteOtherExpense,
@@ -837,6 +839,7 @@ export default function App() {
   const [showGlobalContractHub, setShowGlobalContractHub] = useState(false);
   const [showAiTraining, setShowAiTraining] = useState(false);
   const [showStandaloneDocCheck, setShowStandaloneDocCheck] = useState(false);
+  const [showGlobalBankReceiptModal, setShowGlobalBankReceiptModal] = useState(false);
   const [contractHubProjectId, setContractHubProjectId] = useState<string | null>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
@@ -11299,6 +11302,18 @@ export default function App() {
           },
         ]
       : []),
+    ...(currentUser &&
+    (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT')
+      ? [
+          {
+            id: 'bank-receipts',
+            label: 'Biên lai NH',
+            icon: Landmark,
+            badge: 0,
+            onClick: () => setShowGlobalBankReceiptModal(true),
+          },
+        ]
+      : []),
   ];
 
   const isMobileSubScreenActive =
@@ -12663,6 +12678,19 @@ export default function App() {
       </main>
 
       {/* Đã loại bỏ HudBottomActionBar cũ của PC để dùng chung 1 giao diện gọn tối giản duy nhất */}
+
+      {/* Trạm Nạp Biên Lai Ngân Hàng Tập Trung (Chỉ SUPER_ADMIN và ACCOUNTANT) */}
+      {showGlobalBankReceiptModal &&
+        (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') && (
+          <GlobalBankReceiptModal
+            projects={state.projects}
+            currentUser={currentUser}
+            onClose={() => setShowGlobalBankReceiptModal(false)}
+            onAddExpense={handleAddExpense}
+            onKt02AddInstallment={handleKt02AddInstallment}
+            onKt02AccountantUpsert={handleKt02AccountantUpsert}
+          />
+        )}
 
       {/* Mandatory First-Login Password Change Pop-up (Internal Staff Only — never force Client PIN change) */}
       {currentUser.isFirstLogin && !isExternalPartner(currentUser) && (
