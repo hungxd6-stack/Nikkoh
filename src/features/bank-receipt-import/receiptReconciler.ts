@@ -445,37 +445,386 @@ export function detectSpecialReceiptClassification(
   return { isSiteAdvance, isTvgs, matchedStaff };
 }
 
+const GENERIC_PROJECT_STOPWORDS = new Set([
+  'du',
+  'an',
+  'cong',
+  'trinh',
+  'tai',
+  'cua',
+  'hang',
+  'nha',
+  'may',
+  'van',
+  'phong',
+  'chi',
+  'nhanh',
+  'thi',
+  'san',
+  'cho',
+  'va',
+  'hn',
+  'ha',
+  'noi',
+  'hcm',
+  'tp',
+  'tphcm',
+  'vn',
+  'viet',
+  'nam',
+  'cty',
+  'ty',
+  'tnhh',
+  'cp',
+  'co',
+  'phan',
+  'dh',
+  'dai',
+  'hoc',
+  'khu',
+  'cum',
+  'so',
+  'the',
+  'and',
+  'of',
+  'in',
+  'at',
+  'dot',
+  'hd',
+  'po',
+  'tt',
+  'ck',
+  'toan',
+  'truoc',
+  'sau',
+]);
+
+const GENERIC_BRAND_TOKENS = new Set([
+  'star',
+  'kitchen',
+  'vinyl',
+  'cafe',
+  'coffee',
+  'shop',
+  'store',
+  'bakery',
+  'mart',
+  'office',
+  'villa',
+  'house',
+  'hotel',
+  'spa',
+  'salon',
+  'clinic',
+  'school',
+  'center',
+  'centre',
+  'tower',
+  'building',
+  'plaza',
+  'mall',
+  'market',
+  'studio',
+  'showroom',
+  'restaurant',
+  'bistro',
+  'bar',
+  'club',
+  'gym',
+  'fitness',
+  'factory',
+  'warehouse',
+  'workshop',
+  'project',
+  'interior',
+  'design',
+  'decor',
+  'build',
+  'work',
+  'works',
+  'group',
+  'vietnam',
+]);
+
+/**
+ * Các từ phổ biến trong tên đường / địa danh tiếng Việt:
+ * ĐƯỢC GIỮ trong cụm 2-3 từ (`duong thanh`, `cau go`, `hung yen`, `ly quoc su`),
+ * nhưng TUYỆT ĐỐI KHÔNG được phép đứng một mình để khớp dự án.
+ */
+const NON_UNIQUE_SINGLE_TOKENS = new Set([
+  'duong',
+  'pho',
+  'ngo',
+  'ngach',
+  'hem',
+  'quan',
+  'huyen',
+  'phuong',
+  'tinh',
+  'cau',
+  'dong',
+  'tay',
+  'bac',
+  'trung',
+  'binh',
+  'tan',
+  'phu',
+  'thai',
+  'hoa',
+  'minh',
+  'thanh',
+  'hung',
+  'long',
+  'quoc',
+  'nguyen',
+  'tran',
+  'pham',
+  'hoang',
+  'phan',
+  'dinh',
+  'dang',
+  'giay',
+  'lang',
+  'trai',
+]);
+
+export interface ProjectReceiptMatch {
+  project: Project;
+  matchedKeywords: string[];
+  score: number;
+  position: number;
+  matchedClause: string;
+}
+
+function normalizeProjectTextForMatch(raw: string): string {
+  return stripVietnameseDiacritics(raw || '')
+    .toLowerCase()
+    .replace(/\bthanh\s+toan\b/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findWholePhraseIndex(haystack: string, phrase: string): number {
+  if (!haystack || !phrase) return -1;
+  const re = new RegExp(`(?:^|\\s)${escapeRegExp(phrase)}(?:$|\\s)`);
+  const m = re.exec(haystack);
+  if (!m) return -1;
+  return m.index + (m[0].startsWith(' ') ? 1 : 0);
+}
+
+export function hasExplicitProjectMarker(description: string): boolean {
+  const norm = stripVietnameseDiacritics(description || '').toLowerCase();
+  return /\b(?:tai\s+du\s+an|du\s+an|cong\s+trinh)\b/.test(norm);
+}
+
+export function isSplitPaymentDescription(description: string): boolean {
+  const norm = stripVietnameseDiacritics(description || '').toLowerCase();
+  return /\s+va\s+|\s*&\s*|(?<!\d),(?!\d)|\s*;\s*/.test(norm);
+}
+
+/**
+ * Trích xuất cụm tên dự án sau các từ khóa `TAI DU AN` / `DU AN` / `CONG TRINH`
+ * và tách các vế nếu biên lai thanh toán gộp (nối bởi `VA`, `&`, `;`, `,`).
+ */
+export function extractProjectPhrasesFromDescription(description: string): string[] {
+  const raw = stripVietnameseDiacritics(description || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!raw) return [];
+
+  const markerMatch = raw.match(/\b(?:tai\s+du\s+an|du\s+an|cong\s+trinh)\b/i);
+  const targetSegment =
+    markerMatch && markerMatch.index !== undefined
+      ? raw.slice(markerMatch.index + markerMatch[0].length).trim()
+      : raw;
+
+  if (!targetSegment) return [];
+
+  const clauses = targetSegment
+    .split(/\s+(?:va|&)\s+(?:(?:tai\s+)?du\s+an|cong\s+trinh)?\s*|\s*&\s*|\s*;\s*|(?<!\d)\s*,\s*(?!\d)/i)
+    .map((c) =>
+      c
+        .replace(/^(?:tai\s+du\s+an|du\s+an|cong\s+trinh)\s+/i, '')
+        .replace(/\b(?:theo\s+(?:hd|po|hop\s+dong|don\s+hang)|so\s+tien|ngay\s+\d+).*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter(Boolean);
+
+  return clauses.length > 0 ? clauses : [targetSegment];
+}
+
+function getContentTokens(raw: string): string[] {
+  return normalizeProjectTextForMatch(raw)
+    .split(' ')
+    .filter((w) => w.length >= 2 && !GENERIC_PROJECT_STOPWORDS.has(w));
+}
+
+function buildProjectNgrams(tokens: string[]): { bigrams: string[]; trigrams: string[] } {
+  const bigrams: string[] = [];
+  const trigrams: string[] = [];
+  for (let i = 0; i <= tokens.length - 2; i++) {
+    bigrams.push(`${tokens[i]} ${tokens[i + 1]}`);
+  }
+  for (let i = 0; i <= tokens.length - 3; i++) {
+    trigrams.push(`${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`);
+  }
+  return { bigrams, trigrams };
+}
+
+/**
+ * Đối chiếu nghiêm ngặt tên dự án từ `description` của biên lai.
+ * Bắt buộc khớp mã dự án HOẶC từ khóa phân biệt riêng (địa điểm / tên riêng duy nhất),
+ * tuyệt đối không khớp nhầm bằng các từ chung như `star`, `kitchen`, `cua hang`, `nha may`, `hn`.
+ */
+export function matchProjectsFromReceipt(
+  receipt: ParsedBankReceipt,
+  allProjects: Project[]
+): ProjectReceiptMatch[] {
+  const rawDesc = receipt.description || '';
+  if (!rawDesc.trim() || allProjects.length === 0) return [];
+
+  const clauses = extractProjectPhrasesFromDescription(rawDesc);
+  const searchNorm = normalizeProjectTextForMatch(clauses.join(' '));
+  const fullDescNorm = normalizeProjectTextForMatch(rawDesc);
+  if (!searchNorm && !fullDescNorm) return [];
+
+  // Thống kê tần suất xuất hiện của token / bigram / trigram trên toàn bộ danh sách dự án
+  const tokenDocFreq = new Map<string, number>();
+  const ngramDocFreq = new Map<string, number>();
+  const profiles = allProjects.map((project) => {
+    const tokens = getContentTokens(project.name || '');
+    const { bigrams, trigrams } = buildProjectNgrams(tokens);
+    const codeRaw = stripVietnameseDiacritics(project.code || '').toLowerCase().trim();
+    const codeNorm = normalizeProjectTextForMatch(project.code || '');
+    const nameNorm = normalizeProjectTextForMatch(project.name || '');
+
+    for (const t of new Set(tokens)) {
+      tokenDocFreq.set(t, (tokenDocFreq.get(t) ?? 0) + 1);
+    }
+    for (const g of new Set([...bigrams, ...trigrams])) {
+      ngramDocFreq.set(g, (ngramDocFreq.get(g) ?? 0) + 1);
+    }
+
+    return { project, tokens, bigrams, trigrams, codeRaw, codeNorm, nameNorm };
+  });
+
+  const matches: ProjectReceiptMatch[] = [];
+
+  for (const prof of profiles) {
+    const hay = searchNorm || fullDescNorm;
+    let bestScore = 0;
+    let firstPos = Number.MAX_SAFE_INTEGER;
+    const matchedKeywords: string[] = [];
+    let matchedClause = '';
+
+    const recordHit = (phrase: string, scoreAdd: number, pos: number) => {
+      if (pos < 0) return;
+      if (!matchedKeywords.includes(phrase)) matchedKeywords.push(phrase);
+      if (pos < firstPos) firstPos = pos;
+      bestScore = Math.max(bestScore, scoreAdd);
+    };
+
+    // 1. Khớp chính xác mã dự án (code)
+    if (prof.codeNorm.length >= 3 && !/^\d{1,3}$/.test(prof.codeNorm)) {
+      const pCode = findWholePhraseIndex(fullDescNorm, prof.codeNorm);
+      if (pCode >= 0) {
+        recordHit(prof.codeRaw || prof.codeNorm, 130, pCode);
+      }
+    }
+
+    // 2. Khớp nguyên tên dự án (đã bỏ từ dừng cấu trúc)
+    const cleanFullName = prof.tokens.join(' ');
+    if (cleanFullName.length >= 5) {
+      const pFull = findWholePhraseIndex(hay, cleanFullName);
+      if (pFull >= 0) {
+        recordHit(cleanFullName, 120, pFull);
+      }
+    }
+    if (prof.nameNorm.length >= 6) {
+      const pRawFull = findWholePhraseIndex(hay, prof.nameNorm);
+      if (pRawFull >= 0) {
+        recordHit(prof.nameNorm, 120, pRawFull);
+      }
+    }
+
+    // 3. Khớp trigram phân biệt duy nhất (VD: "57 cau go", "ly quoc su", "acecook hung yen")
+    //    Bắt buộc có ít nhất 2 từ không phải thương hiệu chung / không phải số nhà để tránh "kitchen 57 cau" khớp nhầm "57 cau giay"
+    for (const tri of prof.trigrams) {
+      const triTokens = tri.split(' ');
+      const realTokens = triTokens.filter((t) => !GENERIC_BRAND_TOKENS.has(t) && !/^\d+$/.test(t));
+      const hasDistinctiveWord = realTokens.some((t) => (tokenDocFreq.get(t) ?? 0) === 1);
+      if (realTokens.length < 2 || !hasDistinctiveWord || (ngramDocFreq.get(tri) ?? 0) !== 1) continue;
+      const p = findWholePhraseIndex(hay, tri);
+      if (p >= 0) {
+        recordHit(tri, 110, p);
+      }
+    }
+
+    // 4. Khớp bigram phân biệt duy nhất (VD: "cau go", "ly quoc", "quoc su", "duong thanh", "hung yen")
+    //    Bắt buộc cả 2 từ đều không phải thương hiệu chung / số nhà để tránh "57 cau" khớp nhầm "57 cau giay"
+    for (const bi of prof.bigrams) {
+      const biTokens = bi.split(' ');
+      const realTokens = biTokens.filter((t) => !GENERIC_BRAND_TOKENS.has(t) && !/^\d+$/.test(t));
+      const hasUniqueToken = realTokens.some((t) => (tokenDocFreq.get(t) ?? 0) === 1);
+      if (realTokens.length < 2 || !hasUniqueToken || (ngramDocFreq.get(bi) ?? 0) !== 1) continue;
+      const p = findWholePhraseIndex(hay, bi);
+      if (p >= 0) {
+        recordHit(bi, 100, p);
+      }
+    }
+
+    // 5. Khớp đơn từ phân biệt duy nhất độ dài >= 4 (VD: "rmit", "acecook")
+    //    Loại trừ từ thương hiệu chung ("star", "kitchen"...), từ địa danh/đường phố đơn lẻ ("duong", "thanh", "cau"...) và năm (2020-2035)
+    for (const tok of prof.tokens) {
+      if (tok.length < 4) continue;
+      if (GENERIC_BRAND_TOKENS.has(tok)) continue;
+      if (NON_UNIQUE_SINGLE_TOKENS.has(tok)) continue;
+      if (/^20[2-3]\d$/.test(tok)) continue;
+      if (/^\d+$/.test(tok)) continue;
+      if ((tokenDocFreq.get(tok) ?? 0) !== 1) continue;
+      const p = findWholePhraseIndex(hay, tok);
+      if (p >= 0) {
+        recordHit(tok, 85, p);
+      }
+    }
+
+    if (bestScore > 0) {
+      // Tìm vế clause tương ứng để hiển thị gợi ý dễ hiểu
+      for (const cl of clauses) {
+        const clNorm = normalizeProjectTextForMatch(cl);
+        if (matchedKeywords.some((kw) => findWholePhraseIndex(clNorm, kw) >= 0)) {
+          matchedClause = cl;
+          break;
+        }
+      }
+      matches.push({
+        project: prof.project,
+        matchedKeywords,
+        score: bestScore,
+        position: firstPos === Number.MAX_SAFE_INTEGER ? 0 : firstPos,
+        matchedClause: matchedClause || clauses[0] || '',
+      });
+    }
+  }
+
+  // Sắp xếp theo thứ tự xuất hiện trong diễn giải (quan trọng cho biên lai tách 2 dự án)
+  return matches.sort((a, b) => a.position - b.position || b.score - a.score);
+}
+
 function detectWrongProjectWarning(
   receipt: ParsedBankReceipt,
   currentProject: Project,
   allProjects: Project[]
 ): string | undefined {
-  const descNorm = stripVietnameseDiacritics(`${receipt.description} ${receipt.recipientName}`);
-  if (!descNorm) return undefined;
-
-  const curCode = stripVietnameseDiacritics(currentProject.code || '');
-  const curName = stripVietnameseDiacritics(currentProject.name || '');
-  const mentionsCurrent =
-    (curCode.length >= 3 && descNorm.includes(curCode)) ||
-    (curName.length >= 5 && descNorm.includes(curName));
-  if (mentionsCurrent) return undefined;
-
-  for (const other of allProjects) {
-    if (other.id === currentProject.id) continue;
-    const oCode = stripVietnameseDiacritics(other.code || '');
-    const oName = stripVietnameseDiacritics(other.name || '');
-    const matchedCode = oCode.length >= 4 && descNorm.includes(oCode);
-    const matchedName =
-      oName.length >= 6 &&
-      oName
-        .split(' ')
-        .filter((w) => w.length >= 4)
-        .filter((w) => descNorm.includes(w)).length >= 2;
-    if (matchedCode || matchedName) {
-      return `⚠️ Nội dung CK nhắc tới dự án khác ([${other.code}] ${other.name}) — Vui lòng kiểm tra kỹ trước khi xác nhận`;
-    }
-  }
-  return undefined;
+  const matched = matchProjectsFromReceipt(receipt, allProjects);
+  if (matched.length === 0) return undefined;
+  if (matched.some((m) => m.project.id === currentProject.id)) return undefined;
+  const other = matched[0].project;
+  return `⚠️ Nội dung CK nhắc tới dự án khác ([${other.code}] ${other.name}) — Vui lòng kiểm tra kỹ trước khi xác nhận`;
 }
 
 function extractFirstReceiptRef(text?: string): string | undefined {

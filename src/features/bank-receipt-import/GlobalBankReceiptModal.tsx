@@ -16,20 +16,23 @@ import {
 import { ExpenseItem, Kt02Category, Project, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { computeKt02RowMetrics } from '../../utils/kt02';
+import { CurrencyInput } from '../../components/CurrencyInput';
 import { uploadFileToNikkohStorage, type StorageFolder } from '../../services/storageService';
 import {
   normalizeReferenceCode,
   parseBankReceiptImage,
-  stripVietnameseDiacritics,
   type ParsedBankReceipt,
 } from './receiptOcrParser';
 import {
   detectMissingDocsForPayment,
+  extractProjectPhrasesFromDescription,
   fetchAllSystemBankReceiptRefs,
   fetchCompanyStaffDirectory,
   formatDuplicateReferenceMessage,
   formatMissingDocsBadge,
+  hasExplicitProjectMarker,
   loadProjectBankReceiptLedger,
+  matchProjectsFromReceipt,
   persistSingleBankReceipt,
   reconcileReceiptsAgainstProject,
   vendorSimilarity,
@@ -73,7 +76,15 @@ export interface GlobalBankReceiptModalProps {
 }
 
 const OFFICE_TARGET_ID = '__OFFICE__';
+const SPLIT_GROUP_ID = '__SPLIT_2_PROJECTS__';
 const OFFICE_LEDGER_KEY = 'nikkoh_office_bank_receipt_ledger';
+
+interface SplitLegState {
+  projectId: string;
+  amount: number;
+  reconciled?: ReconciledReceiptRow;
+  matchHint?: string;
+}
 
 interface GlobalReceiptItem {
   id: string;
@@ -82,6 +93,9 @@ interface GlobalReceiptItem {
   /** undefined = chưa xác định dự án (Khu vực B), OFFICE_TARGET_ID = Chi phí chung VP, else project.id */
   targetProjectId?: string;
   reconciled?: ReconciledReceiptRow;
+  /** Biên lai thanh toán gộp 2 dự án */
+  isSplitPayment?: boolean;
+  splitLegs?: [SplitLegState, SplitLegState];
   /** Lý do nằm ở Khu vực B hoặc ghi chú tự khớp */
   matchHint?: string;
   saved?: boolean;
@@ -96,6 +110,10 @@ type ConfirmDialogState =
       confirmationCase: ReceiptConfirmationCase;
     }
   | {
+      kind: 'SAVE_SPLIT';
+      itemId: string;
+    }
+  | {
       kind: 'SAVE_OFFICE';
       itemId: string;
     }
@@ -105,44 +123,21 @@ type ConfirmDialogState =
     }
   | null;
 
-const PROJECT_STOPWORDS = new Set([
-  'du',
-  'an',
-  'cong',
-  'trinh',
-  'tai',
-  'nha',
-  'cua',
-  'hang',
-  'van',
-  'phong',
-  'chi',
-  'nhanh',
-  'khu',
-  'pho',
-  'duong',
-  'phuong',
-  'quan',
-  'tinh',
-  'thanh',
-  'viet',
-  'nam',
-  'ha',
-  'noi',
-  'hcm',
-  'tp',
-  'the',
-  'and',
-]);
-
-function extractProjectNameTokens(name: string): string[] {
-  return stripVietnameseDiacritics(name || '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !PROJECT_STOPWORDS.has(w));
+function getKt02SuggestedAmounts(row?: ReconciledReceiptRow): {
+  contractTotal: number;
+  remaining: number;
+} {
+  if (!row?.matchedKt02) return { contractTotal: 0, remaining: 0 };
+  const m = computeKt02RowMetrics(row.matchedKt02, row.matchedPo);
+  const contractTotal = Math.max(0, Math.round(m.effectiveBaseline || m.contractValueAfterTax));
+  const paidSoFar = Math.max(0, Math.round(m.paidTotal));
+  return {
+    contractTotal,
+    remaining: Math.max(0, contractTotal - paidSoFar),
+  };
 }
 
-function scoreReceiptForProject(params: {
+function scoreReceiptFallbackByLedgerOrVendor(params: {
   receipt: ParsedBankReceipt;
   file: File;
   project: Project;
@@ -152,11 +147,7 @@ function scoreReceiptForProject(params: {
   staffDirectory: StaffMatchCandidate[];
 }): { score: number; reconciled: ReconciledReceiptRow; hint: string } {
   const { receipt, file, project, allProjects, systemRefs, ledger, staffDirectory } = params;
-  const hay = stripVietnameseDiacritics(
-    `${receipt.description || ''} ${receipt.recipientName || ''} ${receipt.fileName || ''}`
-  );
-  const codeNorm = stripVietnameseDiacritics(project.code || '').trim();
-  const nameNorm = stripVietnameseDiacritics(project.name || '').trim();
+  const descUpper = (receipt.description || '').toUpperCase();
   const refNorm = normalizeReferenceCode(receipt.referenceCode);
 
   const reconciled = reconcileReceiptsAgainstProject({
@@ -175,60 +166,34 @@ function scoreReceiptForProject(params: {
     score += 120;
     reasons.push('Trùng mã FT đã lưu ở dự án này');
   }
-  if (codeNorm.length >= 3 && hay.includes(codeNorm)) {
-    score += 100;
-    reasons.push(`Khớp mã dự án ${project.code}`);
-  }
-  if (nameNorm.length >= 5 && hay.includes(nameNorm)) {
-    score += 95;
-    reasons.push(`Khớp tên dự án`);
-  } else {
-    const tokens = extractProjectNameTokens(project.name || '');
-    const hits = tokens.filter((t) => hay.includes(t));
-    if (hits.length >= 2) {
-      score += 60 + hits.length * 8;
-      reasons.push(`Khớp từ khóa dự án (${hits.slice(0, 3).join(', ')})`);
-    } else if (hits.length === 1 && hits[0].length >= 5) {
-      score += 28;
-    }
-  }
 
   if (reconciled.matchedPo) {
-    const poNo = stripVietnameseDiacritics(reconciled.matchedPo.poNumber || '');
-    const cNo = stripVietnameseDiacritics(reconciled.matchedPo.contractNumber || '');
+    const poNo = (reconciled.matchedPo.poNumber || '').trim().toUpperCase();
+    const cNo = (reconciled.matchedPo.contractNumber || '').trim().toUpperCase();
     if (
-      (poNo.length >= 4 && hay.includes(poNo)) ||
-      (cNo.length >= 4 && hay.includes(cNo))
+      (poNo.length >= 4 && descUpper.includes(poNo)) ||
+      (cNo.length >= 4 && descUpper.includes(cNo))
     ) {
-      score += 90;
-      reasons.push(`Khớp mã PO/HĐ`);
+      score += 100;
+      reasons.push('Khớp mã PO/HĐ');
     }
   }
 
   if (reconciled.matchedKt02) {
     const sim = vendorSimilarity(receipt.recipientName, reconciled.matchedKt02.vendorName);
-    const m = computeKt02RowMetrics(reconciled.matchedKt02, reconciled.matchedPo);
-    const total = Math.max(0, Math.round(m.effectiveBaseline || m.contractValueAfterTax));
-    const exactAmt = receipt.amountDigits > 0 && total > 0 && total === receipt.amountDigits;
+    const { contractTotal } = getKt02SuggestedAmounts(reconciled);
+    const exactAmt =
+      receipt.amountDigits > 0 && contractTotal > 0 && contractTotal === receipt.amountDigits;
 
-    if (sim >= 0.85) {
-      score += 50 + (exactAmt ? 25 : 0);
-      reasons.push(exactAmt ? 'Khớp tên NCC & đúng số tiền HĐ' : 'Khớp tên NCC KT-02');
-    } else if (sim >= 0.65) {
-      score += 35 + (exactAmt ? 20 : 0);
-      reasons.push('Khớp gần đúng NCC KT-02');
-    } else if (exactAmt) {
-      score += 25;
-      reasons.push('Khớp số tiền HĐ');
-    }
-  } else if (reconciled.matchedExpense) {
-    const sim = vendorSimilarity(
-      receipt.recipientName,
-      `${reconciled.matchedExpense.recipientName || ''} ${reconciled.matchedExpense.description || ''}`
-    );
-    if (sim >= 0.75) {
-      score += 40;
-      reasons.push('Khớp chi phí ngoài đã có');
+    if (sim >= 0.85 && exactAmt) {
+      score += 80;
+      reasons.push('Khớp tên NCC & đúng số tiền HĐ');
+    } else if (sim >= 0.85) {
+      score += 55;
+      reasons.push('Khớp tên NCC KT-02');
+    } else if (sim >= 0.65 && exactAmt) {
+      score += 60;
+      reasons.push('Khớp gần đúng NCC & đúng số tiền HĐ');
     }
   }
 
@@ -236,6 +201,122 @@ function scoreReceiptForProject(params: {
     score,
     reconciled,
     hint: reasons[0] || reconciled.matchReasonText || '',
+  };
+}
+
+function buildUpdatedReconciledTarget(params: {
+  proj: Project;
+  projLedger: BankReceiptLedgerRecord[];
+  currentRow: ReconciledReceiptRow;
+  value: string;
+}): ReconciledReceiptRow {
+  const { proj, projLedger, currentRow, value } = params;
+  const r = currentRow.receipt;
+
+  if (value.startsWith('KT02:')) {
+    const nextId = value.slice(5);
+    const { activeKt02 } = getReconciledTargetOptions(proj);
+    const nextIdx = activeKt02.findIndex((k) => k.id === nextId);
+    const nextKt = nextIdx >= 0 ? activeKt02[nextIdx] : undefined;
+    const nextPo = nextKt?.purchaseOrderId
+      ? (proj.purchaseOrders ?? []).find(
+          (p) => p.id === nextKt.purchaseOrderId && p.status !== 'CANCELLED'
+        )
+      : undefined;
+    const m = nextKt ? computeKt02RowMetrics(nextKt, nextPo) : null;
+    const paidSoFar = m ? Math.max(0, Math.round(m.paidTotal)) : 0;
+    const ledgerForKt = projLedger.find(
+      (rec) => rec.targetKind === 'KT02' && rec.targetId === nextId
+    );
+    const hasPaidBefore =
+      paidSoFar > 0 || Boolean(nextPo?.installments?.some((i) => i.isPaid));
+    const hasReceipt =
+      Boolean(ledgerForKt?.receiptUrl || ledgerForKt?.referenceCode) ||
+      (nextKt?.installments ?? []).some((i) =>
+        /https?:\/\/|\bFT\d{8,}|\bLD\d{6,}/i.test(`${i.label || ''} ${i.note || ''}`)
+      ) ||
+      Boolean(
+        nextPo?.installments?.some(
+          (i) => i.isPaid && i.voucherNumber && /\bFT\d{8,}|\bLD\d{6,}/i.test(i.voucherNumber)
+        )
+      );
+    const nextCase: ReceiptConfirmationCase =
+      hasPaidBefore || Boolean(currentRow.isDuplicateReference && !currentRow.isBatchDuplicate)
+        ? hasReceipt || Boolean(currentRow.isDuplicateReference && !currentRow.isBatchDuplicate)
+          ? 'PAID_WITH_RECEIPT'
+          : 'PAID_WITHOUT_RECEIPT'
+        : 'NEW_PAYMENT';
+
+    return {
+      ...currentRow,
+      reconcileAction: 'LINK_EXISTING_KT02',
+      confirmationCase: nextCase,
+      targetKt02Id: nextId,
+      targetExpenseId: undefined,
+      targetPoId: nextPo?.id,
+      matchedKt02: nextKt,
+      matchedKt02Index: nextIdx >= 0 ? nextIdx + 1 : undefined,
+      matchedPo: nextPo,
+      existingPaidAmount: paidSoFar > 0 ? paidSoFar : undefined,
+      existingReceiptUrl: ledgerForKt?.receiptUrl,
+      existingReferenceCode: ledgerForKt?.referenceCode,
+      existingPaidDate: ledgerForKt?.transactionDate,
+      missingDocs: detectMissingDocsForPayment(proj, nextPo, r.receiptCategory),
+    };
+  }
+
+  if (value.startsWith('EXP:')) {
+    const nextId = value.slice(4);
+    const { activeExpenses } = getReconciledTargetOptions(proj);
+    const exp = activeExpenses.find((e) => e.id === nextId);
+    const ledgerForExp = projLedger.find(
+      (rec) => rec.targetKind === 'EXPENSE' && rec.targetId === nextId
+    );
+    const expUrl = exp?.uncAttachments?.[0]?.url || exp?.attachmentUrl || ledgerForExp?.receiptUrl;
+    const hasReceipt =
+      Boolean(expUrl || ledgerForExp?.referenceCode) ||
+      /\b(?:FT\d{8,}|LD\d{6,})/i.test(`${exp?.companyPrepaidVoucher || ''} ${exp?.note || ''}`);
+    const nextCase: ReceiptConfirmationCase = exp
+      ? hasReceipt
+        ? 'PAID_WITH_RECEIPT'
+        : 'PAID_WITHOUT_RECEIPT'
+      : 'NEW_PAYMENT';
+
+    return {
+      ...currentRow,
+      reconcileAction: 'LINK_EXISTING_EXPENSE',
+      confirmationCase: nextCase,
+      targetExpenseId: nextId,
+      targetKt02Id: undefined,
+      matchedExpense: exp,
+      existingReceiptUrl: expUrl,
+      existingReferenceCode: ledgerForExp?.referenceCode || exp?.companyPrepaidVoucher,
+      existingPaidDate: exp?.date || ledgerForExp?.transactionDate,
+      existingPaidAmount: exp?.preTaxAmount || ledgerForExp?.amount,
+    };
+  }
+
+  const mode: ReconcileActionMode =
+    value === 'CREATE_NEW_KT02'
+      ? 'CREATE_NEW_KT02'
+      : value === 'CREATE_SITE_ADVANCE'
+      ? 'CREATE_SITE_ADVANCE'
+      : value === 'CREATE_TVGS_KT02'
+      ? 'CREATE_TVGS_KT02'
+      : 'CREATE_NEW_EXPENSE';
+
+  return {
+    ...currentRow,
+    reconcileAction: mode,
+    confirmationCase: 'NEW_PAYMENT',
+    targetKt02Id: undefined,
+    targetExpenseId: undefined,
+    missingDocs:
+      mode === 'CREATE_NEW_KT02'
+        ? ['PO', 'HĐ', 'ĐNTT']
+        : mode === 'CREATE_TVGS_KT02'
+        ? ['HĐTVGS', 'ĐNTT', 'Thuế TNCN 10%']
+        : [],
   };
 }
 
@@ -288,7 +369,7 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
     Record<string, BankReceiptLedgerRecord[]>
   >({});
   const [globalFeedback, setGlobalFeedback] = useState<{
-    type: 'ok' | 'err';
+    type: 'ok' | 'info' | 'err';
     text: string;
   } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
@@ -336,18 +417,148 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
       );
       setLedgersByProject(ledgerMap);
 
+      // Chống trùng mã FT / tệp ảnh ngay trong cùng 1 lần kéo thả & với danh sách đang hiển thị
+      const seenBatchRefs = new Set<string>(
+        items
+          .map((it) => normalizeReferenceCode(it.receipt.referenceCode))
+          .filter(Boolean)
+      );
+      const seenFileKeys = new Set<string>(
+        items.map((it) => `${it.file.name}|${it.file.size}|${it.file.lastModified}`)
+      );
+      let droppedDuplicateCount = 0;
+
       const newItems: GlobalReceiptItem[] = [];
       for (let i = 0; i < valid.length; i++) {
         const f = valid[i];
+        const fileKey = `${f.name}|${f.size}|${f.lastModified}`;
         setScanStatusText(`Đang đọc biên lai ${i + 1}/${valid.length}: ${f.name}...`);
         const receipt = await parseBankReceiptImage(f, (prog) => {
           setScanStatusText(`(${i + 1}/${valid.length}) ${prog.message}`);
         });
 
+        const refNorm = normalizeReferenceCode(receipt.referenceCode);
+        if ((refNorm && seenBatchRefs.has(refNorm)) || (!refNorm && seenFileKeys.has(fileKey))) {
+          droppedDuplicateCount += 1;
+          continue;
+        }
+        if (refNorm) seenBatchRefs.add(refNorm);
+        seenFileKeys.add(fileKey);
+
+        // Bước 1: So khớp nghiêm ngặt cụm tên dự án sau TAI DU AN / DU AN / CONG TRINH
+        const strictMatches = matchProjectsFromReceipt(receipt, activeProjects);
+
+        if (strictMatches.length >= 2) {
+          // Biên lai thanh toán gộp 2 dự án cùng lúc
+          const m1 = strictMatches[0];
+          const m2 = strictMatches[1];
+          const rec1 = reconcileReceiptsAgainstProject({
+            receipts: [{ receipt, file: f }],
+            project: m1.project,
+            allProjects: projects,
+            systemRefs: refs,
+            existingLedger: ledgerMap[m1.project.id] ?? [],
+            staffDirectory: staffList,
+          })[0];
+          const rec2 = reconcileReceiptsAgainstProject({
+            receipts: [{ receipt, file: f }],
+            project: m2.project,
+            allProjects: projects,
+            systemRefs: refs,
+            existingLedger: ledgerMap[m2.project.id] ?? [],
+            staffDirectory: staffList,
+          })[0];
+
+          const a1 = getKt02SuggestedAmounts(rec1);
+          const a2 = getKt02SuggestedAmounts(rec2);
+          let sug1 = 0;
+          let sug2 = 0;
+          if (a1.remaining > 0 && a2.remaining > 0 && a1.remaining + a2.remaining === receipt.amountDigits) {
+            sug1 = a1.remaining;
+            sug2 = a2.remaining;
+          } else if (
+            a1.contractTotal > 0 &&
+            a2.contractTotal > 0 &&
+            a1.contractTotal + a2.contractTotal === receipt.amountDigits
+          ) {
+            sug1 = a1.contractTotal;
+            sug2 = a2.contractTotal;
+          } else if (a1.remaining > 0 && a1.remaining < receipt.amountDigits && a2.remaining === 0) {
+            sug1 = a1.remaining;
+            sug2 = receipt.amountDigits - a1.remaining;
+          } else if (a2.remaining > 0 && a2.remaining < receipt.amountDigits && a1.remaining === 0) {
+            sug2 = a2.remaining;
+            sug1 = receipt.amountDigits - a2.remaining;
+          }
+
+          newItems.push({
+            id: `gbr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            receipt,
+            file: f,
+            isSplitPayment: true,
+            splitLegs: [
+              {
+                projectId: m1.project.id,
+                amount: sug1,
+                reconciled: rec1,
+                matchHint: `Khớp: ${m1.matchedKeywords.slice(0, 2).join(', ')}`,
+              },
+              {
+                projectId: m2.project.id,
+                amount: sug2,
+                reconciled: rec2,
+                matchHint: `Khớp: ${m2.matchedKeywords.slice(0, 2).join(', ')}`,
+              },
+            ],
+            matchHint: `Tách 2 dự án: ${m1.project.name} & ${m2.project.name}`,
+          });
+          continue;
+        }
+
+        if (strictMatches.length === 1) {
+          const hit = strictMatches[0];
+          const reconciled = reconcileReceiptsAgainstProject({
+            receipts: [{ receipt, file: f }],
+            project: hit.project,
+            allProjects: projects,
+            systemRefs: refs,
+            existingLedger: ledgerMap[hit.project.id] ?? [],
+            staffDirectory: staffList,
+          })[0];
+          newItems.push({
+            id: `gbr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            receipt,
+            file: f,
+            targetProjectId: hit.project.id,
+            reconciled,
+            matchHint: `Khớp từ khóa dự án: ${hit.matchedKeywords.slice(0, 2).join(', ')}`,
+          });
+          continue;
+        }
+
+        // Không khớp từ khóa phân biệt riêng:
+        // Nếu diễn giải CÓ nhắc rõ dự án (TAI DU AN / DU AN / CONG TRINH), tuyệt đối không gán bừa theo tên NCC!
+        const hasMarker = hasExplicitProjectMarker(receipt.description || '');
+        if (hasMarker) {
+          const phrases = extractProjectPhrasesFromDescription(receipt.description || '');
+          newItems.push({
+            id: `gbr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+            receipt,
+            file: f,
+            targetProjectId: undefined,
+            reconciled: undefined,
+            matchHint: phrases[0]
+              ? `Không khớp từ khóa dự án cho "${phrases[0]}" — vui lòng chọn thủ công`
+              : 'Không khớp dự án trong hệ thống — vui lòng chọn thủ công',
+          });
+          continue;
+        }
+
+        // Fallback an toàn chỉ khi KHÔNG có từ khóa dự án rõ ràng (trùng FT đã lưu / mã PO / NCC + đúng số tiền)
         const scored = activeProjects
           .map((proj) => ({
             proj,
-            ...scoreReceiptForProject({
+            ...scoreReceiptFallbackByLedgerOrVendor({
               receipt,
               file: f,
               project: proj,
@@ -363,8 +574,8 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
         const second = scored[1];
         const isUniqueStrongMatch =
           best &&
-          best.score >= 50 &&
-          (!second || best.score - second.score >= 20);
+          best.score >= 60 &&
+          (!second || best.score - second.score >= 25);
 
         if (isUniqueStrongMatch) {
           newItems.push({
@@ -373,10 +584,10 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
             file: f,
             targetProjectId: best.proj.id,
             reconciled: best.reconciled,
-            matchHint: best.hint || 'Tự động nhận diện dự án',
+            matchHint: best.hint || 'Tự động nhận diện theo FT/PO/NCC',
           });
         } else {
-          const dupCount = scored.filter((s) => s.score >= 35).length;
+          const dupCount = scored.filter((s) => s.score >= 50).length;
           newItems.push({
             id: `gbr-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
             receipt,
@@ -390,7 +601,16 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
           });
         }
       }
-      setItems((prev) => [...prev, ...newItems]);
+
+      if (newItems.length > 0) {
+        setItems((prev) => [...prev, ...newItems]);
+      }
+      if (droppedDuplicateCount > 0) {
+        setGlobalFeedback({
+          type: 'info',
+          text: `ℹ️ Đã loại bỏ ${droppedDuplicateCount} ảnh trùng mã FT trong lô tải lên`,
+        });
+      }
     } finally {
       setScanning(false);
       setScanStatusText('');
@@ -467,6 +687,100 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
     );
   };
 
+  const handleChangeSplitLegProject = async (
+    itemId: string,
+    legIndex: 0 | 1,
+    nextProjectId: string
+  ) => {
+    const targetItem = items.find((it) => it.id === itemId);
+    if (!targetItem?.splitLegs) return;
+    if (!nextProjectId) {
+      setItems((prev) =>
+        prev.map((it) => {
+          if (it.id !== itemId || !it.splitLegs) return it;
+          const nextLegs: [SplitLegState, SplitLegState] = [
+            { ...it.splitLegs[0] },
+            { ...it.splitLegs[1] },
+          ];
+          nextLegs[legIndex] = { ...nextLegs[legIndex], projectId: '', reconciled: undefined };
+          return { ...it, splitLegs: nextLegs, errorMsg: undefined };
+        })
+      );
+      return;
+    }
+
+    const proj = projectById.get(nextProjectId);
+    if (!proj) return;
+    let projLedger = ledgersByProject[proj.id];
+    if (!projLedger) {
+      projLedger = await loadProjectBankReceiptLedger(proj.id);
+      setLedgersByProject((prev) => ({ ...prev, [proj.id]: projLedger! }));
+    }
+    const reconciled = reconcileReceiptsAgainstProject({
+      receipts: [{ receipt: targetItem.receipt, file: targetItem.file }],
+      project: proj,
+      allProjects: projects,
+      systemRefs,
+      existingLedger: projLedger,
+      staffDirectory,
+    })[0];
+
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId || !it.splitLegs) return it;
+        const nextLegs: [SplitLegState, SplitLegState] = [
+          { ...it.splitLegs[0] },
+          { ...it.splitLegs[1] },
+        ];
+        nextLegs[legIndex] = {
+          ...nextLegs[legIndex],
+          projectId: proj.id,
+          reconciled,
+          matchHint: reconciled.matchReasonText || 'Đã chọn dự án thủ công',
+        };
+        return { ...it, splitLegs: nextLegs, errorMsg: undefined };
+      })
+    );
+  };
+
+  const handleChangeSplitLegTarget = (itemId: string, legIndex: 0 | 1, value: string) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId || !it.splitLegs) return it;
+        const leg = it.splitLegs[legIndex];
+        const proj = projectById.get(leg.projectId);
+        if (!proj || !leg.reconciled) return it;
+        const projLedger = ledgersByProject[proj.id] ?? [];
+        const updatedRow = buildUpdatedReconciledTarget({
+          proj,
+          projLedger,
+          currentRow: leg.reconciled,
+          value,
+        });
+        const nextLegs: [SplitLegState, SplitLegState] = [
+          { ...it.splitLegs[0] },
+          { ...it.splitLegs[1] },
+        ];
+        nextLegs[legIndex] = { ...leg, reconciled: updatedRow };
+        return { ...it, splitLegs: nextLegs, errorMsg: undefined };
+      })
+    );
+  };
+
+  const handleChangeSplitLegAmount = (itemId: string, legIndex: 0 | 1, amount: number) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId || !it.splitLegs) return it;
+        const nextLegs: [SplitLegState, SplitLegState] = [
+          { ...it.splitLegs[0] },
+          { ...it.splitLegs[1] },
+        ];
+        nextLegs[legIndex] = { ...nextLegs[legIndex], amount: Math.max(0, Math.round(amount)) };
+        return { ...it, splitLegs: nextLegs, errorMsg: undefined };
+      })
+    );
+  };
+
   const handleChangeTargetEntry = (itemId: string, value: string) => {
     setItems((prev) =>
       prev.map((it) => {
@@ -476,120 +790,14 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
         const proj = projectById.get(it.targetProjectId);
         if (!proj || !it.reconciled) return it;
         const projLedger = ledgersByProject[proj.id] ?? [];
-        const r = it.receipt;
-
-        if (value.startsWith('KT02:')) {
-          const nextId = value.slice(5);
-          const { activeKt02 } = getReconciledTargetOptions(proj);
-          const nextIdx = activeKt02.findIndex((k) => k.id === nextId);
-          const nextKt = nextIdx >= 0 ? activeKt02[nextIdx] : undefined;
-          const nextPo = nextKt?.purchaseOrderId
-            ? (proj.purchaseOrders ?? []).find(
-                (p) => p.id === nextKt.purchaseOrderId && p.status !== 'CANCELLED'
-              )
-            : undefined;
-          const m = nextKt ? computeKt02RowMetrics(nextKt, nextPo) : null;
-          const paidSoFar = m ? Math.max(0, Math.round(m.paidTotal)) : 0;
-          const ledgerForKt = projLedger.find(
-            (rec) => rec.targetKind === 'KT02' && rec.targetId === nextId
-          );
-          const hasPaidBefore =
-            paidSoFar > 0 || Boolean(nextPo?.installments?.some((i) => i.isPaid));
-          const hasReceipt =
-            Boolean(ledgerForKt?.receiptUrl || ledgerForKt?.referenceCode) ||
-            (nextKt?.installments ?? []).some((i) =>
-              /https?:\/\/|\bFT\d{8,}|\bLD\d{6,}/i.test(`${i.label || ''} ${i.note || ''}`)
-            ) ||
-            Boolean(
-              nextPo?.installments?.some(
-                (i) => i.isPaid && i.voucherNumber && /\bFT\d{8,}|\bLD\d{6,}/i.test(i.voucherNumber)
-              )
-            );
-          const nextCase: ReceiptConfirmationCase =
-            hasPaidBefore || Boolean(it.reconciled.isDuplicateReference && !it.reconciled.isBatchDuplicate)
-              ? hasReceipt || Boolean(it.reconciled.isDuplicateReference && !it.reconciled.isBatchDuplicate)
-                ? 'PAID_WITH_RECEIPT'
-                : 'PAID_WITHOUT_RECEIPT'
-              : 'NEW_PAYMENT';
-
-          return {
-            ...it,
-            reconciled: {
-              ...it.reconciled,
-              reconcileAction: 'LINK_EXISTING_KT02',
-              confirmationCase: nextCase,
-              targetKt02Id: nextId,
-              targetExpenseId: undefined,
-              targetPoId: nextPo?.id,
-              matchedKt02: nextKt,
-              matchedKt02Index: nextIdx >= 0 ? nextIdx + 1 : undefined,
-              matchedPo: nextPo,
-              existingPaidAmount: paidSoFar > 0 ? paidSoFar : undefined,
-              existingReceiptUrl: ledgerForKt?.receiptUrl,
-              existingReferenceCode: ledgerForKt?.referenceCode,
-              existingPaidDate: ledgerForKt?.transactionDate,
-              missingDocs: detectMissingDocsForPayment(proj, nextPo, r.receiptCategory),
-            },
-          };
-        }
-
-        if (value.startsWith('EXP:')) {
-          const nextId = value.slice(4);
-          const { activeExpenses } = getReconciledTargetOptions(proj);
-          const exp = activeExpenses.find((e) => e.id === nextId);
-          const ledgerForExp = projLedger.find(
-            (rec) => rec.targetKind === 'EXPENSE' && rec.targetId === nextId
-          );
-          const expUrl = exp?.uncAttachments?.[0]?.url || exp?.attachmentUrl || ledgerForExp?.receiptUrl;
-          const hasReceipt =
-            Boolean(expUrl || ledgerForExp?.referenceCode) ||
-            /\b(?:FT\d{8,}|LD\d{6,})/i.test(`${exp?.companyPrepaidVoucher || ''} ${exp?.note || ''}`);
-          const nextCase: ReceiptConfirmationCase = exp
-            ? hasReceipt
-              ? 'PAID_WITH_RECEIPT'
-              : 'PAID_WITHOUT_RECEIPT'
-            : 'NEW_PAYMENT';
-
-          return {
-            ...it,
-            reconciled: {
-              ...it.reconciled,
-              reconcileAction: 'LINK_EXISTING_EXPENSE',
-              confirmationCase: nextCase,
-              targetExpenseId: nextId,
-              targetKt02Id: undefined,
-              matchedExpense: exp,
-              existingReceiptUrl: expUrl,
-              existingReferenceCode: ledgerForExp?.referenceCode || exp?.companyPrepaidVoucher,
-              existingPaidDate: exp?.date || ledgerForExp?.transactionDate,
-              existingPaidAmount: exp?.preTaxAmount || ledgerForExp?.amount,
-            },
-          };
-        }
-
-        const mode: ReconcileActionMode =
-          value === 'CREATE_NEW_KT02'
-            ? 'CREATE_NEW_KT02'
-            : value === 'CREATE_SITE_ADVANCE'
-            ? 'CREATE_SITE_ADVANCE'
-            : value === 'CREATE_TVGS_KT02'
-            ? 'CREATE_TVGS_KT02'
-            : 'CREATE_NEW_EXPENSE';
         return {
           ...it,
-          reconciled: {
-            ...it.reconciled,
-            reconcileAction: mode,
-            confirmationCase: 'NEW_PAYMENT',
-            targetKt02Id: undefined,
-            targetExpenseId: undefined,
-            missingDocs:
-              mode === 'CREATE_NEW_KT02'
-                ? ['PO', 'HĐ', 'ĐNTT']
-                : mode === 'CREATE_TVGS_KT02'
-                ? ['HĐTVGS', 'ĐNTT', 'Thuế TNCN 10%']
-                : [],
-          },
+          reconciled: buildUpdatedReconciledTarget({
+            proj,
+            projLedger,
+            currentRow: it.reconciled,
+            value,
+          }),
         };
       })
     );
@@ -597,6 +805,46 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
 
   const handleClickSaveButton = (item: GlobalReceiptItem) => {
     setDialogError(null);
+    if (item.isSplitPayment && item.splitLegs) {
+      const [l0, l1] = item.splitLegs;
+      if (!l0.projectId || !l1.projectId) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? { ...it, errorMsg: 'Vui lòng chọn đủ 2 dự án đích trước khi bấm Lưu.' }
+              : it
+          )
+        );
+        return;
+      }
+      if (l0.projectId === l1.projectId) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? { ...it, errorMsg: '2 khoản tách phải thuộc 2 dự án khác nhau.' }
+              : it
+          )
+        );
+        return;
+      }
+      const sum = l0.amount + l1.amount;
+      if (l0.amount <= 0 || l1.amount <= 0 || sum !== item.receipt.amountDigits) {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? {
+                  ...it,
+                  errorMsg: `Tổng 2 khoản (${formatVND(sum)}) chưa khớp đúng tổng biên lai (${formatVND(item.receipt.amountDigits)}).`,
+                }
+              : it
+          )
+        );
+        return;
+      }
+      setConfirmDialog({ kind: 'SAVE_SPLIT', itemId: item.id });
+      return;
+    }
+
     if (!item.targetProjectId) {
       setItems((prev) =>
         prev.map((it) =>
@@ -678,6 +926,77 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
         return;
       }
 
+      if (confirmDialog.kind === 'SAVE_SPLIT') {
+        if (!activeDialogItem.splitLegs) {
+          setDialogError('Thiếu thông tin 2 dự án để tách biên lai.');
+          return;
+        }
+        const total = activeDialogItem.receipt.amountDigits;
+        const legs = activeDialogItem.splitLegs;
+        for (let idx = 0; idx < 2; idx++) {
+          const leg = legs[idx];
+          const legProj = projectById.get(leg.projectId);
+          if (!legProj || !leg.reconciled) {
+            setDialogError(`Không tìm thấy dự án thứ ${idx + 1} để lưu.`);
+            return;
+          }
+          const legRow: ReconciledReceiptRow = {
+            ...leg.reconciled,
+            receipt: {
+              ...leg.reconciled.receipt,
+              amountDigits: leg.amount,
+              description: `${leg.reconciled.receipt.description || ''} [Tách ${idx + 1}/2 từ ${formatVND(total)}]`.trim(),
+            },
+          };
+          const legRes = await persistSingleBankReceipt({
+            row: legRow,
+            mode: 'NEW',
+            project: legProj,
+            currentUser,
+            onAddExpense,
+            onKt02AddInstallment,
+            onKt02AccountantUpsert,
+          });
+          if (!legRes.ok) {
+            setDialogError(
+              legRes.error || `Không thể lưu khoản tách ${idx + 1} vào dự án ${legProj.name}.`
+            );
+            return;
+          }
+          const nextLedger = await loadProjectBankReceiptLedger(legProj.id);
+          setLedgersByProject((prev) => ({ ...prev, [legProj.id]: nextLedger }));
+        }
+
+        const refNorm = normalizeReferenceCode(activeDialogItem.receipt.referenceCode);
+        const p0 = projectById.get(legs[0].projectId);
+        const p1 = projectById.get(legs[1].projectId);
+        if (refNorm && p0 && p1) {
+          setSystemRefs((prev) => {
+            const next = new Map(prev);
+            next.set(refNorm, {
+              locationLabel: `[${p0.code}] & [${p1.code}]`,
+              date: activeDialogItem.receipt.transactionDate,
+            });
+            return next;
+          });
+        }
+
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === activeDialogItem.id
+              ? {
+                  ...it,
+                  saved: true,
+                  savedLabel: 'Đã tách & lưu vào 2 dự án',
+                  errorMsg: undefined,
+                }
+              : it
+          )
+        );
+        setConfirmDialog(null);
+        return;
+      }
+
       // SAVE_PROJECT
       const proj = activeDialogItem.targetProjectId
         ? projectById.get(activeDialogItem.targetProjectId)
@@ -750,10 +1069,21 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
     }
   };
 
-  // Nhóm các biên lai thành Khu vực A (đã xác định dự án / VP) và Khu vực B (chưa xác định dự án)
+  // Nhóm các biên lai thành Khu vực A (tách 2 dự án / đã xác định dự án / VP) và Khu vực B (chưa xác định dự án)
   const groupedZoneA = useMemo(() => {
-    const map = new Map<string, { label: string; isOffice: boolean; rows: GlobalReceiptItem[] }>();
+    const map = new Map<string, { label: string; isOffice: boolean; isSplit?: boolean; rows: GlobalReceiptItem[] }>();
     for (const it of items) {
+      if (it.isSplitPayment) {
+        const g = map.get(SPLIT_GROUP_ID) ?? {
+          label: '🔀 Biên lai thanh toán gộp 2 dự án',
+          isOffice: false,
+          isSplit: true,
+          rows: [],
+        };
+        g.rows.push(it);
+        map.set(SPLIT_GROUP_ID, g);
+        continue;
+      }
       if (!it.targetProjectId) continue;
       if (it.targetProjectId === OFFICE_TARGET_ID) {
         const g = map.get(OFFICE_TARGET_ID) ?? {
@@ -774,9 +1104,223 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
     return Array.from(map.entries());
   }, [items, projectById]);
 
-  const zoneBItems = useMemo(() => items.filter((it) => !it.targetProjectId), [items]);
+  const zoneBItems = useMemo(
+    () => items.filter((it) => !it.targetProjectId && !it.isSplitPayment),
+    [items]
+  );
+
+  const renderSplitReceiptRow = (item: GlobalReceiptItem) => {
+    if (!item.splitLegs) return null;
+    const r = item.receipt;
+    const [l0, l1] = item.splitLegs;
+    const sum = l0.amount + l1.amount;
+    const diff = r.amountDigits - sum;
+    const isMatched = l0.amount > 0 && l1.amount > 0 && diff === 0 && l0.projectId !== l1.projectId;
+
+    return (
+      <div
+        key={item.id}
+        className={`rounded-xl border p-3.5 text-xs space-y-3 ${
+          item.saved
+            ? 'border-emerald-300 bg-emerald-50/60'
+            : 'border-indigo-300 bg-indigo-50/40'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-start gap-3">
+          {/* Thumbnail + FT / Total */}
+          <div className="flex items-start gap-2.5 lg:w-[220px] shrink-0">
+            {r.previewUrl && item.file.type.startsWith('image/') && (
+              <a href={r.previewUrl} target="_blank" rel="noreferrer" className="shrink-0">
+                <img
+                  src={r.previewUrl}
+                  alt={r.fileName}
+                  className="w-12 h-12 rounded-lg border border-slate-200 object-cover"
+                />
+              </a>
+            )}
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-mono-tabular font-bold text-slate-900 truncate">
+                {r.referenceCode || '(Không rõ mã FT)'}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                {r.bankName || 'Ngân hàng'} · {formatDateVN(r.transactionDate)}
+              </div>
+              <div className="font-mono-tabular font-extrabold text-sm text-emerald-700">
+                {formatVND(r.amountDigits)}
+              </div>
+            </div>
+          </div>
+
+          {/* Info + Badge */}
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-extrabold">
+                🔀 Biên lai thanh toán gộp 2 dự án
+              </span>
+              <span className="font-bold text-slate-900 truncate">
+                {r.recipientName || '(Chưa rõ đơn vị nhận)'}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-600 line-clamp-2">
+              {r.description || '(Không có diễn giải)'}
+            </div>
+            {item.errorMsg && (
+              <div className="text-[11px] font-bold text-rose-700">{item.errorMsg}</div>
+            )}
+          </div>
+
+          {/* Đúng 2 nút Lưu & Bỏ qua */}
+          <div className="flex items-center gap-2 shrink-0 lg:justify-end">
+            {item.saved ? (
+              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>✅ {item.savedLabel || 'Đã lưu'}</span>
+              </span>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleClickSaveButton(item)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>💾 Lưu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleClickSkipButton(item.id)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>⏭️ Bỏ qua</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* 2 dòng tách chi phí theo từng dự án */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+          {([0, 1] as const).map((legIdx) => {
+            const leg = item.splitLegs![legIdx];
+            const legProj = projectById.get(leg.projectId);
+            const legOpts = legProj ? getReconciledTargetOptions(legProj) : null;
+            const amountsHint = getKt02SuggestedAmounts(leg.reconciled);
+            return (
+              <div
+                key={legIdx}
+                className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-indigo-900">
+                    Khoản {legIdx + 1} (Dự án {legIdx + 1})
+                  </span>
+                  {leg.matchHint && (
+                    <span className="text-[10px] font-semibold text-slate-500 truncate">
+                      {leg.matchHint}
+                    </span>
+                  )}
+                </div>
+                <select
+                  disabled={item.saved}
+                  value={leg.projectId}
+                  onChange={(e) => void handleChangeSplitLegProject(item.id, legIdx, e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold disabled:opacity-60"
+                >
+                  <option value="">-- Chọn Dự án --</option>
+                  {activeProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.code}] {p.name}
+                    </option>
+                  ))}
+                </select>
+                {legProj && legOpts && (
+                  <select
+                    disabled={item.saved}
+                    value={computeTargetValue(leg.reconciled)}
+                    onChange={(e) => handleChangeSplitLegTarget(item.id, legIdx, e.target.value)}
+                    className="w-full px-2 py-1.5 rounded-lg border border-blue-200 bg-blue-50/50 text-[11px] font-medium disabled:opacity-60"
+                  >
+                    {legOpts.activeKt02.map((kt, idx) => {
+                      const lp = kt.purchaseOrderId
+                        ? (legProj.purchaseOrders ?? []).find(
+                            (p) => p.id === kt.purchaseOrderId && p.status !== 'CANCELLED'
+                          )
+                        : undefined;
+                      const km = computeKt02RowMetrics(kt, lp);
+                      const total = Math.max(
+                        0,
+                        Math.round(km.effectiveBaseline || km.contractValueAfterTax)
+                      );
+                      return (
+                        <option key={kt.id} value={`KT02:${kt.id}`}>
+                          KT-02 #{idx + 1}: {kt.vendorName} — {formatVND(total)}
+                        </option>
+                      );
+                    })}
+                    {legOpts.activeExpenses.map((ex) => (
+                      <option key={ex.id} value={`EXP:${ex.id}`}>
+                        CP ngoài: {ex.description} ({formatVND(ex.preTaxAmount)})
+                      </option>
+                    ))}
+                    <option value="CREATE_NEW_KT02">
+                      📦 Tạo mới dòng Nhà thầu / PO (Thiếu chứng từ)
+                    </option>
+                    <option value="CREATE_NEW_EXPENSE">🧾 Chi phí ngoài / Quản lý dự án</option>
+                    <option value="CREATE_SITE_ADVANCE">
+                      🏗️ Lưu vào Tạm ứng công trường (siteAdvances)
+                    </option>
+                    <option value="CREATE_TVGS_KT02">
+                      👷 Chi phí Tư vấn giám sát / Nhân sự công trường (KT-02)
+                    </option>
+                  </select>
+                )}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-slate-600 shrink-0">Số tiền:</span>
+                  <CurrencyInput
+                    disabled={item.saved}
+                    value={leg.amount}
+                    onChangeValue={(v) => handleChangeSplitLegAmount(item.id, legIdx, v)}
+                    aria-label={`Số tiền dự án ${legIdx + 1}`}
+                    className="flex-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-mono-tabular font-extrabold text-right text-emerald-700 text-xs disabled:opacity-60"
+                  />
+                  <span className="text-[11px] font-bold text-slate-500">đ</span>
+                </div>
+                {amountsHint.contractTotal > 0 && (
+                  <div className="text-[10px] text-slate-500">
+                    HĐ/PO khớp: <span className="font-mono-tabular font-bold">{formatVND(amountsHint.contractTotal)}</span>
+                    {' · '}Còn lại: <span className="font-mono-tabular font-bold">{formatVND(amountsHint.remaining)}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Kiểm tra tổng 2 khoản khớp đúng số tiền biên lai */}
+        <div
+          className={`rounded-lg px-3 py-1.5 text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 ${
+            isMatched
+              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+              : 'bg-amber-100 text-amber-950 border border-amber-300'
+          }`}
+        >
+          <span>
+            Tổng 2 khoản: <span className="font-mono-tabular">{formatVND(sum)}</span> / Biên lai:{' '}
+            <span className="font-mono-tabular">{formatVND(r.amountDigits)}</span>
+          </span>
+          <span>
+            {isMatched
+              ? '✅ Khớp đúng tổng tiền biên lai'
+              : `⚠️ Chênh lệch: ${formatVND(Math.abs(diff))} (${diff > 0 ? 'thiếu' : 'vượt'})`}
+          </span>
+        </div>
+      </div>
+    );
+  };
 
   const renderReceiptRow = (item: GlobalReceiptItem) => {
+    if (item.isSplitPayment) return renderSplitReceiptRow(item);
     const r = item.receipt;
     const proj =
       item.targetProjectId && item.targetProjectId !== OFFICE_TARGET_ID
@@ -1058,6 +1602,8 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
               className={`rounded-lg border px-3.5 py-2 text-xs font-semibold ${
                 globalFeedback.type === 'ok'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : globalFeedback.type === 'info'
+                  ? 'border-sky-200 bg-sky-50 text-sky-900'
                   : 'border-rose-200 bg-rose-50 text-rose-700'
               }`}
             >
@@ -1133,6 +1679,8 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
             >
               {confirmDialog.kind === 'SKIP'
                 ? 'Xác nhận bỏ qua chi phí'
+                : confirmDialog.kind === 'SAVE_SPLIT'
+                ? 'Xác nhận tách biên lai vào 2 dự án'
                 : confirmDialog.kind === 'SAVE_PROJECT' &&
                   confirmDialog.confirmationCase === 'PAID_WITH_RECEIPT'
                 ? 'Xác nhận ghi đè chứng từ'
@@ -1146,6 +1694,8 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-bold text-slate-900">
                 {confirmDialog.kind === 'SKIP'
                   ? 'Bạn muốn bỏ qua chi phí này?'
+                  : confirmDialog.kind === 'SAVE_SPLIT'
+                  ? 'Bạn muốn tách và lưu biên lai này vào 2 dự án?'
                   : confirmDialog.kind === 'SAVE_PROJECT' &&
                     confirmDialog.confirmationCase === 'PAID_WITHOUT_RECEIPT'
                   ? 'Khoản này đã xác nhận chi. Bạn có muốn lưu lại chứng từ?'
@@ -1154,6 +1704,30 @@ export const GlobalBankReceiptModal: React.FC<GlobalBankReceiptModalProps> = ({
                   ? 'Khoản này đã được cập nhật, bạn có muốn ghi đè thông tin?'
                   : 'Bạn muốn cập nhật vào bảng chi phí?'}
               </div>
+
+              {confirmDialog.kind === 'SAVE_SPLIT' && activeDialogItem.splitLegs && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-1.5 text-[11px]">
+                  {activeDialogItem.splitLegs.map((leg, i) => {
+                    const p = projectById.get(leg.projectId);
+                    return (
+                      <div key={i} className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 truncate">
+                          {i + 1}. {p ? `[${p.code}] ${p.name}` : leg.projectId}
+                        </span>
+                        <span className="font-mono-tabular font-extrabold text-emerald-700 shrink-0">
+                          {formatVND(leg.amount)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  <div className="pt-1 border-t border-indigo-200 flex items-center justify-between font-extrabold text-slate-900">
+                    <span>Tổng biên lai</span>
+                    <span className="font-mono-tabular text-emerald-700">
+                      {formatVND(activeDialogItem.receipt.amountDigits)}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {confirmDialog.kind === 'SAVE_PROJECT' &&
               confirmDialog.confirmationCase === 'PAID_WITH_RECEIPT' &&
