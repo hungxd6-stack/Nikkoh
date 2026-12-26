@@ -228,6 +228,7 @@ import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
 import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
 import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
 import { ClientMaterialsA3View } from './client/ClientMaterialsA3View';
+import { CleanProjectWorkspace } from '../features/clean-erp/CleanProjectWorkspace';
 import { ClientScheduleA3View } from './client/ClientScheduleA3View';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import type { Kt02ImportConfirmPayload } from './Kt02ExcelImportModal';
@@ -3332,8 +3333,169 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   return (
     <div className="space-y-3 md:space-y-3.5 pb-6 md:pb-4">
-      {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
-      {isPartner && (
+      {!isPartner ? (
+        <CleanProjectWorkspace
+          project={project}
+          allProjects={allProjects ?? [project]}
+          currentUser={currentUser}
+          users={users}
+          partnerDirectory={partnerDirectory}
+          companyLogoUrl={companyLogoUrl}
+          acceptanceRecords={acceptanceRecords}
+          tabStatus={tabStatus}
+          canEditProjectInfo={canEditProjectInfo}
+          allowDelete={Boolean(allowDelete)}
+          canManageTeam={canManageTeam}
+          canHandoverMembers={canHandoverMembers}
+          initialFocusPoId={focusPoId}
+          initialFocusPaymentRequestId={focusPaymentRequestId}
+          activeDeepLink={activeDeepLink}
+          onConsumeDeepLink={handleClearAnyDeepLink}
+          onClearPoDeepLink={onClearPoDeepLink}
+          onBack={onBack}
+          onOpenEditModal={() => setShowEditModal(true)}
+          onOpenClosureModal={() => setShowClosureModal(true)}
+          onOpenDeleteConfirm={() => setShowDeleteConfirm(true)}
+          onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
+          onOpenBonusPopup={() => setShowBonusPopup(true)}
+          onOpenPoWorkspaceModal={(opts) => {
+            const foundPo = (project.purchaseOrders ?? []).find((p) => p.id === opts.poId);
+            setExpenseWorkspaceTarget({
+              sessionId: Date.now(),
+              poId: opts.poId,
+              initialTab:
+                opts.initialTab ??
+                resolveSmartInitialWorkspaceTab(foundPo, project.paymentRequests ?? []),
+              installmentId: opts.installmentId ?? null,
+            });
+          }}
+          onCompleteProjectHandover={onCompleteProjectHandover}
+          onUpdateSettlementDates={onUpdateSettlementDates}
+          onAddAcceptanceRecord={onAddAcceptanceRecord}
+          onUpdateAcceptanceRecord={onUpdateAcceptanceRecord}
+          onAddWarrantyIncident={onAddWarrantyIncident}
+          onToggleWarrantyStatus={onToggleWarrantyStatus}
+          onDirectAdjustPenalty={handleWorkspaceDirectAdjustPenalty}
+          onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+          onReviewPenaltyProposal={onReviewPenaltyProposal}
+          onConfirmBonusPaid={onConfirmBonusPaid}
+          onRecalculateBonusSettlement={onRecalculateBonusSettlement}
+          onUpdateBonusMemberBank={onUpdateBonusMemberBank}
+          onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
+          onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+          onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+          onUpdateProjectBonusConfig={handleWorkspaceBonusConfigUpdate}
+          onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
+            const res = onUpdateDepartedBonusDecision?.(
+              pid,
+              handoverRecordId,
+              decision,
+              note
+            );
+            if (res && res.summary) {
+              setRebalanceNotice(res.summary);
+            }
+            return res;
+          }}
+          onCreateDefect={onCreateDefect}
+          onMarkDefectFixed={onMarkDefectFixed}
+          onReviewDefect={onReviewDefect}
+          onSaveContractManagement={onSaveContractManagement}
+          onNotifyFormAssigned={onNotifyFormAssigned}
+          onReplaceScheduleTasks={onReplaceScheduleTasks}
+          onUpdateTaskActualProgress={onUpdateTaskActualProgress}
+          onUpdateTaskDates={onUpdateTaskDates}
+          onAddDailyReport={onAddDailyReport}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+          onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+          onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+          onAddExpense={onAddExpense}
+          onApproveExpense={onApproveExpense}
+          onRejectExpense={onRejectExpense}
+          onUpdateTaxRates={onUpdateTaxRates}
+          onAddVariation={onAddVariation}
+          onAccountantConfirmPayment70={onAccountantConfirmPayment70}
+          onDirectorClosePayment70={onDirectorClosePayment70}
+          onSaveContractors={onSaveContractors}
+          onSendContractorsToAccountant={onSendContractorsToAccountant}
+          onApproveSingleContractorToPurchasing={onApproveSingleContractorToPurchasing}
+          onAccountantConfirmContractor={onAccountantConfirmContractor}
+          onToggleAllowPmSubcontractors={onToggleAllowPmSubcontractors}
+          onKt02FieldRequest={onKt02FieldRequest}
+          onKt02AccountantUpsert={onKt02AccountantUpsert}
+          onKt02AccountantDelete={onKt02AccountantDelete}
+          onKt02AddInstallment={onKt02AddInstallment}
+          onKt02RemoveInstallment={onKt02RemoveInstallment}
+          onKt02SubmitForApproval={onKt02SubmitForApproval}
+          onKt02SettleEntry={onKt02SettleEntry}
+          onKt02LeaderApprove={onKt02LeaderApprove}
+          onSoftDeleteKt02Entry={onSoftDeleteKt02Entry}
+          onTransferKt02Entry={onTransferKt02Entry}
+          onSoftDeleteOtherExpense={onSoftDeleteOtherExpense}
+          onTransferOtherExpense={onTransferOtherExpense}
+          onImportKt02Excel={onImportKt02Excel}
+          onCreateSiteAdvance={onCreateSiteAdvance}
+          onReviewSiteAdvance={onReviewSiteAdvance}
+          onDisburseSiteAdvance={onDisburseSiteAdvance}
+          onSaveSiteAdvanceDraft={onSaveSiteAdvanceDraft}
+          onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
+          onReconcileSiteAdvance={onReconcileSiteAdvance}
+          onCreateFieldPoProposal={onCreateFieldPoProposal}
+          onRejectFieldPoProposal={onRejectFieldPoProposal}
+          onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
+          onReviewFieldPoProposalByPm={onReviewFieldPoProposalByPm}
+          onRequestFieldPoProposalSupplement={onRequestFieldPoProposalSupplement}
+          onResubmitFieldPoProposal={onResubmitFieldPoProposal}
+          onCreateThreeFlowExpense={onCreateThreeFlowExpense}
+          onLeaderReviewOtherExpense={onLeaderReviewOtherExpense}
+          onAccountantCheckTh3Docs={onAccountantCheckTh3Docs}
+          onResubmitTh3Docs={onResubmitTh3Docs}
+          onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
+          onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
+          onFinalizeOtherExpense={onFinalizeOtherExpense}
+          onUpsertPurchaseOrder={onUpsertPurchaseOrder}
+          onConvertPrToPo={onConvertPrToPo}
+          onQuickCreatePoFromFieldProposal={onQuickCreatePoFromFieldProposal}
+          onRequestPoMissingInfo={onRequestPoMissingInfo}
+          onSubmitPoSupplement={onSubmitPoSupplement}
+          onCompletePurchaseOrder={onCompletePurchaseOrder}
+          onApprovePurchaseOrderTier={onApprovePurchaseOrderTier}
+          onDeletePurchaseOrder={onDeletePurchaseOrder}
+          onCancelFieldProposal={onCancelFieldProposal}
+          onCancelPurchaseOrder={onCancelPurchaseOrder}
+          onCancelContractor={onCancelContractor}
+          onHardDeleteCancelledItem={onHardDeleteCancelledItem}
+          onAdjustPurchaseOrder={onAdjustPurchaseOrder}
+          onRequestPurchasingAudit={onRequestPurchasingAudit}
+          onConfirmPoAuditValid={onConfirmPoAuditValid}
+          onCancelDuplicatePoAudit={onCancelDuplicatePoAudit}
+          onDirectCancelDuplicatePo={onDirectCancelDuplicatePo}
+          onMergeDuplicatePoAsInlineAddendum={onMergeDuplicatePoAsInlineAddendum}
+          onMarkDuplicatePosIndependent={onMarkDuplicatePosIndependent}
+          onUpsertInlineAddendum={onUpsertInlineAddendum}
+          onSubmitInlineAddendumForDirector={onSubmitInlineAddendumForDirector}
+          onApproveInlineAddendumByDirector={onApproveInlineAddendumByDirector}
+          onCancelInlineAddendum={onCancelInlineAddendum}
+          onSuperAdminDeleteDuplicatePo={onSuperAdminDeleteDuplicatePo}
+          onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
+          onUpdateLinkedContract={onUpdateLinkedContract}
+          onCompleteLinkedContract={onCompleteLinkedContract}
+          onSkipLinkedContract={onSkipLinkedContract}
+          onAccountantApproveContractPrint={onAccountantApproveContractPrint}
+          onAccountantReturnContract={onAccountantReturnContract}
+          onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
+          onUpsertPaymentRequest={onUpsertPaymentRequest}
+          onCompletePaymentRequest={onCompletePaymentRequest}
+          onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
+          onApprovePaymentRequestTier={onApprovePaymentRequestTier}
+          onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
+          onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
+        />
+      ) : (
+        <>
+          {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
+          {isPartner && (
         <div className="no-print hud-header-bar rounded-2xl px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {!hideBackButton && (
@@ -6443,6 +6605,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </aside>
         )}
       </div>
+        </>
+      )}
 
       {/* Đã loại bỏ hoàn toàn thanh dọc PC cũ & thanh bottom bar PC cũ để dùng chung 1 giao diện tối giản cho cả Mobile & PC */}
 
