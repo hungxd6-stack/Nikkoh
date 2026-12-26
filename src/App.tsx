@@ -829,6 +829,7 @@ export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [realUserId, setRealUserId] = useState<string | null>(null);
   const [portalToken, setPortalToken] = useState<string | null>(() =>
     typeof window !== 'undefined' ? parsePortalQueryFromUrl(window.location.search) : null
   );
@@ -1141,6 +1142,7 @@ export default function App() {
         notifications: dedupedInitialNotifs,
       });
       if (restoredUser) {
+        setRealUserId(restoredUser.id);
         setCurrentUserId(restoredUser.id);
       }
       setIsHydrating(false);
@@ -1289,7 +1291,15 @@ export default function App() {
     state.users.find((u) => u.id === currentUserId && u.status === 'ACTIVE') ?? null;
   currentUserRef.current = currentUser;
 
-  const touchActivity = (user: UserAccount | null = currentUser) => {
+  const realUser =
+    state.users.find((u) => u.id === (realUserId ?? currentUserId) && u.status === 'ACTIVE') ??
+    currentUser;
+  const isDirectorRealAccount = Boolean(realUser && realUser.role === 'SUPER_ADMIN');
+  const isDirectorImpersonating = Boolean(
+    isDirectorRealAccount && realUser && currentUser && currentUser.id !== realUser.id
+  );
+
+  const touchActivity = (user: UserAccount | null = realUser ?? currentUser) => {
     if (!user) return;
     const now = Date.now();
     if (now - lastTouchMsRef.current >= 5000) {
@@ -1305,7 +1315,7 @@ export default function App() {
       const now = Date.now();
       if (now - lastTouchMsRef.current >= 15_000) {
         lastTouchMsRef.current = now;
-        touchStoredAuthSession(currentUser, now);
+        touchStoredAuthSession(realUser ?? currentUser, now);
       }
     };
     const handleWindowFocus = () => {
@@ -1410,6 +1420,7 @@ export default function App() {
   useEffect(() => {
     if (currentUserId && !currentUser) {
       clearStoredAuthSession();
+      setRealUserId(null);
       setCurrentUserId(null);
       setSelectedProjectId(null);
       setSessionNotice(
@@ -1420,9 +1431,10 @@ export default function App() {
 
   // External Client/Partner strict project isolation & auto-lock guard
   useEffect(() => {
-    if (!currentUser || !isExternalPartner(currentUser)) return;
+    if (!currentUser || !isExternalPartner(currentUser) || isDirectorImpersonating) return;
     if (currentUser.partnerAccessStage === 'LOCKED_SETTLED') {
       clearStoredAuthSession();
+      setRealUserId(null);
       setCurrentUserId(null);
       setSelectedProjectId(null);
       setSessionNotice(
@@ -1595,14 +1607,67 @@ export default function App() {
     state.projects.find((p) => p.id === selectedProjectId) ?? null;
 
   const handleSelectUserId = (userId: string) => {
+    if (!isDirectorRealAccount) return;
     const target = state.users.find((u) => u.id === userId && u.status === 'ACTIVE');
     if (!target) return;
+    if (realUser && !realUserId) {
+      setRealUserId(realUser.id);
+    }
     setCurrentUserId(target.id);
-    touchStoredAuthSession(target);
+    // Giữ nguyên phiên đăng nhập gốc của Giám đốc trong localStorage
+    if (realUser) {
+      touchStoredAuthSession(realUser);
+    }
     lastTouchMsRef.current = Date.now();
     if (selectedProject && !canViewProject(selectedProject, target)) {
       setSelectedProjectId(null);
     }
+  };
+
+  const renderDirectorRoleSwitcher = (compact = false) => {
+    if (!isDirectorRealAccount || !realUser) return null;
+    const activeStaffList = state.users.filter((u) => u.status === 'ACTIVE');
+    if (activeStaffList.length <= 1 && !isDirectorImpersonating) return null;
+
+    return (
+      <div
+        data-testid="director-role-switcher"
+        className={`inline-flex items-center gap-1.5 rounded-xl border ${
+          isDirectorImpersonating
+            ? 'bg-amber-400/20 border-amber-300/80'
+            : 'bg-white/10 border-white/25'
+        } ${compact ? 'px-2 py-1' : 'px-2.5 py-1.5'} shrink-0`}
+      >
+        <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+        <div className="relative min-w-0">
+          <select
+            aria-label="Chuyển đổi tài khoản nhân sự (chỉ Giám đốc)"
+            data-testid="director-role-switcher-select"
+            value={currentUser?.id ?? realUser.id}
+            onChange={(e) => handleSelectUserId(e.target.value)}
+            className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-[11px] sm:text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[155px] sm:max-w-[235px] truncate [&>option]:text-slate-900"
+          >
+            {activeStaffList.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name} — {getRoleShortLabel(u.role)}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-amber-200 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
+        </div>
+        {isDirectorImpersonating && (
+          <button
+            type="button"
+            data-testid="director-switch-back-btn"
+            onClick={() => handleSelectUserId(realUser.id)}
+            title="Quay về tài khoản Giám đốc gốc"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+          >
+            <span>↩ Giám đốc</span>
+          </button>
+        )}
+      </div>
+    );
   };
 
   // Password Change Handlers (direct update on nhan_su)
@@ -11029,6 +11094,7 @@ export default function App() {
         onLoginSuccess={(user) => {
           setSessionNotice(null);
           setUsersSafeAfterLogin(user);
+          setRealUserId(user.id);
           setCurrentUserId(user.id);
           touchStoredAuthSession(user);
           lastTouchMsRef.current = Date.now();
@@ -11229,6 +11295,7 @@ export default function App() {
     clearStoredAuthSession();
     setSessionNotice(null);
     setActiveToastNotif(null);
+    setRealUserId(null);
     setCurrentUserId(null);
     setSelectedProjectId(null);
     setShowGlobalContractHub(false);
@@ -11482,6 +11549,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {renderDirectorRoleSwitcher(true)}
               {assignedProjects.length > 1 && (
                 <select
                   aria-label="Chọn dự án được phân quyền"
@@ -11516,6 +11584,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   clearStoredAuthSession();
+                  setRealUserId(null);
                   setCurrentUserId(null);
                   setSelectedProjectId(null);
                 }}
@@ -11734,7 +11803,8 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 md:gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
+              {renderDirectorRoleSwitcher(false)}
               {canOpenClientContractHubAction && (
                 <button
                   type="button"
@@ -11792,6 +11862,7 @@ export default function App() {
                 {getHeaderRoleDisplayTitle(currentUser.role)}
               </p>
             </div>
+            {renderDirectorRoleSwitcher(true)}
             <button
               type="button"
               onClick={handleCloseMobileSubScreen}
@@ -11919,6 +11990,21 @@ export default function App() {
           />
         ) : selectedProject ? (
           <div className="space-y-3">
+            {isDirectorRealAccount && (
+              <div
+                data-testid="project-director-switcher-bar"
+                className="no-print sticky top-0 z-30 bg-slate-900/95 backdrop-blur-xs border-b border-slate-700/80 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-amber-300 truncate">
+                    {isDirectorImpersonating && currentUser
+                      ? `Đang đóng vai: ${currentUser.name} (${getRoleShortLabel(currentUser.role)})`
+                      : `Chế độ Giám đốc — Chuyển góc nhìn nhân sự:`}
+                  </span>
+                </div>
+                {renderDirectorRoleSwitcher(true)}
+              </div>
+            )}
             {shouldUserAcknowledgeScheduleChangeAlert(currentUser, selectedProject) &&
               (() => {
                 const activeAlert = getProjectScheduleChangeAlert(selectedProject);
