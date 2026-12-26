@@ -1982,9 +1982,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onAddExpense={onAddExpense}
         onKt02AddInstallment={onKt02AddInstallment}
         onKt02AccountantUpsert={onKt02AccountantUpsert}
-        onJumpToPurchaseOrdersTab={
-          onJumpToPurchaseOrdersTab ? () => onJumpToPurchaseOrdersTab() : undefined
-        }
+        onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
+        onOpenPoWorkspace={onOpenPoWorkspace}
       />
 
       {/* TOP HEADER BAR + 4 SUMMARY KPI CARDS */}

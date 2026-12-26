@@ -59,6 +59,7 @@ import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
 import { uploadFileToNikkohStorage, type StorageFolder } from '../../services/storageService';
 import { extractQuotationFromFile } from '../../services/quotationOcrService';
 import {
+  evaluateBankReceiptLedgerRecordGuidance,
   loadProjectBankReceiptLedger,
   type BankReceiptLedgerRecord,
 } from '../../features/bank-receipt-import/receiptReconciler';
@@ -3649,26 +3650,46 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               </div>
             )}
 
-          {/* CẢNH BÁO ĐÃ CHI QUA BIÊN LAI NGÂN HÀNG NHƯNG THIẾU PO / HĐ / ĐNTT */}
+          {/* CẢNH BÁO ĐÃ CHI QUA BIÊN LAI NGÂN HÀNG NHƯNG THIẾU PO / HĐTC / ĐNTT (QUY TẮC 3) */}
           {openedFormMode === 'NONE' &&
             (() => {
-              const missingDocReceipts = bankReceiptLedger.filter(
-                (rec) => Array.isArray(rec.missingDocs) && rec.missingDocs.length > 0
+              const missingDocEntries = bankReceiptLedger
+                .map((rec) => ({
+                  rec,
+                  guidance: evaluateBankReceiptLedgerRecordGuidance(project, rec),
+                }))
+                .filter((entry) => entry.guidance.missingDocs.length > 0);
+              if (missingDocEntries.length === 0) return null;
+              const hasAnyMissingPo = missingDocEntries.some(
+                (entry) => entry.guidance.recommendedAction === 'CREATE_PO'
               );
-              if (missingDocReceipts.length === 0) return null;
               return (
                 <div
                   data-testid="po-missing-docs-bank-receipt-banner"
-                  className="no-print mb-3 rounded-2xl border-2 border-rose-300 bg-rose-50/95 p-3.5 shadow-sm space-y-2"
+                  className={`no-print mb-3 rounded-2xl border-2 p-3.5 shadow-sm space-y-2 ${
+                    hasAnyMissingPo
+                      ? 'border-rose-300 bg-rose-50/95'
+                      : 'border-amber-300 bg-amber-50/95'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold text-rose-900">
-                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <div
+                      className={`flex items-center gap-2 text-xs font-extrabold ${
+                        hasAnyMissingPo ? 'text-rose-900' : 'text-amber-950'
+                      }`}
+                    >
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 ${
+                          hasAnyMissingPo ? 'text-rose-600' : 'text-amber-600'
+                        }`}
+                      />
                       <span>
-                        ⚠️ Đã chi — Thiếu PO / HĐ / ĐNTT ({missingDocReceipts.length} khoản chuyển khoản ngân hàng)
+                        {hasAnyMissingPo
+                          ? `⚠️ Cảnh báo chứng từ chuyển khoản ngân hàng (${missingDocEntries.length} khoản)`
+                          : `Đã có PO — Thiếu HĐTC / ĐNTT (${missingDocEntries.length} khoản chuyển khoản ngân hàng)`}
                       </span>
                     </div>
-                    {canStrictEditOrDeletePo && (
+                    {canStrictEditOrDeletePo && hasAnyMissingPo && (
                       <button
                         type="button"
                         onClick={() => {
@@ -3683,15 +3704,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Tạo PO bổ sung</span>
+                        <span>+ Tạo PO bổ sung</span>
                       </button>
                     )}
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    {missingDocReceipts.slice(0, 6).map((rec) => (
+                    {missingDocEntries.slice(0, 6).map(({ rec, guidance }) => (
                       <div
                         key={rec.referenceCode || rec.confirmedAt}
-                        className="rounded-xl border border-rose-200 bg-white px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                        className={`rounded-xl border bg-white px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                          guidance.hasExistingPo ? 'border-amber-200' : 'border-rose-200'
+                        }`}
                       >
                         <div className="min-w-0">
                           <div className="font-bold text-slate-900 truncate">
@@ -3703,23 +3726,77 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           <div className="text-slate-600 truncate">
                             Mã FT: <span className="font-mono font-semibold">{rec.referenceCode}</span>{' '}
                             · {formatDateVN(rec.transactionDate)} ·{' '}
-                            <span className="text-rose-700 font-bold">
-                              Thiếu {rec.missingDocs.join(' / ')}
+                            <span
+                              className={`font-bold ${
+                                guidance.hasExistingPo ? 'text-amber-800' : 'text-rose-700'
+                              }`}
+                            >
+                              {guidance.statusLabel}
                             </span>
                           </div>
                         </div>
-                        {rec.receiptUrl && (
-                          <a
-                            href={rec.receiptUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold"
-                            title="Mở ảnh biên lai ngân hàng"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>Biên lai</span>
-                          </a>
-                        )}
+                        <div className="shrink-0 flex items-center gap-1.5">
+                          {guidance.recommendedAction === 'CREATE_DNTT' && guidance.matchedPo && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const po = guidance.matchedPo!;
+                                setShowFullListView(false);
+                                setDirectIsCreatingNew(false);
+                                setDirectSelectedPoId(po.id);
+                                setThreeTabMode('DNTT');
+                                if (onCreateAdHocPaymentRequest) {
+                                  const res = await onCreateAdHocPaymentRequest(
+                                    project.id,
+                                    po.id,
+                                    {
+                                      label: `ĐNTT bổ sung — FT ${rec.referenceCode || formatDateVN(rec.transactionDate)}`,
+                                      amount: rec.amount > 0 ? rec.amount : computePoFinancials(po).totalAmount,
+                                    }
+                                  );
+                                  if (res.ok && res.paymentRequest) {
+                                    setDirectSelectedDnttId(res.paymentRequest.id);
+                                    setOpenedFormMode('DNTT');
+                                    return;
+                                  }
+                                }
+                                setOpenedFormMode('DNTT');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                            >
+                              <span>💰 Lập ĐNTT bổ sung</span>
+                            </button>
+                          )}
+                          {guidance.recommendedAction === 'CREATE_PO' && canStrictEditOrDeletePo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowFullListView(false);
+                                setThreeTabMode('PO');
+                                setDirectIsCreatingNew(true);
+                                setDirectPrefillContractor(null);
+                                setDirectPrefillProposal(null);
+                                setDirectSelectedPoId(null);
+                                setOpenedFormMode('PO');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+                            >
+                              <span>+ Tạo PO bổ sung</span>
+                            </button>
+                          )}
+                          {rec.receiptUrl && (
+                            <a
+                              href={rec.receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold"
+                              title="Mở ảnh biên lai ngân hàng"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Biên lai</span>
+                            </a>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
