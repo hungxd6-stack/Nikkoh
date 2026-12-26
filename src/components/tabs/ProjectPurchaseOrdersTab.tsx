@@ -87,9 +87,14 @@ import {
   computePoFinancials,
   doesPoRequirePendingContractAction,
   getEffectiveContractReviewStatus,
+  resolveLaborTncnRateForPo,
   resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
+import {
+  calculateLockedPoTaxBreakdown,
+  normalizePoTaxRatePercent,
+} from '../../utils/poTaxFormula';
 import type { InlineAddendumUpsertPayload } from '../../utils/poInlineAddendums';
 import type {
   CreateFieldPoProposalPayload,
@@ -1717,10 +1722,52 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const todayIsoStr = new Date().toISOString().slice(0, 10);
 
+  const resolvePoLockedTaxBreakdown = (targetPo: PurchaseOrder) => {
+    const baseAmt =
+      targetPo.partnerType === 'LABOR' &&
+      typeof targetPo.laborTotalNet === 'number' &&
+      targetPo.laborTotalNet > 0
+        ? targetPo.laborTotalNet
+        : targetPo.preTaxAmount;
+    const tncnRate =
+      targetPo.partnerType === 'LABOR'
+        ? normalizePoTaxRatePercent(
+            typeof targetPo.hdgktgData?.liquidationTncnRate === 'number' &&
+              Number.isFinite(targetPo.hdgktgData.liquidationTncnRate)
+              ? targetPo.hdgktgData.liquidationTncnRate
+              : typeof targetPo.laborTncnTax === 'number' &&
+                targetPo.laborTncnTax > 0 &&
+                typeof targetPo.laborTotalNet === 'number' &&
+                targetPo.laborTotalNet > 0
+              ? Math.round(
+                  (targetPo.laborTncnTax /
+                    (targetPo.laborTotalNet + targetPo.laborTncnTax)) *
+                    100
+                )
+              : resolveLaborTncnRateForPo(targetPo)
+          )
+        : 0;
+    const vatRate =
+      targetPo.partnerType === 'LABOR'
+        ? 0
+        : normalizePoTaxRatePercent(targetPo.vatPercent);
+    return calculateLockedPoTaxBreakdown({
+      baseAmount: baseAmt,
+      partnerType: targetPo.partnerType,
+      vatRatePercent: vatRate,
+      tncnRatePercent: tncnRate,
+    });
+  };
+
   const getPoCardFinancials = (targetPo: PurchaseOrder) => {
     const matchedRow = poRowById.get(targetPo.id);
-    const fin = computePoFinancials(targetPo);
-    const totalAmount = matchedRow ? matchedRow.totalAmount : fin.totalAmount;
+    const lockedTax = resolvePoLockedTaxBreakdown(targetPo);
+    const totalAmount =
+      lockedTax.mode === 'TNCN'
+        ? lockedTax.grandTotal
+        : matchedRow
+        ? matchedRow.totalAmount
+        : lockedTax.grandTotal;
     const paidAmount = matchedRow ? matchedRow.paidAmount : 0;
     const remainingAmount = Math.max(0, totalAmount - paidAmount);
     const poDntts = paymentRequests.filter((pr) => pr.poId === targetPo.id);
@@ -4158,10 +4205,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         ? 'bg-gradient-to-r from-amber-500/90 via-orange-400/80 to-amber-400/70'
                         : 'bg-gradient-to-r from-sky-500/85 via-blue-500/75 to-slate-700/70';
 
+                      const poCreator = item.createdById
+                        ? users?.find((u) => u.id === item.createdById)
+                        : undefined;
+                      const isDirectorDraftWaitingRoles =
+                        !item.directorApproval &&
+                        poCreator?.role === 'SUPER_ADMIN' &&
+                        (!item.requesterSignature || !item.contractApprovedForPrint);
                       const statusText = isOverdue
                         ? 'Trễ hạn / Đến hạn TT'
                         : isCompleted
                         ? 'Hoàn thành · Đủ TT'
+                        : isDirectorDraftWaitingRoles
+                        ? 'Chờ Purchasing & Kế toán kiểm tra ký xác nhận'
                         : isPendingApproval
                         ? isPurchaseOrderInPrStage(item, paymentRequests)
                           ? 'Chờ lập PO'
@@ -4804,6 +4860,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     directActivePo &&
                     !directActivePo.directorApproval &&
                     directActivePo.status !== 'CANCELLED' &&
+                    users?.find((u) => u.id === directActivePo.createdById)?.role !==
+                      'SUPER_ADMIN' &&
                     !canDirectorApprovePoNow(directActivePo, currentUser) && (
                       <div
                         data-testid="po-director-waiting-prior-lock"
@@ -4814,6 +4872,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           {!isPoSubmittedForApproval(directActivePo)
                             ? '🔒 Khóa quy trình 4 bước: PO đang là Bản nháp — Chờ Purchasing ký chốt & Kế toán xác nhận hồ sơ trước khi Giám đốc phê duyệt.'
                             : '🔒 Khóa quy trình 4 bước: Chờ Kế toán kiểm tra & xác nhận hồ sơ PO trước khi hiện nút Phê duyệt / Trả lại của Giám đốc.'}
+                        </span>
+                      </div>
+                    )}
+                  {currentUser.role === 'SUPER_ADMIN' &&
+                    directActivePo &&
+                    !directActivePo.directorApproval &&
+                    directActivePo.status !== 'CANCELLED' &&
+                    users?.find((u) => u.id === directActivePo.createdById)?.role ===
+                      'SUPER_ADMIN' &&
+                    (!directActivePo.requesterSignature ||
+                      !directActivePo.contractApprovedForPrint) && (
+                      <div
+                        data-testid="po-director-created-waiting-roles"
+                        className="no-print rounded-xl border border-sky-300 bg-sky-50 px-4 py-2.5 text-xs font-bold text-sky-950 flex items-center gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-sky-700 shrink-0" />
+                        <span>
+                          Chờ Purchasing &amp; Kế toán kiểm tra ký xác nhận (Giám đốc vẫn có thể Phê duyệt trước ở ô 4 bên dưới).
                         </span>
                       </div>
                     )}
@@ -4849,7 +4925,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     onApprovePurchaseOrderTier &&
                     (currentUser.role !== 'SUPER_ADMIN' ||
                       (directActivePo !== null &&
-                        canDirectorApprovePoNow(directActivePo, currentUser)))
+                        (canDirectorApprovePoNow(directActivePo, currentUser) ||
+                          users?.find((u) => u.id === directActivePo.createdById)?.role ===
+                            'SUPER_ADMIN')))
                       ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
                       : undefined
                   }
@@ -5047,9 +5125,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                 const handleOpenLiquidationEditor = () => {
                   if (!targetPoForVault) return;
-                  const fin = computePoFinancials(targetPoForVault);
+                  const lockedTax = resolvePoLockedTaxBreakdown(targetPoForVault);
                   const paidAmt = getPoPaidAmountForLiquidation(targetPoForVault);
-                  const settlementAmt = targetPoForVault.finalSettlementAmount || fin.totalAmount;
+                  const settlementAmt =
+                    targetPoForVault.finalSettlementAmount || lockedTax.grandTotal;
                   const existingEntry = contractDocVault[targetPoForVault.id];
                   const liqNo =
                     existingEntry?.liquidationNo ||
@@ -5084,7 +5163,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       liquidationDate: liqDate,
                       liquidationLocation: liqLoc,
                       liquidationCompletionDate: liqCompDate,
-                      contractTotalAmount: fin.totalAmount,
+                      contractTotalAmount: lockedTax.grandTotal,
                       settlementAmount: settlementAmt,
                       paidAmount: paidAmt,
                       deductionAmount: liqDed,
@@ -5096,7 +5175,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     liquidationDate: liqDate,
                     liquidationLocation: liqLoc,
                     liquidationCompletionDate: liqCompDate,
-                    contractTotalAmount: fin.totalAmount,
+                    contractTotalAmount: lockedTax.grandTotal,
                     settlementAmount: settlementAmt,
                     paidAmount: paidAmt,
                     deductionAmount: liqDed,
