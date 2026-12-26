@@ -4744,6 +4744,7 @@ export default function App() {
       });
     } else if (!payload.id) {
       const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
+      const isDirectorCreatedDraft = currentUser.role === 'SUPER_ADMIN';
       const activeAccountantIds = acctDelegated
         ? state.users
             .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
@@ -4751,18 +4752,24 @@ export default function App() {
         : [];
       dispatchAppNotification({
         id: `n-po-new-${syncedPo.id}`,
-        title: acctDelegated
+        title: isDirectorCreatedDraft
+          ? `Chờ Purchasing & Kế toán kiểm tra ký xác nhận PO ${poDisplay} — ${project.code}`
+          : acctDelegated
           ? `Đề xuất / PO mới ${poDisplay} (Chuyển Kế toán kiêm nhiệm) — ${project.code}`
           : `Đơn đặt hàng (PO) mới ${poDisplay} — ${project.code}`,
-        message: `${currentUser.name} vừa gửi đề xuất/lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope})${
-          syncedPo.isPaidFromAdvance
-            ? ' · Đã chi bằng nguồn Tạm ứng (KHÔNG lập ĐNTT).'
-            : acctDelegated
-            ? ' · Chuyển thẳng Kế toán kiêm nhiệm lập PO & ĐNTT.'
-            : ' · Đã đồng bộ sang KT-02.'
-        }`,
-        type: 'info',
-        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PURCHASING'],
+        message: isDirectorCreatedDraft
+          ? `Giám đốc (${currentUser.name}) đã tạo bản nháp PO cho "${syncedPo.partnerName}" (${syncedPo.workScope}). Chờ Purchasing & Kế toán kiểm tra ký xác nhận (ô 1 → ô 2 → ô 3).`
+          : `${currentUser.name} vừa gửi đề xuất/lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope})${
+              syncedPo.isPaidFromAdvance
+                ? ' · Đã chi bằng nguồn Tạm ứng (KHÔNG lập ĐNTT).'
+                : acctDelegated
+                ? ' · Chuyển thẳng Kế toán kiêm nhiệm lập PO & ĐNTT.'
+                : ' · Đã đồng bộ sang KT-02.'
+            }`,
+        type: isDirectorCreatedDraft ? 'danger' : 'info',
+        targetRoles: isDirectorCreatedDraft
+          ? ['PURCHASING', 'ACCOUNTANT', 'PROJECT_DIRECTOR']
+          : ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PURCHASING'],
         targetUserIds: Array.from(
           new Set(
             [project.createdById, linkedProposalCreatorId ?? '', ...activeAccountantIds].filter(
@@ -5223,14 +5230,24 @@ export default function App() {
       };
     }
     const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
-    if (existingPo?.directorApproval) {
+    if (!existingPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+    if (existingPo.status === 'CANCELLED') {
+      return { ok: false, error: 'Đơn đặt hàng (PO) đã hủy.' };
+    }
+    if (existingPo.requesterSignature) {
       return {
         ok: false,
-        error: 'Đơn đặt hàng (PO) đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
+        error: 'Ô NGƯỜI LẬP / PURCHASING đã có chữ ký xác nhận.',
       };
     }
 
-    const res = completePurchaseOrder(project.purchaseOrders ?? [], currentUser, poId);
+    const res = existingPo.directorApproval
+      ? {
+          ok: true,
+          purchaseOrder: existingPo,
+          purchaseOrders: project.purchaseOrders ?? [],
+        }
+      : completePurchaseOrder(project.purchaseOrders ?? [], currentUser, poId);
     if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
       return { ok: false, error: res.error };
     }
@@ -5245,16 +5262,21 @@ export default function App() {
       autoPmStamp,
       state.users
     );
+    const isRealPurchasingSign = currentUser.role !== 'SUPER_ADMIN';
     const stampedPo: PurchaseOrder = {
       ...stampedPoBase,
       poStage: 'PO',
-      poIssuedByPurchasing: true,
-      poIssuedAt: stampedPoBase.poIssuedAt || nowIso,
-      poIssuedById: stampedPoBase.poIssuedById || currentUser.id,
-      poIssuedByName: stampedPoBase.poIssuedByName || currentUser.name,
+      poIssuedByPurchasing: isRealPurchasingSign ? true : stampedPoBase.poIssuedByPurchasing,
+      poIssuedAt: stampedPoBase.poIssuedAt || (isRealPurchasingSign ? nowIso : undefined),
+      poIssuedById: stampedPoBase.poIssuedById || (isRealPurchasingSign ? currentUser.id : undefined),
+      poIssuedByName:
+        stampedPoBase.poIssuedByName || (isRealPurchasingSign ? currentUser.name : undefined),
       poIssuedBySignatureUrl:
-        stampedPoBase.poIssuedBySignatureUrl || currentUser.signatureUrl,
-      purchasingChecklistConfirmedAt: nowIso,
+        stampedPoBase.poIssuedBySignatureUrl ||
+        (isRealPurchasingSign ? currentUser.signatureUrl : undefined),
+      purchasingChecklistConfirmedAt: isRealPurchasingSign
+        ? nowIso
+        : stampedPoBase.purchasingChecklistConfirmedAt,
     };
     const stampedPos = res.purchaseOrders.map((p) => (p.id === poId ? stampedPo : p));
 
@@ -6633,29 +6655,36 @@ export default function App() {
 
     const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
     const existingPr = synced.paymentRequests.find((r) => r.id === requestId);
-    if (existingPr?.directorApproval) {
+    if (existingPr?.requesterSignature) {
       return {
         ok: false,
-        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
+        error: 'Ô NGƯỜI LẬP / PURCHASING trên Phiếu ĐNTT đã có chữ ký xác nhận.',
       };
     }
     const preLinkedPo = existingPr
       ? synced.purchaseOrders.find((p) => p.id === existingPr.poId)
       : undefined;
-    if (preLinkedPo && !isPoUnlockedForDntt(preLinkedPo)) {
+    if (preLinkedPo && !existingPr?.directorApproval && !isPoUnlockedForDntt(preLinkedPo)) {
       return {
         ok: false,
         error:
           '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
       };
     }
-    const res = completePaymentRequest(
-      synced.paymentRequests,
-      currentUser,
-      requestId,
-      undefined,
-      synced.purchaseOrders
-    );
+    const res =
+      existingPr && (existingPr.directorApproval || existingPr.status === 'PAID')
+        ? {
+            ok: true,
+            paymentRequest: existingPr,
+            paymentRequests: synced.paymentRequests,
+          }
+        : completePaymentRequest(
+            synced.paymentRequests,
+            currentUser,
+            requestId,
+            undefined,
+            synced.purchaseOrders
+          );
     if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
       return { ok: false, error: res.error };
     }
@@ -6743,22 +6772,17 @@ export default function App() {
 
     const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
     if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
-    if (existingPr.directorApproval) {
+    if (tier === 'DIRECTOR' && existingPr.directorApproval) {
       return {
         ok: false,
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED).',
       };
     }
     if (tier === 'ACCOUNTANT') {
-      if (existingPr.status === 'PAID') {
-        return { ok: false, error: 'Phiếu ĐNTT đã thanh toán.' };
-      }
-      if (!canAccountantSignDnttNow(existingPr, currentUser)) {
+      if (existingPr.accountantApproval || existingPr.accountantApprovedForPrint) {
         return {
           ok: false,
-          error: !isDnttPurchasingSigned(existingPr)
-            ? 'Purchasing cần bấm "✓ Purchasing Ký & Gửi Kế toán" trước khi Kế toán ký xác nhận ĐNTT.'
-            : 'Phòng Kế toán đã ký xác nhận Phiếu ĐNTT này.',
+          error: 'Phòng Kế toán đã ký xác nhận Phiếu ĐNTT này.',
         };
       }
     }
