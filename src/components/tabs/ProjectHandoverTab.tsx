@@ -312,6 +312,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const isBonusSettled = isProjectBonusSettled(project);
+  const isProjectClosingOrSettled = project.stage === 'COMPLETED' || isBonusSettled;
   const canSeeFullTeamBonus = canViewFullTeamBonusTable(currentUser, project);
   const verifiedMemberIds = getVerifiedProjectMemberIds(project, users);
   const isProjectMemberOrDeparted =
@@ -319,8 +320,10 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
     (project.memberHandovers ?? []).some((h) => h.outgoingUserId === currentUser.id);
   const canSeeTransparencyPool =
     isSuperAdmin ||
-    (isBonusSettled &&
-      (currentUser.role === 'ACCOUNTANT' || isProjectMemberOrDeparted));
+    (isProjectClosingOrSettled &&
+      (currentUser.role === 'ACCOUNTANT' ||
+        currentUser.role === 'PROJECT_DIRECTOR' ||
+        isProjectMemberOrDeparted));
   const isAccountantHiddenRunningBonus =
     currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
   const resolvedBonusSettlement =
@@ -330,6 +333,63 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const projectFinancials = calculateProjectFinancials(project);
   const bonusSummary = calculateBonusDistribution(project, users);
   const personalBonus = getPersonalBonusForUser(bonusSummary, project, currentUser);
+
+  const [directorFinalLockInfo, setDirectorFinalLockInfo] = useState<{
+    approvedBy: string;
+    approvedAt: string;
+  } | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(`nikkoh_bonus_director_lock_${project.id}`);
+      return raw ? (JSON.parse(raw) as { approvedBy: string; approvedAt: string }) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [directorLockSaving, setDirectorLockSaving] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(`nikkoh_bonus_director_lock_${project.id}`);
+      setDirectorFinalLockInfo(
+        raw ? (JSON.parse(raw) as { approvedBy: string; approvedAt: string }) : null
+      );
+    } catch {
+      setDirectorFinalLockInfo(null);
+    }
+  }, [project.id]);
+
+  const handleDirectorApproveFinalBonus = async () => {
+    if (!isSuperAdmin) return;
+    if (project.stage !== 'COMPLETED') {
+      if (onOpenProjectClosureModal) {
+        onOpenProjectClosureModal();
+      } else {
+        onCompleteProjectHandover(project.id);
+      }
+      return;
+    }
+    setDirectorLockSaving(true);
+    try {
+      if (onRecalculateBonusSettlement) {
+        await onRecalculateBonusSettlement(project.id);
+      }
+      const lockPayload = {
+        approvedBy: currentUser.name,
+        approvedAt: new Date().toISOString(),
+      };
+      try {
+        window.localStorage.setItem(
+          `nikkoh_bonus_director_lock_${project.id}`,
+          JSON.stringify(lockPayload)
+        );
+      } catch {
+        // ignore storage error
+      }
+      setDirectorFinalLockInfo(lockPayload);
+    } finally {
+      setDirectorLockSaving(false);
+    }
+  };
 
   // Mở khóa chỉnh sửa trực tiếp cho Giám đốc (SUPER_ADMIN) ngay cả khi dự án đã đóng (COMPLETED / PAID)
   const unlockedProjectForDirector: Project =
@@ -1739,13 +1799,293 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </div>
         )}
 
-        {isSupervisor ? (
+        {/* BẢNG MINH BẠCH QUYẾT TOÁN & CÔNG THỨC TÍNH THƯỞNG (MỞ CHO TOÀN ĐỘI NGŨ KHI CHỐT QUYẾT TOÁN / ĐÓNG DỰ ÁN · GIÁM ĐỐC CHỈNH % & PHÊ DUYỆT CHỐT) */}
+        {(isProjectClosingOrSettled || isSuperAdmin) && !isPartner && (
+          <section
+            data-testid="transparent-settlement-bonus-sheet"
+            className="rounded-xl border border-slate-300 bg-white overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <h4 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                  Bảng Minh Bạch Quyết Toán &amp; Công Thức Tính Thưởng Team
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {isProjectClosingOrSettled
+                    ? 'Công khai minh bạch tới toàn bộ đội ngũ dự án (GĐDA, PM, Giám sát, Purchasing, Kế toán).'
+                    : 'Chế độ xem trước Giám đốc · Nhân sự chỉ xem được sau khi Giám đốc phê duyệt chốt quyết toán.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isSuperAdmin && onOpenBonusShareEditor && (
+                  <button
+                    type="button"
+                    data-testid="transparent-sheet-edit-shares-btn"
+                    onClick={onOpenBonusShareEditor}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Chỉnh tỷ lệ % cá nhân</span>
+                  </button>
+                )}
+                {isSuperAdmin ? (
+                  directorFinalLockInfo && isProjectClosingOrSettled ? (
+                    <span
+                      data-testid="director-final-bonus-locked-badge"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-extrabold"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        Giám đốc đã phê duyệt chốt thưởng ({formatDateVN(directorFinalLockInfo.approvedAt.slice(0, 10))})
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="director-approve-final-bonus-btn"
+                      disabled={directorLockSaving}
+                      onClick={() => void handleDirectorApproveFinalBonus()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {directorLockSaving
+                          ? 'Đang chốt...'
+                          : '✅ Giám đốc Phê Duyệt Chốt Thưởng'}
+                      </span>
+                    </button>
+                  )
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {directorFinalLockInfo
+                        ? `Đã khóa số bởi Giám đốc (${formatDateVN(directorFinalLockInfo.approvedAt.slice(0, 10))})`
+                        : 'Bản quyết toán đã chốt'}
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 4 CHỈ SỐ QUYẾT TOÁN CỐT LÕI (CHƯA VAT & SAU THUẾ TNDN) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border-b border-slate-200 bg-white">
+              <div className="p-3.5">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  1. Doanh thu Quyết toán CĐT (Chưa VAT)
+                </p>
+                <p className="text-base font-extrabold text-slate-900 tabular-nums mt-1">
+                  {formatVND(projectFinancials.netRevenue)}
+                </p>
+                <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
+                  Gồm VAT {projectFinancials.clientVatRatePercent}%: {formatVND(projectFinancials.effectiveContractValue)}
+                </p>
+              </div>
+              <div className="p-3.5">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  2. Tổng Chi phí Dự án (Chưa VAT)
+                </p>
+                <p className="text-base font-extrabold text-slate-900 tabular-nums mt-1">
+                  {formatVND(projectFinancials.netEffectiveTotalCost)}
+                </p>
+                <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
+                  Giá vốn: {formatVND(projectFinancials.netDirectConstructionCost)} · QL&amp;TC:{' '}
+                  {formatVND(
+                    projectFinancials.netFinancialCost + projectFinancials.netManagementAndSalesCost
+                  )}
+                </p>
+              </div>
+              <div className="p-3.5">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  3. Thuế TNDN ({projectFinancials.corporateTaxRate}%)
+                </p>
+                <p className="text-base font-extrabold text-slate-900 tabular-nums mt-1">
+                  {formatVND(projectFinancials.corporateTaxAmount)}
+                </p>
+                <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
+                  Trên LN trước thuế (EBT): {formatVND(projectFinancials.profitBeforeTax)}
+                </p>
+              </div>
+              <div className="p-3.5 bg-emerald-50/40">
+                <p className="text-[11px] font-semibold text-emerald-900">
+                  4. Lợi nhuận Ròng Sau Thuế
+                </p>
+                <p
+                  className={`text-base font-extrabold tabular-nums mt-1 ${
+                    projectFinancials.netProfitAfterTax < 0 ? 'text-rose-700' : 'text-emerald-800'
+                  }`}
+                >
+                  {formatVND(projectFinancials.netProfitAfterTax)}
+                </p>
+                <p className="text-[10px] font-bold text-emerald-800 tabular-nums mt-0.5">
+                  Tỷ suất ròng: {projectFinancials.netProfitMargin.toFixed(1)}% (Ngưỡng chuẩn:{' '}
+                  {bonusSummary.profitThresholdPercent}%)
+                </p>
+              </div>
+            </div>
+
+            {/* 5. CÔNG THỨC TÍNH QUỸ THƯỞNG TEAM MINH BẠCH */}
+            <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-extrabold text-slate-900">
+                  5. Công thức tính Quỹ Thưởng Team:
+                </p>
+                {bonusSummary.isRevenueBonusOverride ? (
+                  <p className="text-slate-700 tabular-nums">
+                    Thưởng khuyến khích theo Doanh thu ({bonusSummary.revenueBonusPercent}% ×{' '}
+                    {formatVND(bonusSummary.revenueBonusBaseAmount)}) ={' '}
+                    <strong className="text-slate-950">{formatVND(bonusSummary.bonusPoolAmount)}</strong>
+                  </p>
+                ) : (
+                  <p className="text-slate-700 tabular-nums">
+                    Quỹ chuẩn ({bonusSummary.bonusPoolRate}% × LN ròng ={' '}
+                    <strong>{formatVND(bonusSummary.baseTeamBonusPool)}</strong>)
+                    {bonusSummary.excessTeamBonusPool > 0 && (
+                      <>
+                        {' '}
+                        + Vượt chuẩn ({bonusSummary.excessTeamSharePercent}% phần vượt ngưỡng{' '}
+                        {bonusSummary.profitThresholdPercent}% ={' '}
+                        <strong>{formatVND(bonusSummary.excessTeamBonusPool)}</strong>)
+                      </>
+                    )}{' '}
+                    ={' '}
+                    <strong className="text-slate-950">{formatVND(bonusSummary.bonusPoolAmount)}</strong>
+                  </p>
+                )}
+              </div>
+              <div className="text-left sm:text-right shrink-0 tabular-nums">
+                <p className="text-[11px] font-semibold text-slate-500">Tổng Quỹ Thưởng Team</p>
+                <p className="text-lg font-extrabold text-amber-800">
+                  {formatVND(bonusSummary.bonusPoolAmount)}
+                </p>
+              </div>
+            </div>
+
+            {/* 6. BẢNG PHÂN BỔ THƯỞNG TỪNG CÁ NHÂN (PC: BẢNG PHẲNG EXCEL · MOBILE: THẺ DỌC) */}
+            <div className="p-0">
+              <div className="px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between text-xs">
+                <span className="font-extrabold text-slate-900">
+                  6. Bảng phân bổ thưởng từng cá nhân ({bonusSummary.rows.length} thành viên)
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {isSuperAdmin ? 'Giám đốc có quyền chỉnh % & khóa chốt' : 'Chế độ xem minh bạch'}
+                </span>
+              </div>
+
+              {/* MOBILE CARDS */}
+              <div className="block md:hidden divide-y divide-slate-200 bg-white">
+                {bonusSummary.rows.map((r) => {
+                  const pen = r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
+                  const isMe = r.userId === currentUser.id;
+                  return (
+                    <div
+                      key={`mob-bonus-${r.slotKey}`}
+                      className={`p-3.5 space-y-1.5 text-xs ${isMe ? 'bg-amber-50/50' : 'bg-white'}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="font-extrabold text-slate-900">
+                            {r.userName} {isMe ? '(Bạn)' : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-500">{r.roleLabel}</p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold text-slate-900 tabular-nums">
+                          {r.isDeparted
+                            ? r.departedDecision === 'KEEP_BY_PROGRESS'
+                              ? `Chốt ${r.departedProgressPercent ?? 0}%`
+                              : '0%'
+                            : `${r.sharePercentOfPool}%`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] tabular-nums">
+                        <div>
+                          <span className="text-slate-500 block">Thưởng gốc</span>
+                          <span className="font-bold text-slate-800">{formatVND(r.grossBonus)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Phạt / TNCN</span>
+                          <span className="font-semibold text-rose-700">
+                            -{formatVND(pen + r.tncnAmount)}
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-slate-500 block">Thực nhận</span>
+                          <span className="font-extrabold text-amber-800">{formatVND(r.netBonus)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* PC FLAT EXCEL TABLE */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs text-slate-900 bg-white">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-300 text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                      <th className="py-2.5 px-3 border-r border-slate-200">Vai trò</th>
+                      <th className="py-2.5 px-3 border-r border-slate-200">Thành viên</th>
+                      <th className="py-2.5 px-3 border-r border-slate-200 text-right">Tỷ lệ (%)</th>
+                      <th className="py-2.5 px-3 border-r border-slate-200 text-right">Thưởng gốc</th>
+                      <th className="py-2.5 px-3 border-r border-slate-200 text-right">Khấu trừ phạt</th>
+                      <th className="py-2.5 px-3 border-r border-slate-200 text-right">Thuế TNCN</th>
+                      <th className="py-2.5 px-3 text-right">Thực nhận (Net)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {bonusSummary.rows.map((r) => {
+                      const pen = r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
+                      const isMe = r.userId === currentUser.id;
+                      return (
+                        <tr
+                          key={`sheet-bonus-${r.slotKey}`}
+                          className={isMe ? 'bg-amber-50/50 font-semibold' : 'hover:bg-slate-50'}
+                        >
+                          <td className="py-2.5 px-3 border-r border-slate-200 font-bold text-slate-900">
+                            {r.roleLabel}
+                          </td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-slate-800">
+                            {r.userName}
+                            {isMe && (
+                              <span className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                Bạn
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums font-bold text-slate-900">
+                            {r.isDeparted
+                              ? r.departedDecision === 'KEEP_BY_PROGRESS'
+                                ? `Chốt ${r.departedProgressPercent ?? 0}%`
+                                : '0%'
+                              : `${r.sharePercentOfPool}%`}
+                          </td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums text-slate-800">
+                            {formatVND(r.grossBonus)}
+                          </td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums text-rose-700">
+                            {pen > 0 ? `-${formatVND(pen)}` : '0 ₫'}
+                          </td>
+                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums text-slate-600">
+                            -{formatVND(r.tncnAmount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right tabular-nums font-extrabold text-amber-800">
+                            {formatVND(r.netBonus)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {isSupervisor && !isProjectClosingOrSettled ? (
           <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-2.5 text-xs text-slate-700">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              {project.stage === 'COMPLETED'
-                ? `Công trình đã hoàn tất nghiệm thu bàn giao và đóng dự án ngày ${formatDateVN(project.completedDate)}.`
-                : 'Giám sát tiếp tục hoàn thiện các biên bản nghiệm thu vật tư / hạng mục và khắc phục tồn tại (nếu có) trước khi bàn giao.'}
+              Giám sát tiếp tục hoàn thiện các biên bản nghiệm thu vật tư / hạng mục và khắc phục tồn tại (nếu có) trước khi bàn giao. Bảng minh bạch quyết toán &amp; thưởng sẽ tự động mở khi dự án chốt quyết toán.
             </span>
           </div>
         ) : !isBonusSettled && !isSuperAdmin ? (

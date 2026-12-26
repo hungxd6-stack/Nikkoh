@@ -49,6 +49,129 @@ import {
 import { InteractiveGanttChart } from './InteractiveGanttChart';
 import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { updateDuAnDirect } from '../../services/nikkohStore';
+
+type SiteIssueCategoryKey =
+  | 'CHO_CDT'
+  | 'THIEU_NHAN_CONG'
+  | 'CHAM_VAT_TU'
+  | 'SAI_KHAC_BAN_VE';
+
+interface SiteIssueCardRecord {
+  id: string;
+  category: SiteIssueCategoryKey;
+  categoryLabel: string;
+  note: string;
+  photoUrls?: string[];
+  reportedById: string;
+  reportedByName: string;
+  reportedAt: string;
+  status: 'OPEN' | 'RESOLVED';
+  resolvedByName?: string;
+  resolvedAt?: string;
+}
+
+const SITE_ISSUE_CATEGORIES: Array<{ key: SiteIssueCategoryKey; label: string }> = [
+  { key: 'CHO_CDT', label: 'Chờ CĐT' },
+  { key: 'THIEU_NHAN_CONG', label: 'Thiếu nhân công' },
+  { key: 'CHAM_VAT_TU', label: 'Chậm vật tư' },
+  { key: 'SAI_KHAC_BAN_VE', label: 'Sai khác bản vẽ' },
+];
+
+const MAX_COMPRESSED_PHOTO_BYTES = 480 * 1024; // Đảm bảo < 500 KB / ảnh
+
+async function compressSitePhotoUnder500Kb(
+  file: File
+): Promise<{ file: File; dataUrl: string; sizeKb: number }> {
+  const readAsDataUrl = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được ảnh'));
+      reader.readAsDataURL(blob);
+    });
+
+  if (!file.type.startsWith('image/')) {
+    const dataUrl = await readAsDataUrl(file);
+    return { file, dataUrl, sizeKb: Math.max(1, Math.round(file.size / 1024)) };
+  }
+
+  const originalDataUrl = await readAsDataUrl(file);
+  if (file.size <= MAX_COMPRESSED_PHOTO_BYTES) {
+    return {
+      file,
+      dataUrl: originalDataUrl,
+      sizeKb: Math.max(1, Math.round(file.size / 1024)),
+    };
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Không tải được ảnh để nén'));
+    el.src = originalDataUrl;
+  });
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      file,
+      dataUrl: originalDataUrl,
+      sizeKb: Math.max(1, Math.round(file.size / 1024)),
+    };
+  }
+
+  let maxDim = 1440;
+  let quality = 0.82;
+  let bestBlob: Blob | null = null;
+
+  for (let attempt = 0; attempt < 7; attempt++) {
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round((img.width || 1) * scale));
+    const targetH = Math.max(1, Math.round((img.height || 1) * scale));
+    canvas.width = targetW;
+    canvas.height = targetH;
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+    );
+    if (blob) {
+      bestBlob = blob;
+      if (blob.size <= MAX_COMPRESSED_PHOTO_BYTES) {
+        break;
+      }
+    }
+    if (quality > 0.52) {
+      quality = Math.max(0.45, quality - 0.12);
+    } else {
+      maxDim = Math.max(720, Math.round(maxDim * 0.78));
+    }
+  }
+
+  if (!bestBlob) {
+    return {
+      file,
+      dataUrl: originalDataUrl,
+      sizeKb: Math.max(1, Math.round(file.size / 1024)),
+    };
+  }
+
+  const baseName = file.name.replace(/\.[^.]+$/, '') || 'site_photo';
+  const compressedFile = new File([bestBlob], `${baseName}.jpg`, {
+    type: 'image/jpeg',
+    lastModified: Date.now(),
+  });
+  const compressedUrl = await readAsDataUrl(bestBlob);
+  return {
+    file: compressedFile,
+    dataUrl: compressedUrl,
+    sizeKb: Math.max(1, Math.round(bestBlob.size / 1024)),
+  };
+}
 
 interface ProjectScheduleTabProps {
   project: Project;
@@ -253,6 +376,298 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
     if (dateCmp !== 0) return dateCmp;
     return String(b.createdAt ?? b.id ?? '').localeCompare(String(a.createdAt ?? a.id ?? ''));
   });
+
+  // =========================================================================
+  // BÁO CÁO CUỐI NGÀY 30 GIÂY & VƯỚNG MẮC HIỆN TRƯỜNG (MOBILE-FIRST)
+  // =========================================================================
+  const plannedProgressForQuickReport = useMemo(() => {
+    if ((project.scheduleTasks ?? []).length > 0 && summary.avgPlannedProgress > 0) {
+      return Math.min(100, Math.max(0, Math.round(summary.avgPlannedProgress)));
+    }
+    const startDay = parseIsoDayUtcLocal(project.startDate);
+    const endDay = parseIsoDayUtcLocal(project.endDate);
+    const todayDay = parseIsoDayUtcLocal(todayStr);
+    if (startDay !== null && endDay !== null && todayDay !== null && endDay > startDay) {
+      if (todayDay <= startDay) return 0;
+      if (todayDay >= endDay) return 100;
+      return Math.round(((todayDay - startDay) / (endDay - startDay)) * 100);
+    }
+    return 0;
+  }, [project.scheduleTasks, summary.avgPlannedProgress, project.startDate, project.endDate, todayStr]);
+
+  const latestReportTomorrowLines = useMemo(() => {
+    const latest = sortedDailyReports[0];
+    if (!latest) return '';
+    const lines = (latest.tomorrowWorkContent ?? [])
+      .map((l) => String(l || '').trim())
+      .filter(Boolean);
+    return lines.join('\n');
+  }, [sortedDailyReports]);
+
+  const defaultActualProgressForQuick = useMemo(() => {
+    if (sortedDailyReports[0] && typeof sortedDailyReports[0].actualProgressPercent === 'number') {
+      return Math.min(100, Math.max(0, Math.round(sortedDailyReports[0].actualProgressPercent)));
+    }
+    return Math.min(100, Math.max(0, Math.round(summary.avgActualProgress || 0)));
+  }, [sortedDailyReports, summary.avgActualProgress]);
+
+  const isFieldReporterRole =
+    currentUser.role === 'SITE_SUPERVISOR' || currentUser.role === 'PM';
+  const [quickReportOpen, setQuickReportOpen] = useState<boolean>(
+    currentUser.role === 'SITE_SUPERVISOR' || currentUser.role === 'PM'
+  );
+  const [quickActualPct, setQuickActualPct] = useState<number>(defaultActualProgressForQuick);
+  const [quickTodayDone, setQuickTodayDone] = useState<string>(latestReportTomorrowLines);
+  const [quickTomorrowPlan, setQuickTomorrowPlan] = useState<string>('');
+  const [quickTomorrowWorkers, setQuickTomorrowWorkers] = useState<number>(8);
+  const [quickPhotos, setQuickPhotos] = useState<
+    Array<{ id: string; url: string; sizeKb: number; name: string }>
+  >([]);
+  const [quickPhotoCompressing, setQuickPhotoCompressing] = useState<boolean>(false);
+  const [quickIssueEnabled, setQuickIssueEnabled] = useState<boolean>(false);
+  const [quickIssueCategory, setQuickIssueCategory] =
+    useState<SiteIssueCategoryKey>('CHO_CDT');
+  const [quickIssueNote, setQuickIssueNote] = useState<string>('');
+  const [quickSubmitting, setQuickSubmitting] = useState<boolean>(false);
+  const [quickFeedback, setQuickFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  // Sync defaults when switching project
+  useEffect(() => {
+    setQuickActualPct(defaultActualProgressForQuick);
+    setQuickTodayDone(latestReportTomorrowLines);
+  }, [project.id, defaultActualProgressForQuick, latestReportTomorrowLines]);
+
+  // Site Issue Cards (persisted in localStorage + project.sampleHeader._siteIssueCards)
+  const loadMergedSiteIssues = (): SiteIssueCardRecord[] => {
+    const map = new Map<string, SiteIssueCardRecord>();
+    const fromHeader = (
+      project.sampleHeader as { _siteIssueCards?: SiteIssueCardRecord[] } | undefined
+    )?._siteIssueCards;
+    if (Array.isArray(fromHeader)) {
+      for (const item of fromHeader) {
+        if (item?.id) map.set(item.id, item);
+      }
+    }
+    try {
+      const raw = window.localStorage.getItem(`nikkoh_site_issues_${project.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SiteIssueCardRecord[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item?.id) map.set(item.id, item);
+          }
+        }
+      }
+    } catch {
+      // ignore storage read error
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.reportedAt || '').localeCompare(String(a.reportedAt || ''))
+    );
+  };
+
+  const [siteIssues, setSiteIssues] = useState<SiteIssueCardRecord[]>(loadMergedSiteIssues);
+  useEffect(() => {
+    setSiteIssues(loadMergedSiteIssues());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, project.sampleHeader]);
+
+  const persistSiteIssues = async (nextIssues: SiteIssueCardRecord[]) => {
+    setSiteIssues(nextIssues);
+    try {
+      window.localStorage.setItem(
+        `nikkoh_site_issues_${project.id}`,
+        JSON.stringify(nextIssues)
+      );
+      window.dispatchEvent(
+        new CustomEvent('nikkoh:site-issues-updated', {
+          detail: { projectId: project.id },
+        })
+      );
+    } catch {
+      // ignore storage write error
+    }
+    try {
+      const mergedSampleHeader = {
+        ...(project.sampleHeader ?? {}),
+        _siteIssueCards: nextIssues,
+      };
+      await updateDuAnDirect({
+        ...project,
+        sampleHeader: mergedSampleHeader as Project['sampleHeader'],
+      });
+    } catch {
+      // ignore offline supabase write error
+    }
+  };
+
+  const openSiteIssuesList = useMemo(
+    () => siteIssues.filter((i) => i.status === 'OPEN'),
+    [siteIssues]
+  );
+  const resolvedSiteIssuesList = useMemo(
+    () => siteIssues.filter((i) => i.status === 'RESOLVED'),
+    [siteIssues]
+  );
+
+  const quickDelayGapPct = Math.max(0, plannedProgressForQuickReport - quickActualPct);
+  const isQuickDelayedOver10 = quickDelayGapPct > 10;
+
+  const handleQuickPhotoFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setQuickPhotoCompressing(true);
+    setQuickFeedback(null);
+    try {
+      const nextItems: Array<{ id: string; url: string; sizeKb: number; name: string }> = [];
+      for (const file of Array.from(files)) {
+        const compressed = await compressSitePhotoUnder500Kb(file);
+        const uploaded = await uploadFileToNikkohStorage(
+          compressed.file,
+          'progress',
+          project.id
+        );
+        nextItems.push({
+          id: `qp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          url: uploaded.ok && uploaded.publicUrl ? uploaded.publicUrl : compressed.dataUrl,
+          sizeKb: compressed.sizeKb,
+          name: compressed.file.name,
+        });
+      }
+      setQuickPhotos((prev) => [...prev, ...nextItems]);
+    } catch {
+      setQuickFeedback({
+        type: 'err',
+        text: 'Không thể nén/tải ảnh hiện trường. Vui lòng thử lại.',
+      });
+    } finally {
+      setQuickPhotoCompressing(false);
+    }
+  };
+
+  const handleSubmitQuickDailyReport = async () => {
+    const todayLines = quickTodayDone
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const tomorrowLines = quickTomorrowPlan
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (todayLines.length === 0 && tomorrowLines.length === 0 && !quickIssueNote.trim()) {
+      setQuickFeedback({
+        type: 'err',
+        text: 'Vui lòng nhập ít nhất công việc hôm nay hoặc kế hoạch ngày mai.',
+      });
+      return;
+    }
+
+    setQuickSubmitting(true);
+    setQuickFeedback(null);
+    try {
+      const categoryObj =
+        SITE_ISSUE_CATEGORIES.find((c) => c.key === quickIssueCategory) ??
+        SITE_ISSUE_CATEGORIES[0];
+      const issueLines: string[] = [];
+      if (quickIssueEnabled && quickIssueNote.trim()) {
+        issueLines.push(`[${categoryObj.label}] ${quickIssueNote.trim()}`);
+        const newIssue: SiteIssueCardRecord = {
+          id: `iss-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          category: categoryObj.key,
+          categoryLabel: categoryObj.label,
+          note: quickIssueNote.trim(),
+          photoUrls: quickPhotos.map((p) => p.url),
+          reportedById: currentUser.id,
+          reportedByName: currentUser.name,
+          reportedAt: new Date().toISOString(),
+          status: 'OPEN',
+        };
+        await persistSiteIssues([newIssue, ...siteIssues]);
+      }
+
+      const tomorrowDate = addDaysToDateStr(todayStr, 1);
+      const workerCount = Math.max(0, Math.round(Number(quickTomorrowWorkers) || 0));
+      const reportSummaryText =
+        todayLines.join(' · ') ||
+        (issueLines.length > 0 ? issueLines.join(' · ') : 'Cập nhật báo cáo cuối ngày');
+
+      const newReport: DailyProgressReport = {
+        id: `dr-quick-${Date.now()}`,
+        date: todayStr,
+        tomorrowDate,
+        reporterName: currentUser.name,
+        reporterId: currentUser.id,
+        reporterRole: currentUser.role,
+        summary: reportSummaryText,
+        actualProgressPercent: quickActualPct,
+        todayWorkContent: todayLines,
+        tomorrowWorkContent:
+          tomorrowLines.length > 0
+            ? tomorrowLines
+            : [`Dự kiến ngày mai (${workerCount} nhân công)`],
+        manpowerRows:
+          workerCount > 0
+            ? [
+                {
+                  id: `mp-${Date.now()}`,
+                  role: 'Nhân công dự kiến ngày mai',
+                  todayCount: workerCount,
+                  tomorrowCount: workerCount,
+                },
+              ]
+            : [],
+        issues: issueLines,
+        photoUrls: quickPhotos.map((p) => p.url),
+        createdAt: new Date().toISOString(),
+      };
+
+      const res = await handleSaveStructuredDailyReport(project.id, newReport);
+      if (res.ok) {
+        setQuickFeedback({
+          type: 'ok',
+          text:
+            quickIssueEnabled && quickIssueNote.trim()
+              ? `Đã gửi Báo cáo cuối ngày (${quickActualPct}%) & bật đèn đỏ vướng mắc [${categoryObj.label}] trên Ra-đa Giám đốc.`
+              : `Đã gửi Báo cáo cuối ngày (${quickActualPct}%) thành công.`,
+        });
+        setQuickPhotos([]);
+        setQuickTomorrowPlan('');
+        setQuickIssueNote('');
+        setQuickIssueEnabled(false);
+      } else {
+        setQuickFeedback({
+          type: 'err',
+          text: res.error || 'Không thể lưu báo cáo. Vui lòng thử lại.',
+        });
+      }
+    } finally {
+      setQuickSubmitting(false);
+    }
+  };
+
+  const canResolveSiteIssues =
+    !isExternalPartner(currentUser) &&
+    (currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'PROJECT_DIRECTOR' ||
+      currentUser.role === 'PM' ||
+      currentUser.role === 'SITE_SUPERVISOR');
+
+  const handleResolveSiteIssue = async (issueId: string) => {
+    const next = siteIssues.map((iss) =>
+      iss.id === issueId
+        ? {
+            ...iss,
+            status: 'RESOLVED' as const,
+            resolvedByName: currentUser.name,
+            resolvedAt: new Date().toISOString(),
+          }
+        : iss
+    );
+    await persistSiteIssues(next);
+  };
 
   const filteredDailyReports = dailyDateFilter
     ? sortedDailyReports.filter((r) => r.date === dailyDateFilter)
@@ -514,6 +929,357 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* BÁO CÁO CUỐI NGÀY 30 GIÂY & VƯỚNG MẮC HIỆN TRƯỜNG (BASE.VN MOBILE-FIRST) */}
+      {!isPartner && canUpdateProgress && (
+        <section
+          data-testid="quick-daily-report-30s-card"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+        >
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Báo cáo Cuối ngày (30 giây) — {formatDateVN(todayStr)}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Tự điền sẵn kế hoạch từ hôm qua · Tự nén ảnh &lt; 500 KB · Đồng bộ Ra-đa Giám đốc
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {openSiteIssuesList.length > 0 && (
+                <span className="px-2 py-0.5 rounded border border-rose-200 bg-rose-50 text-rose-700 text-[11px] font-bold tabular-nums">
+                  {openSiteIssuesList.length} vướng mắc mở
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setQuickReportOpen((v) => !v)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+              >
+                {quickReportOpen ? 'Thu gọn' : isFieldReporterRole ? 'Mở form 30s' : 'Gửi báo cáo nhanh'}
+              </button>
+            </div>
+          </div>
+
+          {quickReportOpen && (
+            <div className="p-4 space-y-4">
+              {quickFeedback && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-lg border text-xs font-semibold ${
+                    quickFeedback.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  {quickFeedback.text}
+                </div>
+              )}
+
+              {/* 1. THANH KÉO % TIẾN ĐỘ THỰC TẾ SO VỚI KẾ HOẠCH */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor={`quick-actual-pct-${project.id}`}
+                    className="text-xs font-extrabold text-slate-900"
+                  >
+                    1. Tiến độ thực tế hiện trường (%)
+                  </label>
+                  <div className="flex items-center gap-2 text-xs tabular-nums">
+                    <span className="text-slate-500">
+                      Kế hoạch HĐ: <strong className="text-slate-800">{plannedProgressForQuickReport}%</strong>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-extrabold border ${
+                        isQuickDelayedOver10
+                          ? 'bg-rose-50 border-rose-300 text-rose-700'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      }`}
+                    >
+                      Thực tế: {quickActualPct}%
+                    </span>
+                  </div>
+                </div>
+                <input
+                  id={`quick-actual-pct-${project.id}`}
+                  data-testid="quick-report-progress-slider"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={quickActualPct}
+                  onChange={(e) => setQuickActualPct(Number(e.target.value))}
+                  className="w-full h-2.5 rounded-lg accent-slate-900 cursor-pointer"
+                />
+                {isQuickDelayedOver10 && (
+                  <div
+                    data-testid="quick-report-delay-warning"
+                    className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 flex items-center gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span className="tabular-nums">
+                      Cảnh báo đỏ: Đang chậm {quickDelayGapPct}% (&gt; 10%) so với kế hoạch hợp đồng ({plannedProgressForQuickReport}%).
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. HÔM NAY ĐÃ LÀM ĐƯỢC GÌ (AUTO-PREFILL TỪ HÔM QUA) & 3. DỰ KIẾN NGÀY MAI */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`quick-today-done-${project.id}`}
+                      className="text-xs font-extrabold text-slate-900"
+                    >
+                      2. ✅ Hôm nay đã làm được gì
+                    </label>
+                    {latestReportTomorrowLines && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickTodayDone(latestReportTomorrowLines)}
+                        className="text-[11px] font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                      >
+                        Nạp dự kiến hôm qua
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    id={`quick-today-done-${project.id}`}
+                    data-testid="quick-report-today-input"
+                    rows={3}
+                    value={quickTodayDone}
+                    onChange={(e) => setQuickTodayDone(e.target.value)}
+                    placeholder="Tự điền sẵn từ kế hoạch ngày hôm qua — chỉ cần sửa/xác nhận..."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`quick-tomorrow-plan-${project.id}`}
+                      className="text-xs font-extrabold text-slate-900"
+                    >
+                      3. 📅 Dự kiến ngày mai làm gì
+                    </label>
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="font-semibold text-slate-600">Nhân công:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        data-testid="quick-report-workers-input"
+                        value={quickTomorrowWorkers}
+                        onChange={(e) => setQuickTomorrowWorkers(Math.max(0, Number(e.target.value)))}
+                        className="w-16 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-900 tabular-nums text-center"
+                      />
+                    </div>
+                  </div>
+                  <textarea
+                    id={`quick-tomorrow-plan-${project.id}`}
+                    data-testid="quick-report-tomorrow-input"
+                    rows={3}
+                    value={quickTomorrowPlan}
+                    onChange={(e) => setQuickTomorrowPlan(e.target.value)}
+                    placeholder="VD: Đóng vách thạch cao khu B, lắp đèn âm trần hành lang..."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* 4. CHỤP ẢNH HIỆN TRƯỜNG (TỰ NÉN < 500 KB) & 5. BÁO VƯỚNG MẮC */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {/* 4. Ảnh hiện trường */}
+                <div className="rounded-lg border border-slate-200 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900">
+                      4. 📸 Ảnh hiện trường (&lt; 500 KB/ảnh)
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer">
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{quickPhotoCompressing ? 'Đang nén ảnh...' : 'Chụp / Chọn ảnh'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        capture="environment"
+                        disabled={quickPhotoCompressing}
+                        onChange={(e) => {
+                          void handleQuickPhotoFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  {quickPhotos.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {quickPhotos.map((p) => (
+                        <div
+                          key={p.id}
+                          className="relative w-16 h-16 rounded-lg border border-slate-200 overflow-hidden bg-slate-100"
+                        >
+                          <img src={p.url} alt={p.name} className="w-full h-full object-cover" />
+                          <span className="absolute bottom-0 inset-x-0 bg-slate-950/75 text-white text-[9px] font-bold text-center tabular-nums">
+                            {p.sizeKb} KB
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuickPhotos((prev) => prev.filter((item) => item.id !== p.id))
+                            }
+                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center cursor-pointer"
+                            aria-label="Xóa ảnh"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Hỗ trợ chụp trực tiếp bằng camera điện thoại, hệ thống tự nén nhẹ dưới 500 KB.
+                    </p>
+                  )}
+                </div>
+
+                {/* 5. Báo vướng mắc phát sinh */}
+                <div className="rounded-lg border border-slate-200 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900">
+                      5. 🚨 Báo vướng mắc phát sinh
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="quick-report-toggle-issue-btn"
+                      onClick={() => setQuickIssueEnabled((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                        quickIssueEnabled
+                          ? 'bg-rose-600 border-rose-600 text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {quickIssueEnabled ? 'Đang bật báo vướng mắc' : '+ Có vướng mắc'}
+                    </button>
+                  </div>
+
+                  {quickIssueEnabled ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {SITE_ISSUE_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat.key}
+                            type="button"
+                            onClick={() => setQuickIssueCategory(cat.key)}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer ${
+                              quickIssueCategory === cat.key
+                                ? 'bg-rose-50 border-rose-400 text-rose-800'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        data-testid="quick-report-issue-note-input"
+                        value={quickIssueNote}
+                        onChange={(e) => setQuickIssueNote(e.target.value)}
+                        placeholder="Mô tả vướng mắc để bật đèn đỏ Ra-đa Giám đốc & PM..."
+                        className="w-full rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Chọn nhóm lỗi (Chờ CĐT / Thiếu nhân công / Chậm vật tư / Sai khác bản vẽ) khi cần hỗ trợ gấp.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="quick-report-submit-btn"
+                  disabled={quickSubmitting || quickPhotoCompressing}
+                  onClick={() => void handleSubmitQuickDailyReport()}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {quickSubmitting ? 'Đang gửi báo cáo...' : 'Gửi Báo cáo cuối ngày (30s)'}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* THẺ VƯỚNG MẮC HIỆN TRƯỜNG (GIỮ ĐÈN ĐỎ TRÊN RA-ĐA CHO ĐẾN KHI BẤM ĐÃ XỬ LÝ XONG) */}
+      {!isPartner && (openSiteIssuesList.length > 0 || resolvedSiteIssuesList.length > 0) && (
+        <section
+          data-testid="site-issues-tracker-panel"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+        >
+          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-extrabold text-slate-900">
+              Vướng mắc Hiện trường đang theo dõi
+            </h3>
+            <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+              Đang mở: <strong className="text-rose-700">{openSiteIssuesList.length}</strong> · Đã xử lý:{' '}
+              <strong className="text-emerald-700">{resolvedSiteIssuesList.length}</strong>
+            </span>
+          </div>
+          <div className="divide-y divide-slate-200">
+            {openSiteIssuesList.map((iss) => (
+              <div
+                key={iss.id}
+                data-testid={`site-issue-open-${iss.id}`}
+                className="px-4 py-3 bg-rose-50/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded border border-rose-300 bg-rose-100 text-rose-800 text-[11px] font-extrabold">
+                      {iss.categoryLabel}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Báo bởi <strong>{iss.reportedByName}</strong> · {formatDateVN(iss.reportedAt.slice(0, 10))}
+                    </span>
+                  </div>
+                  <p className="text-xs font-bold text-slate-900">{iss.note}</p>
+                </div>
+                {canResolveSiteIssues && (
+                  <button
+                    type="button"
+                    data-testid={`resolve-site-issue-btn-${iss.id}`}
+                    onClick={() => void handleResolveSiteIssue(iss.id)}
+                    className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Đã xử lý xong</span>
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {resolvedSiteIssuesList.slice(0, 3).map((iss) => (
+              <div
+                key={iss.id}
+                className="px-4 py-2.5 bg-white flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="font-semibold text-slate-700 truncate">
+                    [{iss.categoryLabel}] {iss.note}
+                  </span>
+                </div>
+                <span className="text-[11px] text-emerald-700 font-semibold shrink-0">
+                  Đã xử lý bởi {iss.resolvedByName || 'Quản lý'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Upload Bar & View Mode Switcher */}
