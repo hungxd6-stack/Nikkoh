@@ -2112,6 +2112,173 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const liquidationUploadInputRef = useRef<HTMLInputElement | null>(null);
   const [bankReceiptLedger, setBankReceiptLedger] = useState<BankReceiptLedgerRecord[]>([]);
 
+  // Word/Excel-style Free-Edit Controller for PO & Contract inside UnifiedPoWorkspaceModal
+  const canFreeEditForms =
+    currentUser.role === 'PURCHASING' ||
+    currentUser.role === 'ACCOUNTANT' ||
+    currentUser.role === 'SUPER_ADMIN';
+  const [poContractFreeEditActive, setPoContractFreeEditActive] = useState(false);
+  const poContractFreeEditKey = `nikkoh_po_contract_free_edit_v1:${project.id}:${workspacePo?.id ?? 'draft'}`;
+  const poContractFreeEditMapRef = useRef<Record<string, { origText: string; newText: string }>>({});
+  const [poContractFreeEditCount, setPoContractFreeEditCount] = useState(0);
+
+  useEffect(() => {
+    if (!workspaceOpen) {
+      setPoContractFreeEditActive(false);
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(poContractFreeEditKey);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, { origText: string; newText: string }>) : {};
+      poContractFreeEditMapRef.current = parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      poContractFreeEditMapRef.current = {};
+    }
+    setPoContractFreeEditCount(Object.keys(poContractFreeEditMapRef.current).length);
+  }, [workspaceOpen, poContractFreeEditKey]);
+
+  useEffect(() => {
+    if (!workspaceOpen || !canFreeEditForms) return;
+    const FREE_TAGS = new Set([
+      'H1', 'H2', 'H3', 'H4', 'H5', 'P', 'SPAN', 'DIV',
+      'TH', 'TD', 'LI', 'STRONG', 'EM', 'B', 'I', 'U', 'SMALL', 'LABEL',
+    ]);
+
+    const getPath = (root: HTMLElement, el: HTMLElement): string => {
+      const parts: string[] = [];
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== root) {
+        const parent: HTMLElement | null = cur.parentElement;
+        if (!parent) break;
+        const siblings = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName);
+        parts.push(`${cur.tagName}:${siblings.indexOf(cur)}`);
+        cur = parent;
+      }
+      return parts.reverse().join('/');
+    };
+
+    const getLeaves = (root: HTMLElement): HTMLElement[] => {
+      const out: HTMLElement[] = [];
+      for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
+        if (!FREE_TAGS.has(el.tagName)) continue;
+        if (el.children.length > 0) continue;
+        if (!(el.textContent || '').trim()) continue;
+        if (
+          el.closest(
+            'button, input, textarea, select, .no-print, [data-no-free-edit], [data-testid="dntt-pdf-sheet"], [data-testid="po-contract-free-edit-bar"]'
+          )
+        ) {
+          continue;
+        }
+        out.push(el);
+      }
+      return out;
+    };
+
+    const persistMap = (map: Record<string, { origText: string; newText: string }>) => {
+      poContractFreeEditMapRef.current = map;
+      setPoContractFreeEditCount(Object.keys(map).length);
+      try {
+        if (Object.keys(map).length === 0) {
+          window.localStorage.removeItem(poContractFreeEditKey);
+        } else {
+          window.localStorage.setItem(poContractFreeEditKey, JSON.stringify(map));
+        }
+      } catch {
+        // ignore quota error
+      }
+    };
+
+    const syncDom = () => {
+      const modalRoot = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+      if (!modalRoot) return;
+      const leaves = getLeaves(modalRoot);
+      const savedMap = poContractFreeEditMapRef.current;
+
+      for (const el of leaves) {
+        const key = getPath(modalRoot, el);
+        if (el.dataset.feOrigText === undefined) {
+          el.dataset.feOrigText = el.textContent ?? '';
+        }
+        const saved = savedMap[key];
+        if (
+          saved &&
+          (el.textContent === saved.origText || el.dataset.feOrigText === saved.origText) &&
+          el.textContent !== saved.newText
+        ) {
+          el.textContent = saved.newText;
+        }
+        if (poContractFreeEditActive) {
+          if (el.getAttribute('contenteditable') !== 'true') {
+            el.setAttribute('contenteditable', 'true');
+            el.setAttribute('spellcheck', 'false');
+            el.classList.add('nikkoh-fe-doc-leaf');
+          }
+          if (el.dataset.feBound !== '1') {
+            el.dataset.feBound = '1';
+            el.addEventListener('blur', () => {
+              const root = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+              if (!root) return;
+              const liveKey = getPath(root, el);
+              const origText = el.dataset.feOrigText ?? '';
+              const newText = el.textContent ?? '';
+              const nextMap = { ...poContractFreeEditMapRef.current };
+              if (newText !== origText) {
+                nextMap[liveKey] = { origText, newText };
+              } else {
+                delete nextMap[liveKey];
+              }
+              persistMap(nextMap);
+            });
+          }
+        } else if (el.getAttribute('contenteditable') === 'true') {
+          el.removeAttribute('contenteditable');
+          el.classList.remove('nikkoh-fe-doc-leaf');
+        }
+      }
+    };
+
+    const flushAll = () => {
+      const modalRoot = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+      if (!modalRoot) return;
+      const nextMap = { ...poContractFreeEditMapRef.current };
+      for (const el of getLeaves(modalRoot)) {
+        const key = getPath(modalRoot, el);
+        const origText = el.dataset.feOrigText ?? (el.textContent ?? '');
+        const newText = el.textContent ?? '';
+        if (newText !== origText) {
+          nextMap[key] = { origText, newText };
+        }
+      }
+      persistMap(nextMap);
+    };
+
+    const onCaptureClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('[data-testid="unified-save-btn"]')) {
+        flushAll();
+      }
+    };
+
+    const timer = window.setTimeout(syncDom, 80);
+    const modalRoot = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+    const observer = modalRoot
+      ? new MutationObserver(() => {
+          window.setTimeout(syncDom, 30);
+        })
+      : null;
+    if (observer && modalRoot) {
+      observer.observe(modalRoot, { childList: true, subtree: true });
+    }
+    document.addEventListener('click', onCaptureClick, true);
+
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+      document.removeEventListener('click', onCaptureClick, true);
+    };
+  }, [workspaceOpen, canFreeEditForms, poContractFreeEditActive, poContractFreeEditKey]);
+
   useEffect(() => {
     let active = true;
     try {
@@ -7152,6 +7319,122 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       )}
 
       {/* CỬA SỔ HỒ SƠ 3-TRONG-1 DUY NHẤT: ① ĐƠN ĐẶT HÀNG (PO) | ② HỢP ĐỒNG | ③ PHIẾU ĐNTT */}
+      {workspaceOpen && canFreeEditForms && (
+        <>
+          <style>{`
+            @media screen {
+              .nikkoh-fe-doc-leaf {
+                outline: 1px dashed rgba(37, 99, 235, 0.45);
+                outline-offset: 1px;
+                border-radius: 3px;
+                cursor: text;
+              }
+              .nikkoh-fe-doc-leaf:hover {
+                background-color: rgba(219, 234, 254, 0.45);
+              }
+              .nikkoh-fe-doc-leaf:focus {
+                outline: 2px solid #2563eb;
+                background-color: rgba(239, 246, 255, 0.85);
+              }
+            }
+            @media print {
+              .nikkoh-fe-doc-leaf { outline: none !important; background: transparent !important; }
+            }
+          `}</style>
+          <div
+            data-testid="po-contract-free-edit-bar"
+            className="no-print fixed bottom-4 right-4 z-[95] flex items-center gap-1.5 rounded-2xl bg-slate-900/95 border border-slate-700 shadow-2xl px-2.5 py-2 text-xs text-white"
+          >
+            <button
+              type="button"
+              data-testid="po-contract-free-edit-toggle-btn"
+              onClick={() => setPoContractFreeEditActive((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl font-extrabold cursor-pointer whitespace-nowrap transition-colors ${
+                poContractFreeEditActive
+                  ? 'bg-blue-500 text-white hover:bg-blue-400'
+                  : 'bg-white/10 text-sky-200 hover:bg-white/20'
+              }`}
+            >
+              {poContractFreeEditActive ? '✅ Đang sửa tự do PO/HĐ' : '✏️ Sửa tự do PO / HĐ (Word/Excel)'}
+            </button>
+            {poContractFreeEditActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  const modalRoot = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+                  if (modalRoot) {
+                    const activeEl = document.activeElement as HTMLElement | null;
+                    if (activeEl && modalRoot.contains(activeEl)) activeEl.blur();
+                    const nextMap = { ...poContractFreeEditMapRef.current };
+                    for (const el of Array.from(modalRoot.querySelectorAll<HTMLElement>('[contenteditable="true"]'))) {
+                      const origText = el.dataset.feOrigText ?? '';
+                      const newText = el.textContent ?? '';
+                      const parts: string[] = [];
+                      let cur: HTMLElement | null = el;
+                      while (cur && cur !== modalRoot) {
+                        const parent: HTMLElement | null = cur.parentElement;
+                        if (!parent) break;
+                        const siblings = Array.from(parent.children).filter((c) => c.tagName === cur!.tagName);
+                        parts.push(`${cur.tagName}:${siblings.indexOf(cur)}`);
+                        cur = parent;
+                      }
+                      const key = parts.reverse().join('/');
+                      if (newText !== origText) {
+                        nextMap[key] = { origText, newText };
+                      } else {
+                        delete nextMap[key];
+                      }
+                    }
+                    poContractFreeEditMapRef.current = nextMap;
+                    setPoContractFreeEditCount(Object.keys(nextMap).length);
+                    try {
+                      if (Object.keys(nextMap).length === 0) {
+                        window.localStorage.removeItem(poContractFreeEditKey);
+                      } else {
+                        window.localStorage.setItem(poContractFreeEditKey, JSON.stringify(nextMap));
+                      }
+                    } catch {
+                      // ignore quota error
+                    }
+                  }
+                  setPoContractFreeEditActive(false);
+                  setFeedback({ type: 'ok', text: 'Đã lưu toàn bộ nội dung sửa tự do trên PO / Hợp đồng.' });
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold cursor-pointer whitespace-nowrap"
+              >
+                💾 Lưu bản sửa
+              </button>
+            )}
+            {poContractFreeEditCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const modalRoot = document.querySelector<HTMLElement>('[data-testid="unified-po-workspace-modal"]');
+                  if (modalRoot) {
+                    for (const el of Array.from(modalRoot.querySelectorAll<HTMLElement>('[data-fe-orig-text]'))) {
+                      if (el.dataset.feOrigText !== undefined) {
+                        el.textContent = el.dataset.feOrigText;
+                      }
+                    }
+                  }
+                  poContractFreeEditMapRef.current = {};
+                  setPoContractFreeEditCount(0);
+                  setPoContractFreeEditActive(false);
+                  try {
+                    window.localStorage.removeItem(poContractFreeEditKey);
+                  } catch {
+                    // ignore
+                  }
+                  setFeedback({ type: 'ok', text: 'Đã khôi phục văn bản gốc của PO / Hợp đồng.' });
+                }}
+                className="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-bold cursor-pointer whitespace-nowrap"
+              >
+                ↩ Gốc
+              </button>
+            )}
+          </div>
+        </>
+      )}
       {workspaceOpen && (
         <UnifiedPoWorkspaceModal
           key={workspaceSessionId}
@@ -8169,13 +8452,25 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 {/* Summary KPI Strip */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
                   <div className="rounded-xl bg-white border border-slate-200 p-2.5">
-                    <p className="text-[10px] font-bold text-slate-500">Giá trị HĐ gốc</p>
+                    <p
+                      contentEditable={canFreeEditForms}
+                      suppressContentEditableWarning
+                      className="text-[10px] font-bold text-slate-500 outline-none focus:ring-1 focus:ring-blue-400 rounded px-0.5"
+                    >
+                      Giá trị HĐ gốc
+                    </p>
                     <p className="font-black text-slate-900 tabular-nums mt-0.5">
                       {formatVND(liquidationDraft.contractTotalAmount)}
                     </p>
                   </div>
                   <div className="rounded-xl bg-white border border-blue-200 p-2.5">
-                    <p className="text-[10px] font-bold text-blue-700">Giá trị Quyết toán thực tế</p>
+                    <p
+                      contentEditable={canFreeEditForms}
+                      suppressContentEditableWarning
+                      className="text-[10px] font-bold text-blue-700 outline-none focus:ring-1 focus:ring-blue-400 rounded px-0.5"
+                    >
+                      Giá trị Quyết toán thực tế
+                    </p>
                     <input
                       type="number"
                       value={liquidationDraft.settlementAmount}
@@ -8188,13 +8483,25 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     />
                   </div>
                   <div className="rounded-xl bg-white border border-emerald-200 p-2.5">
-                    <p className="text-[10px] font-bold text-emerald-700">Đã thanh toán các đợt trước</p>
+                    <p
+                      contentEditable={canFreeEditForms}
+                      suppressContentEditableWarning
+                      className="text-[10px] font-bold text-emerald-700 outline-none focus:ring-1 focus:ring-blue-400 rounded px-0.5"
+                    >
+                      Đã thanh toán các đợt trước
+                    </p>
                     <p className="font-black text-emerald-800 tabular-nums mt-0.5">
                       {formatVND(liquidationDraft.paidAmount)}
                     </p>
                   </div>
                   <div className="rounded-xl bg-gradient-to-r from-amber-300 to-yellow-300 border border-amber-400 p-2.5">
-                    <p className="text-[10px] font-extrabold text-amber-950">Còn lại phải thanh toán</p>
+                    <p
+                      contentEditable={canFreeEditForms}
+                      suppressContentEditableWarning
+                      className="text-[10px] font-extrabold text-amber-950 outline-none focus:ring-1 focus:ring-blue-400 rounded px-0.5"
+                    >
+                      Còn lại phải thanh toán
+                    </p>
                     <p className="font-black text-slate-950 tabular-nums mt-0.5">
                       {formatVND(remainingAmount)}
                     </p>
