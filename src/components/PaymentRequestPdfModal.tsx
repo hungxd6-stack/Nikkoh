@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -35,6 +35,10 @@ import {
   canUnlockPostPaymentAdjustment,
 } from '../utils/permissions';
 import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
+import {
+  calculateLockedPoTaxBreakdown,
+  normalizePoTaxRatePercent,
+} from '../utils/poTaxFormula';
 import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { CurrencyInput } from './CurrencyInput';
@@ -128,14 +132,6 @@ function formatSignedNumberPlain(value: number): string {
   return '0';
 }
 
-function normalizeTaxRatePercent(rawRate: number): number {
-  const n = Number(rawRate) || 0;
-  if (n <= 0) return 0;
-  if (n > 100) return n / 100;
-  if (n > 0 && n < 1) return n * 100;
-  return n;
-}
-
 function formatSignedDateTime(iso?: string): string {
   if (!iso) return '';
   const dt = new Date(iso);
@@ -173,6 +169,88 @@ function saveDnttCustomLabels(requestId: string, labels: DnttCustomLabels): void
   if (typeof window === 'undefined' || !requestId) return;
   try {
     window.localStorage.setItem(`${DNTT_CUSTOM_LABELS_PREFIX}${requestId}`, JSON.stringify(labels));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+type FreeEditEntry = { origText: string; newText: string };
+const DNTT_FREE_EDIT_PREFIX = 'nikkoh_dntt_free_edit_v1:';
+const FREE_EDIT_TAGS = new Set([
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'P',
+  'SPAN',
+  'DIV',
+  'TH',
+  'TD',
+  'LI',
+  'STRONG',
+  'EM',
+  'B',
+  'I',
+  'U',
+  'SMALL',
+  'LABEL',
+  'CAPTION',
+  'DT',
+  'DD',
+]);
+
+function getDnttFreeEditPath(root: HTMLElement, el: HTMLElement): string {
+  const parts: string[] = [];
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== root) {
+    const parent: HTMLElement | null = cur.parentElement;
+    if (!parent) break;
+    const sameTagSiblings = Array.from(parent.children).filter(
+      (c) => c.tagName === cur!.tagName
+    );
+    const idx = sameTagSiblings.indexOf(cur);
+    parts.push(`${cur.tagName}:${idx}`);
+    cur = parent;
+  }
+  return parts.reverse().join('/');
+}
+
+function getDnttEditableLeaves(root: HTMLElement): HTMLElement[] {
+  const results: HTMLElement[] = [];
+  const all = root.querySelectorAll<HTMLElement>('*');
+  for (const el of Array.from(all)) {
+    if (!FREE_EDIT_TAGS.has(el.tagName)) continue;
+    if (el.children.length > 0) continue;
+    if (!(el.textContent || '').trim()) continue;
+    if (el.closest('button, input, textarea, select, .no-print, [data-no-free-edit]')) {
+      continue;
+    }
+    results.push(el);
+  }
+  return results;
+}
+
+function loadDnttFreeEditMap(requestId: string): Record<string, FreeEditEntry> {
+  if (typeof window === 'undefined' || !requestId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${DNTT_FREE_EDIT_PREFIX}${requestId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, FreeEditEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDnttFreeEditMap(requestId: string, map: Record<string, FreeEditEntry>): void {
+  if (typeof window === 'undefined' || !requestId) return;
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(`${DNTT_FREE_EDIT_PREFIX}${requestId}`);
+    } else {
+      window.localStorage.setItem(`${DNTT_FREE_EDIT_PREFIX}${requestId}`, JSON.stringify(map));
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -349,6 +427,118 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
         'Thông tin tài khoản nhận thanh toán / Bank Account Details:',
     };
   });
+
+  const canFreeEditDntt =
+    (currentUser.role === 'PURCHASING' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      currentUser.role === 'SUPER_ADMIN') &&
+    !isUnsavedDraft;
+  const dnttSheetRef = useRef<HTMLDivElement | null>(null);
+  const [freeEditActive, setFreeEditActive] = useState(false);
+  const [freeEditCount, setFreeEditCount] = useState<number>(
+    () => Object.keys(loadDnttFreeEditMap(paymentRequest.id)).length
+  );
+  const freeEditMapRef = useRef<Record<string, FreeEditEntry>>(
+    loadDnttFreeEditMap(paymentRequest.id)
+  );
+
+  useEffect(() => {
+    const loaded = loadDnttFreeEditMap(paymentRequest.id);
+    freeEditMapRef.current = loaded;
+    setFreeEditCount(Object.keys(loaded).length);
+  }, [paymentRequest.id]);
+
+  // Replay saved Word/Excel leaf edits onto the sheet without breaking React inputs/stamps
+  useEffect(() => {
+    const root = dnttSheetRef.current;
+    if (!root) return;
+    const savedMap = freeEditMapRef.current;
+    const leaves = getDnttEditableLeaves(root);
+
+    const onBlur = (ev: Event) => {
+      const el = ev.currentTarget as HTMLElement;
+      const key = getDnttFreeEditPath(root, el);
+      const origText = el.dataset.feOrigText ?? '';
+      const newText = el.textContent ?? '';
+      if (newText !== origText) {
+        freeEditMapRef.current = {
+          ...freeEditMapRef.current,
+          [key]: { origText, newText },
+        };
+      } else {
+        const next = { ...freeEditMapRef.current };
+        delete next[key];
+        freeEditMapRef.current = next;
+      }
+      saveDnttFreeEditMap(paymentRequest.id, freeEditMapRef.current);
+      setFreeEditCount(Object.keys(freeEditMapRef.current).length);
+      setInlineDirty(true);
+    };
+
+    for (const el of leaves) {
+      const key = getDnttFreeEditPath(root, el);
+      if (el.dataset.feOrigText === undefined) {
+        el.dataset.feOrigText = el.textContent ?? '';
+      }
+      const saved = savedMap[key];
+      if (
+        saved &&
+        (el.textContent === saved.origText || el.dataset.feOrigText === saved.origText) &&
+        el.textContent !== saved.newText
+      ) {
+        el.textContent = saved.newText;
+      }
+
+      if (freeEditActive && canFreeEditDntt) {
+        el.setAttribute('contenteditable', 'true');
+        el.setAttribute('spellcheck', 'false');
+        el.classList.add('nikkoh-fe-leaf');
+        el.addEventListener('blur', onBlur);
+      } else {
+        el.removeAttribute('contenteditable');
+        el.classList.remove('nikkoh-fe-leaf');
+      }
+    }
+
+    return () => {
+      for (const el of leaves) {
+        el.removeEventListener('blur', onBlur);
+      }
+    };
+  }, [freeEditActive, canFreeEditDntt, paymentRequest.id, dnttLabels]);
+
+  const flushAndSaveDnttFreeEdits = () => {
+    const root = dnttSheetRef.current;
+    if (!root) return;
+    const nextMap = { ...freeEditMapRef.current };
+    for (const el of getDnttEditableLeaves(root)) {
+      const key = getDnttFreeEditPath(root, el);
+      const origText = el.dataset.feOrigText ?? (el.textContent ?? '');
+      const newText = el.textContent ?? '';
+      if (newText !== origText) {
+        nextMap[key] = { origText, newText };
+      }
+    }
+    freeEditMapRef.current = nextMap;
+    saveDnttFreeEditMap(paymentRequest.id, nextMap);
+    setFreeEditCount(Object.keys(nextMap).length);
+  };
+
+  const handleResetDnttFreeEdits = () => {
+    const root = dnttSheetRef.current;
+    if (root) {
+      for (const el of getDnttEditableLeaves(root)) {
+        if (el.dataset.feOrigText !== undefined) {
+          el.textContent = el.dataset.feOrigText;
+        }
+      }
+    }
+    freeEditMapRef.current = {};
+    saveDnttFreeEditMap(paymentRequest.id, {});
+    setFreeEditCount(0);
+    setFreeEditActive(false);
+    setSuccessMsg('Đã khôi phục toàn bộ văn bản gốc trên phiếu ĐNTT.');
+  };
 
   // Editable ĐNTT form fields
   const [projectTitleHeader, setProjectTitleHeader] = useState(
@@ -658,8 +848,33 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       : paymentRequest.actualPaymentAmount;
 
   const laborTncnRate = linkedPo
-    ? normalizeTaxRatePercent(resolveLaborTncnRateForPo(linkedPo))
+    ? normalizePoTaxRatePercent(
+        typeof linkedPo.hdgktgData?.liquidationTncnRate === 'number' &&
+          Number.isFinite(linkedPo.hdgktgData.liquidationTncnRate)
+          ? linkedPo.hdgktgData.liquidationTncnRate
+          : typeof linkedPo.laborTncnTax === 'number' &&
+            linkedPo.laborTncnTax > 0 &&
+            typeof linkedPo.laborTotalNet === 'number' &&
+            linkedPo.laborTotalNet > 0
+          ? Math.round(
+              (linkedPo.laborTncnTax /
+                (linkedPo.laborTotalNet + linkedPo.laborTncnTax)) *
+                100
+            )
+          : resolveLaborTncnRateForPo(linkedPo)
+      )
     : 0;
+
+  const laborLockedBreakdown = useMemo(
+    () =>
+      calculateLockedPoTaxBreakdown({
+        baseAmount: displayedActualAmount,
+        partnerType: 'LABOR',
+        vatRatePercent: 0,
+        tncnRatePercent: laborTncnRate,
+      }),
+    [displayedActualAmount, laborTncnRate]
+  );
 
   const displayedLaborGross = useMemo(() => {
     if (!isLaborContract) return contractTotalAmount;
@@ -671,18 +886,16 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       return paymentRequest.laborGrossAmount;
     }
     if (editMode || showMultiInstallmentTable) {
-      const ratio = Math.max(0.5, (100 - laborTncnRate) / 100);
-      return Math.round(Math.max(0, displayedActualAmount) / ratio);
+      return laborLockedBreakdown.grandTotal;
     }
-    return contractTotalAmount;
+    return laborLockedBreakdown.grandTotal || contractTotalAmount;
   }, [
     isLaborContract,
     paymentRequest.laborGrossAmount,
     contractTotalAmount,
     editMode,
     showMultiInstallmentTable,
-    laborTncnRate,
-    displayedActualAmount,
+    laborLockedBreakdown.grandTotal,
   ]);
 
   const displayedLaborTncn = useMemo(() => {
@@ -695,12 +908,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     ) {
       return paymentRequest.laborTncnTaxAmount;
     }
+    if (editMode || showMultiInstallmentTable) {
+      return laborLockedBreakdown.tncnAmount;
+    }
     return Math.max(0, displayedLaborGross - displayedActualAmount);
   }, [
     isLaborContract,
     paymentRequest.laborTncnTaxAmount,
     editMode,
     isPaid,
+    showMultiInstallmentTable,
+    laborLockedBreakdown.tncnAmount,
     displayedLaborGross,
     displayedActualAmount,
   ]);
@@ -838,6 +1056,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     saveDnttCustomLabels(paymentRequest.id, dnttLabels);
+    flushAndSaveDnttFreeEdits();
     const res = await onSaveDetails(paymentRequest.id, {
       projectTitleHeader,
       basisType,
@@ -870,6 +1089,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     saveDnttCustomLabels(paymentRequest.id, dnttLabels);
+    flushAndSaveDnttFreeEdits();
     if (editMode || inlineDirty) {
       const saveRes = await onSaveDetails(paymentRequest.id, {
         projectTitleHeader,
@@ -1016,6 +1236,34 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {canFreeEditDntt && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="dntt-free-edit-toggle-btn"
+                    onClick={() => {
+                      if (freeEditActive) flushAndSaveDnttFreeEdits();
+                      setFreeEditActive((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer border whitespace-nowrap ${
+                      freeEditActive
+                        ? 'bg-blue-600 text-white border-blue-700'
+                        : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'
+                    }`}
+                  >
+                    <span>{freeEditActive ? '✅ Đang sửa tự do' : '✏️ Sửa tự do (Word/Excel)'}</span>
+                  </button>
+                  {freeEditCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetDnttFreeEdits}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <span>↩ Gốc</span>
+                    </button>
+                  )}
+                </>
+              )}
               {canMutateDntt && !isUnsavedDraft && (
                 <button
                   type="button"
@@ -1130,6 +1378,34 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {canFreeEditDntt && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="dntt-free-edit-toggle-btn"
+                    onClick={() => {
+                      if (freeEditActive) flushAndSaveDnttFreeEdits();
+                      setFreeEditActive((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer border whitespace-nowrap ${
+                      freeEditActive
+                        ? 'bg-blue-500 text-white border-blue-400'
+                        : 'bg-slate-800 text-sky-200 border-slate-600 hover:bg-slate-700'
+                    }`}
+                  >
+                    <span>{freeEditActive ? '✅ Đang sửa tự do' : '✏️ Sửa tự do'}</span>
+                  </button>
+                  {freeEditCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetDnttFreeEdits}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <span>↩ Gốc</span>
+                    </button>
+                  )}
+                </>
+              )}
               {canMutateDntt && !isUnsavedDraft && (
                 <button
                   type="button"
@@ -2058,7 +2334,28 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           <div className="overflow-x-auto print:overflow-visible">
+            <style>{`
+              @media screen {
+                .nikkoh-fe-leaf {
+                  outline: 1px dashed rgba(37, 99, 235, 0.45);
+                  outline-offset: 2px;
+                  border-radius: 3px;
+                  cursor: text;
+                }
+                .nikkoh-fe-leaf:hover {
+                  background-color: rgba(219, 234, 254, 0.45);
+                }
+                .nikkoh-fe-leaf:focus {
+                  outline: 2px solid #2563eb;
+                  background-color: rgba(239, 246, 255, 0.85);
+                }
+              }
+              @media print {
+                .nikkoh-fe-leaf { outline: none !important; background: transparent !important; }
+              }
+            `}</style>
             <div
+              ref={dnttSheetRef}
               data-testid="dntt-pdf-sheet"
               className="nikkoh-contract-doc min-w-[660px] print:min-w-0 bg-white border border-slate-300 shadow-sm p-6 sm:p-10 text-slate-950 print:border-none print:shadow-none print:p-0"
             >
@@ -3090,22 +3387,33 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ?.signatureUrl
                     : undefined);
 
+                const dnttCreatorUser = linkedPo?.createdById
+                  ? users.find((u) => u.id === linkedPo.createdById)
+                  : undefined;
+                const isDirectorOriginatedDntt = Boolean(
+                  dnttCreatorUser?.role === 'SUPER_ADMIN'
+                );
+                // Mở quyền ký đủ vai trò: Purchasing, PM và Kế toán KHÔNG bị khóa nút ký khi Giám đốc đã APPROVED trước
                 const canPurchasingSignBox =
                   !isUnsavedDraft &&
-                  !isPaid &&
                   !isRequesterSigned &&
-                  canSubmitDntt;
+                  currentUser.role === 'PURCHASING';
                 const canPmSignBox =
                   !isUnsavedDraft &&
-                  !isPaid &&
-                  isRequesterSigned &&
                   !isPmSigned &&
                   (currentUser.role === 'PM' || currentUser.role === 'PROJECT_DIRECTOR') &&
                   Boolean(onApproveDnttTier);
-                // Khóa chặt quy trình 4 bước tuần tự: Kế toán chỉ ký sau khi Purchasing đã ký
-                const canAccountantSignBox = canAccountantSignNow;
-                // Khóa chặt quy trình 4 bước tuần tự: Giám đốc CHỈ duyệt sau khi KHÔNG phải DRAFT và Purchasing + Kế toán đã xác nhận
-                const canDirectorSignBox = canDirectorApproveNow;
+                const canAccountantSignBox =
+                  !isUnsavedDraft &&
+                  !isAcctSigned &&
+                  currentUser.role === 'ACCOUNTANT' &&
+                  Boolean(onApproveDnttTier);
+                const canDirectorSignBox =
+                  !isUnsavedDraft &&
+                  !isDirSigned &&
+                  currentUser.role === 'SUPER_ADMIN' &&
+                  Boolean(onApproveDnttTier) &&
+                  (canDirectorApproveNow || isDirectorOriginatedDntt);
 
                 return (
                   <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -3148,7 +3456,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                               }}
                               className="no-print px-2.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
                             >
-                              {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký lập phiếu'}
+                              {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký xác nhận'}
                             </button>
                           ) : (
                             <span className="no-print text-[10.5px] italic text-slate-400">
@@ -3273,8 +3581,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                                 className="w-full px-2.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-sans text-[11px] font-extrabold shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
                               >
                                 {sigActionBusy === 'ACCOUNTANT'
-                                  ? 'Đang xác nhận...'
-                                  : '✅ Xác nhận hồ sơ'}
+                                  ? 'Đang ký...'
+                                  : '✅ Kiểm tra hồ sơ'}
                               </button>
                               {onAccountantReturn && (
                                 <button

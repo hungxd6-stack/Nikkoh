@@ -41,6 +41,10 @@ import {
   isPoSubmittedForApproval,
   resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
+import {
+  calculateLockedPoTaxBreakdown,
+  normalizePoTaxRatePercent,
+} from '../utils/poTaxFormula';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { extractQuotationFromFile } from '../services/quotationOcrService';
@@ -59,14 +63,6 @@ interface EditableLineItem {
 
 function formatNumberPlain(n: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(Number(n) || 0));
-}
-
-function normalizeTaxRatePercent(rawRate: number): number {
-  const n = Number(rawRate) || 0;
-  if (n <= 0) return 0;
-  if (n > 100) return n / 100;
-  if (n > 0 && n < 1) return n * 100;
-  return n;
 }
 
 function formatSignedDateTime(iso?: string): string {
@@ -245,6 +241,20 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
         refText: po.refText || '',
         workScope: po.workScope || '',
         vatPercent: po.partnerType === 'LABOR' ? 0 : po.vatPercent ?? 8,
+        tncnRatePercent:
+          po.partnerType === 'LABOR'
+            ? typeof po.hdgktgData?.liquidationTncnRate === 'number' &&
+              Number.isFinite(po.hdgktgData.liquidationTncnRate)
+              ? normalizePoTaxRatePercent(po.hdgktgData.liquidationTncnRate)
+              : typeof po.laborTncnTax === 'number' &&
+                po.laborTncnTax > 0 &&
+                typeof po.laborTotalNet === 'number' &&
+                po.laborTotalNet > 0
+              ? Math.round(
+                  (po.laborTncnTax / (po.laborTotalNet + po.laborTncnTax)) * 100
+                )
+              : normalizePoTaxRatePercent(resolveLaborTncnRateForPo(po))
+            : 0,
         contractNumber: po.contractNumber || '',
         bankAccountNumber: po.bankAccountNumber || '',
         bankName: po.bankName || '',
@@ -348,6 +358,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
         refText: `Yêu cầu đặt hàng · ${prefillContractor.trade || 'Thầu phụ'}`,
         workScope: prefillContractor.trade || prefillContractor.note || 'Thi công hạng mục theo báo giá',
         vatPercent: vatPct,
+        tncnRatePercent: 0,
         contractNumber: suggestContractNumber(today, 'SUBCONTRACTOR', 'TP', existingPos.length + 1),
         bankAccountNumber: '',
         bankName: '',
@@ -387,6 +398,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
       refText: '',
       workScope: '',
       vatPercent: 8,
+      tncnRatePercent: 0,
       contractNumber: suggestContractNumber(today, 'SUBCONTRACTOR', 'TP', existingPos.length + 1),
       bankAccountNumber: '',
       bankName: '',
@@ -455,27 +467,37 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
 
   const laborTncnPercent = useMemo(() => {
     if (form.partnerType !== 'LABOR') return 0;
+    const explicit = (form as { tncnRatePercent?: number }).tncnRatePercent;
+    if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+      return normalizePoTaxRatePercent(explicit);
+    }
     const rawRate = po
       ? resolveLaborTncnRateForPo({ ...po, preTaxAmount: subtotalPreTax })
       : subtotalPreTax >= 5_000_000
       ? 10
       : 0;
-    return normalizeTaxRatePercent(rawRate);
-  }, [form.partnerType, po, subtotalPreTax]);
+    return normalizePoTaxRatePercent(rawRate);
+  }, [form, po, subtotalPreTax]);
 
   const normalizedVatPercent = useMemo(
-    () => normalizeTaxRatePercent(form.vatPercent),
-    [form.vatPercent]
+    () => (form.partnerType === 'LABOR' ? 0 : normalizePoTaxRatePercent(form.vatPercent)),
+    [form.partnerType, form.vatPercent]
   );
 
-  const taxAmount = useMemo(() => {
-    if (form.partnerType === 'LABOR') {
-      return Math.round((subtotalPreTax * laborTncnPercent) / 100);
-    }
-    return Math.round((subtotalPreTax * normalizedVatPercent) / 100);
-  }, [form.partnerType, normalizedVatPercent, subtotalPreTax, laborTncnPercent]);
+  const taxBreakdown = useMemo(
+    () =>
+      calculateLockedPoTaxBreakdown({
+        baseAmount: subtotalPreTax,
+        partnerType: form.partnerType,
+        vatRatePercent: normalizedVatPercent,
+        tncnRatePercent: laborTncnPercent,
+      }),
+    [subtotalPreTax, form.partnerType, normalizedVatPercent, laborTncnPercent]
+  );
 
-  const grandTotal = subtotalPreTax + taxAmount;
+  const taxAmount = taxBreakdown.taxAmount;
+  const grandTotal = taxBreakdown.grandTotal;
+  const workerPayableBase = taxBreakdown.workerPayableBase;
 
   const isLocked = Boolean(
     (po && po.status === 'CANCELLED') ||
@@ -550,9 +572,9 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
       const next = [...prev.installments];
       const current = { ...next[idx], ...patch };
       if (patch.percent !== undefined && patch.amount === undefined) {
-        current.amount = Math.round((grandTotal * (Number(patch.percent) || 0)) / 100);
-      } else if (patch.amount !== undefined && patch.percent === undefined && grandTotal > 0) {
-        current.percent = Math.round(((Number(patch.amount) || 0) / grandTotal) * 1000) / 10;
+        current.amount = Math.round((workerPayableBase * (Number(patch.percent) || 0)) / 100);
+      } else if (patch.amount !== undefined && patch.percent === undefined && workerPayableBase > 0) {
+        current.percent = Math.round(((Number(patch.amount) || 0) / workerPayableBase) * 1000) / 10;
       }
       next[idx] = current;
       return { ...prev, installments: next };
@@ -571,7 +593,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
             id: `inst-${Date.now()}`,
             label: `Đợt ${prev.installments.length + 1}`,
             percent: remPct,
-            amount: Math.round((grandTotal * remPct) / 100),
+            amount: Math.round((workerPayableBase * remPct) / 100),
             dueCondition: 'Theo tiến độ nghiệm thu',
             isPaid: false,
           },
@@ -592,7 +614,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
       ...prev,
       installments: prev.installments.map((inst) => ({
         ...inst,
-        amount: Math.round((grandTotal * (Number(inst.percent) || 0)) / 100),
+        amount: Math.round((workerPayableBase * (Number(inst.percent) || 0)) / 100),
       })),
     }));
   };
@@ -620,7 +642,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
       const amt =
         Number(inst.amount) > 0
           ? Math.round(Number(inst.amount))
-          : Math.round((grandTotal * pct) / 100);
+          : Math.round((workerPayableBase * pct) / 100);
       return {
         ...inst,
         id: inst.id || `inst-${idx + 1}`,
@@ -654,11 +676,11 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
         quantity: Number(it.quantity) || 1,
         netAmount: Math.round((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0)),
       })),
-      laborTotalNet: form.partnerType === 'LABOR' ? subtotalPreTax : undefined,
-      laborTncnTax: form.partnerType === 'LABOR' ? taxAmount : undefined,
-      laborTotalGross: form.partnerType === 'LABOR' ? grandTotal : undefined,
-      preTaxAmount: subtotalPreTax,
-      vatPercent: form.partnerType === 'LABOR' ? 0 : Number(form.vatPercent) || 0,
+      laborTotalNet: form.partnerType === 'LABOR' ? taxBreakdown.netAmount : undefined,
+      laborTncnTax: form.partnerType === 'LABOR' ? taxBreakdown.tncnAmount : undefined,
+      laborTotalGross: form.partnerType === 'LABOR' ? taxBreakdown.grandTotal : undefined,
+      preTaxAmount: taxBreakdown.netAmount,
+      vatPercent: form.partnerType === 'LABOR' ? 0 : taxBreakdown.vatRatePercent,
       contractNumber:
         form.contractNumber.trim() ||
         suggestContractNumber(form.poDate || todayIso(), form.partnerType, pCode, existingPos.length + 1),
@@ -1190,12 +1212,24 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                 <tr className="font-semibold">
                   <td colSpan={5} className="border border-slate-800 px-2 py-1 text-right">
                     {form.partnerType === 'LABOR' ? (
-                      <span data-testid="po-tncn-rate-label">
-                        Thuế TNCN (
-                        {Number.isInteger(laborTncnPercent)
-                          ? laborTncnPercent
-                          : Number(laborTncnPercent.toFixed(2))}
-                        %):
+                      <span
+                        data-testid="po-tncn-rate-label"
+                        className="inline-flex items-center justify-end gap-1"
+                      >
+                        <span>Thuế TNCN</span>
+                        <select
+                          disabled={isLocked}
+                          value={Math.round(laborTncnPercent)}
+                          onChange={(e) => {
+                            const nextRate = Number(e.target.value) || 0;
+                            setForm((p) => ({ ...p, tncnRatePercent: nextRate }));
+                          }}
+                          className="border border-slate-300 rounded px-1 py-0.5 text-[11px] bg-white tabular-nums print:border-0"
+                        >
+                          <option value={0}>0%</option>
+                          <option value={10}>10%</option>
+                        </select>
+                        <span>:</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center justify-end gap-1">
@@ -1235,7 +1269,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               </tbody>
             </table>
             <p className="text-[11.5px] italic mt-1.5">
-              <strong>Bằng chữ:</strong> {numberToVietnameseWords(grandTotal)}
+              <strong>Bằng chữ:</strong> {taxBreakdown.grandTotalInWords}
             </p>
           </div>
 
@@ -1421,8 +1455,18 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                 : undefined);
 
             const isCancelledPo = po?.status === 'CANCELLED';
+            const poCreatorUser = po?.createdById
+              ? users.find((u) => u.id === po.createdById)
+              : undefined;
+            const isDirectorCreatedPo = Boolean(
+              po && poCreatorUser?.role === 'SUPER_ADMIN'
+            );
+            // Mở quyền ký đủ vai trò: Purchasing, PM và Kế toán KHÔNG bị khóa nút ký khi Giám đốc đã APPROVED trước
             const canPurchasingSignBox =
-              !isCancelledPo && !isRequesterSigned && currentUser.role === 'PURCHASING' && Boolean(onCompletePo);
+              !isCancelledPo &&
+              !isRequesterSigned &&
+              currentUser.role === 'PURCHASING' &&
+              Boolean(onCompletePo);
             const canPmSignBox =
               !isCancelledPo &&
               !isPmSigned &&
@@ -1437,7 +1481,8 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               !isCancelledPo &&
               !isDirectorSigned &&
               currentUser.role === 'SUPER_ADMIN' &&
-              Boolean(po && onApprovePoTier);
+              Boolean(po && onApprovePoTier) &&
+              (canDirectorApprovePoNow(po, currentUser) || isDirectorCreatedPo);
 
             return (
               <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -1502,7 +1547,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                           className="no-print inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
                         >
                           <span>
-                            {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký lập phiếu'}
+                            {sigActionBusy === 'PURCHASING' ? 'Đang ký...' : '✍️ Ký xác nhận'}
                           </span>
                         </button>
                       ) : (
@@ -1640,7 +1685,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
                           className="no-print inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-sans font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
                         >
                           <span>
-                            {sigActionBusy === 'ACCOUNTANT' ? 'Đang ký...' : '✅ Xác nhận hồ sơ'}
+                            {sigActionBusy === 'ACCOUNTANT' ? 'Đang ký...' : '✅ Kiểm tra hồ sơ'}
                           </span>
                         </button>
                       ) : (
