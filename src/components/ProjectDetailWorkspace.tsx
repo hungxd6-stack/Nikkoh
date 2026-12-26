@@ -86,9 +86,16 @@ import {
   calculateBonusDistribution,
   calculateProjectFinancials,
   evaluatePayment70Milestone,
+  evaluateScheduleTaskProgress,
+  getLocalDateStr,
   getPersonalBonusForUser,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
+import {
+  evaluateBankReceiptLedgerRecordGuidance,
+  getBankReceiptLedgerKey,
+  type BankReceiptLedgerRecord,
+} from '../features/bank-receipt-import/receiptReconciler';
 import { resolveProjectBonusShares } from '../utils/bonusShares';
 import {
   AccountantUpsertKt02Payload,
@@ -96,6 +103,8 @@ import {
 } from '../utils/kt02';
 import type { PoAdjustmentPayload } from '../utils/poCancellationAndAdjustment';
 import { getDuplicateVendorPoStats } from '../utils/poDuplicateAudit';
+import { calculateLockedPoTaxBreakdown } from '../utils/poTaxFormula';
+import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
 import {
   canCloseProjectQuest,
   canDeleteProject,
@@ -1625,6 +1634,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   ) => {
     setShowProjectBonusModal(false);
     setShowProjectPartnersModal(false);
+    if (currentUser.role === 'PURCHASING' && (tab === 'expenses' || opts?.clientCashflow)) {
+      setStage2ShowClientCashflow(false);
+      setActiveStage('stage2_exec');
+      setActiveTab('purchaseOrders');
+      return;
+    }
     setActiveTab(tab);
     if (isExternalClient) return;
     if (opts?.clientCashflow) {
@@ -1721,6 +1736,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [showClosureModal, setShowClosureModal] = useState(false);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     isPartner ||
+    currentUser.role === 'PURCHASING' ||
     initialTab === 'warranty' ||
     hasActiveDeepLinkForThisProject ||
     (currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project))
@@ -1731,6 +1747,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   useEffect(() => {
     setShowBonusPopup(
       isPartner ||
+        currentUser.role === 'PURCHASING' ||
         initialTab === 'warranty' ||
         hasActiveDeepLinkForThisProject ||
         (currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project))
@@ -1821,17 +1838,33 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   }, [activeStage, activeTab, project.id, isPartner]);
 
   const isSupervisor = isSiteSupervisor(currentUser);
-  const isPurchasingOnly =
-    currentUser.role === 'PURCHASING' && project.createdById !== currentUser.id;
+  const isPurchasingOnly = currentUser.role === 'PURCHASING';
+  const isAssignedProjectDirector =
+    currentUser.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === currentUser.id ||
+      (project.teamMemberIds ?? []).includes(currentUser.id));
+  const isExecutiveCockpitViewer =
+    !isPartner &&
+    (currentUser.role === 'SUPER_ADMIN' ||
+      isAssignedProjectDirector ||
+      currentUser.role === 'PROJECT_DIRECTOR');
   const canSeeClientPaymentBlock = isPartner
     ? partnerCanSeeClientMoney
-    : !isSupervisor && !isPurchasingOnly;
+    : isAssignedProjectDirector || (!isSupervisor && !isPurchasingOnly);
   const showFinancialTotals = isPartner
     ? partnerCanSeeClientMoney
-    : canViewFinancialProjectTotals(currentUser, project) && !isPurchasingOnly;
-  const canSeeSensitive = !isPartner && canViewSensitiveFinancials(currentUser, project);
+    : (isAssignedProjectDirector || canViewFinancialProjectTotals(currentUser, project)) &&
+      !isPurchasingOnly;
+  const canSeeSensitive =
+    !isPartner &&
+    !isPurchasingOnly &&
+    (isAssignedProjectDirector || canViewSensitiveFinancials(currentUser, project));
   const isBonusSettled = isProjectBonusSettled(project);
-  const canSeeFullTeamBonus = !isPartner && canViewFullTeamBonusTable(currentUser, project);
+  const isProjectClosingOrCompleted = project.stage === 'COMPLETED' || isBonusSettled;
+  const canSeeFullTeamBonus =
+    !isPartner &&
+    (canViewFullTeamBonusTable(currentUser, project) ||
+      (isProjectClosingOrCompleted && !isPurchasingOnly));
   const verifiedMemberIds = useMemo(
     () => getVerifiedProjectMemberIds(project, users),
     [project, users]
@@ -1843,9 +1876,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canSeeTransparencyPool =
     !isPartner &&
     (isDirectorPreview ||
-      (isBonusSettled &&
+      (isProjectClosingOrCompleted &&
         (currentUser.role === 'SUPER_ADMIN' ||
           currentUser.role === 'ACCOUNTANT' ||
+          isAssignedProjectDirector ||
           isProjectMemberOrDeparted)));
   const isAccountantHiddenRunningBonus =
     currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
@@ -2010,6 +2044,52 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const effectiveContract = projectFinancials.effectiveContractValue;
   const initialBudgetTotal = projectFinancials.initialBudget;
 
+  // 3 chỉ số ngân sách mua hàng sạch dành riêng cho PURCHASING (tính chuẩn bằng calculateLockedPoTaxBreakdown)
+  const purchasingBudgetSummary = useMemo(() => {
+    const approvedMaterialAndSub =
+      (project.estimatedSubcontractorCost || 0) + (project.estimatedMaterialCost || 0);
+    const approvedBudget =
+      approvedMaterialAndSub > 0
+        ? approvedMaterialAndSub
+        : Math.max(0, initialBudgetTotal || 0);
+
+    let committedPoTotal = 0;
+    let activePoCount = 0;
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      activePoCount += 1;
+      const baseAmt =
+        po.partnerType === 'LABOR' &&
+        typeof po.laborTotalNet === 'number' &&
+        po.laborTotalNet > 0
+          ? po.laborTotalNet
+          : po.preTaxAmount;
+      const baseTax = calculateLockedPoTaxBreakdown({
+        baseAmount: baseAmt,
+        partnerType: po.partnerType,
+        vatRatePercent: po.partnerType === 'LABOR' ? 0 : po.vatPercent,
+        tncnRatePercent: po.partnerType === 'LABOR' ? resolveLaborTncnRateForPo(po) : 0,
+      });
+      const addendumsTotal = (po.inlineAddendums ?? [])
+        .filter((add) => add.status !== 'CANCELLED')
+        .reduce((sum, add) => sum + (Number(add.totalAmount) || 0), 0);
+      committedPoTotal += baseTax.grandTotal + addendumsTotal;
+    }
+
+    const remainingBudget = approvedBudget - committedPoTotal;
+    return {
+      approvedBudget,
+      committedPoTotal,
+      remainingBudget,
+      activePoCount,
+    };
+  }, [
+    project.estimatedSubcontractorCost,
+    project.estimatedMaterialCost,
+    project.purchaseOrders,
+    initialBudgetTotal,
+  ]);
+
   const purchasingOverviewStats = useMemo(() => {
     const pos = project.purchaseOrders ?? [];
     const prs = project.paymentRequests ?? [];
@@ -2124,6 +2204,251 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     () => calculateClientPaymentSchedule(project),
     [project]
   );
+
+  // Live sync for site issues & bank receipt ledger (Executive Cockpit 4-alert radar)
+  const [siteIssueRefreshTick, setSiteIssueRefreshTick] = useState(0);
+  useEffect(() => {
+    const handleIssueUpdate = () => setSiteIssueRefreshTick((n) => n + 1);
+    window.addEventListener('nikkoh:site-issues-updated', handleIssueUpdate);
+    window.addEventListener('storage', handleIssueUpdate);
+    return () => {
+      window.removeEventListener('nikkoh:site-issues-updated', handleIssueUpdate);
+      window.removeEventListener('storage', handleIssueUpdate);
+    };
+  }, []);
+
+  type CockpitSiteIssueCard = {
+    id: string;
+    category: 'CHO_CDT' | 'THIEU_NHAN_CONG' | 'CHAM_VAT_TU' | 'SAI_KHAC_BAN_VE';
+    categoryLabel: string;
+    note: string;
+    reportedByName: string;
+    reportedAt: string;
+    status: 'OPEN' | 'RESOLVED';
+  };
+
+  const openSiteIssues = useMemo<CockpitSiteIssueCard[]>(() => {
+    void siteIssueRefreshTick;
+    const mergedMap = new Map<string, CockpitSiteIssueCard>();
+    const headerIssues = (
+      project.sampleHeader as { _siteIssueCards?: CockpitSiteIssueCard[] } | undefined
+    )?._siteIssueCards;
+    if (Array.isArray(headerIssues)) {
+      for (const item of headerIssues) {
+        if (item?.id) mergedMap.set(item.id, item);
+      }
+    }
+    try {
+      const raw = window.localStorage.getItem(`nikkoh_site_issues_${project.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CockpitSiteIssueCard[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item?.id) mergedMap.set(item.id, item);
+          }
+        }
+      }
+    } catch {
+      // ignore storage read error
+    }
+    return Array.from(mergedMap.values())
+      .filter((i) => i.status === 'OPEN')
+      .sort((a, b) => String(b.reportedAt || '').localeCompare(String(a.reportedAt || '')));
+  }, [project.id, project.sampleHeader, siteIssueRefreshTick]);
+
+  const executiveCockpitData = useMemo(() => {
+    const todayStr = getLocalDateStr();
+    const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
+    const calcDaysDiff = (isoDate?: string): number => {
+      if (!isoDate) return 0;
+      const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`);
+      if (!Number.isFinite(ms) || !Number.isFinite(todayMs)) return 0;
+      return Math.round((todayMs - ms) / (1000 * 60 * 60 * 24));
+    };
+
+    // 1. Ngân sách & Lợi nhuận
+    const overBudgetVnd = Math.max(
+      0,
+      Math.round((projectFinancials.totalCommittedSpend || 0) - (projectFinancials.initialBudget || 0))
+    );
+    const isOverBudget =
+      projectFinancials.initialBudget > 0 &&
+      projectFinancials.totalCommittedSpend > projectFinancials.initialBudget;
+    const targetMargin = bonusSummary.profitThresholdPercent || project.profitThresholdPercent || 25;
+    const actualMargin = Number(projectFinancials.netProfitMargin || 0);
+    const marginShortfallPct = Math.max(0, Math.round((targetMargin - actualMargin) * 10) / 10);
+    const isBelowMargin = projectFinancials.netRevenue > 0 && actualMargin < targetMargin;
+    const hasBudgetProfitAlert = isOverBudget || isBelowMargin;
+
+    // 2. Thu tiền CĐT quá hạn
+    const overdueClientStages = clientPaymentSummary.stages
+      .filter(
+        (s) =>
+          !s.received &&
+          !s.isNotApplicable &&
+          s.expectedAmount > 0 &&
+          Boolean(s.expectedDate) &&
+          String(s.expectedDate).slice(0, 10) < todayStr
+      )
+      .map((s) => ({
+        stage: s.stage,
+        label: s.label,
+        amount: s.expectedAmount,
+        expectedDate: s.expectedDate || '',
+        daysLate: Math.max(1, calcDaysDiff(s.expectedDate)),
+      }));
+    const overdueClientTotal = overdueClientStages.reduce((sum, s) => sum + s.amount, 0);
+
+    // 3. Chi trả Nhà thầu tới hạn/quá hạn & Biên lai NH thiếu chứng từ
+    type VendorPayableAlertItem = {
+      id: string;
+      vendor: string;
+      poNumber: string;
+      label: string;
+      amount: number;
+      daysLate: number; // > 0 quá hạn, <= 0 sắp tới hạn
+      kind: 'PAYABLE' | 'MISSING_DOC';
+    };
+    const vendorPayableAlerts: VendorPayableAlertItem[] = [];
+    const seenPayableKeys = new Set<string>();
+
+    for (const pr of project.paymentRequests ?? []) {
+      if (pr.status === 'PAID') continue;
+      const refDate = pr.requestDate?.slice(0, 10) || pr.createdAt?.slice(0, 10);
+      if (!refDate) continue;
+      const diff = calcDaysDiff(refDate);
+      if (pr.status === 'APPROVED_WAITING_PAYMENT' || diff >= 0) {
+        const po = (project.purchaseOrders ?? []).find((p) => p.id === pr.poId);
+        const key = `pr-${pr.id}`;
+        if (!seenPayableKeys.has(key)) {
+          seenPayableKeys.add(key);
+          vendorPayableAlerts.push({
+            id: key,
+            vendor: pr.partnerName || po?.partnerName || pr.requestNumber || 'Nhà thầu',
+            poNumber: po?.poNumber || pr.poNumberDisplay || pr.requestNumber || 'ĐNTT',
+            label: pr.installmentLabel || 'ĐNTT chờ chi',
+            amount: pr.actualPaymentAmount || pr.requestedAmount || 0,
+            daysLate: Math.max(0, diff),
+            kind: 'PAYABLE',
+          });
+        }
+      }
+    }
+
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      const basePoDate = po.poDate?.slice(0, 10);
+      for (const inst of po.installments ?? []) {
+        if (inst.isPaid) continue;
+        if (!basePoDate) continue;
+        const baseMs = Date.parse(`${basePoDate}T00:00:00Z`);
+        const dueMs = Number.isFinite(baseMs)
+          ? baseMs + (Number(inst.paymentDays || 0) || 0) * 86_400_000
+          : NaN;
+        if (!Number.isFinite(dueMs)) continue;
+        const dueIso = new Date(dueMs).toISOString().slice(0, 10);
+        const diff = calcDaysDiff(dueIso);
+        if (diff >= -3) {
+          const key = `poinst-${po.id}-${inst.id}`;
+          if (!seenPayableKeys.has(key)) {
+            seenPayableKeys.add(key);
+            vendorPayableAlerts.push({
+              id: key,
+              vendor: po.partnerName || po.poNumber,
+              poNumber: po.poNumber,
+              label: inst.label || 'Đợt thanh toán PO',
+              amount: inst.amount || 0,
+              daysLate: diff,
+              kind: 'PAYABLE',
+            });
+          }
+        }
+      }
+    }
+
+    // Biên lai ngân hàng đã chi nhưng thiếu PO/HĐ/ĐNTT
+    try {
+      const rawLedger = window.localStorage.getItem(getBankReceiptLedgerKey(project.id));
+      if (rawLedger) {
+        const ledgerRecords = JSON.parse(rawLedger) as BankReceiptLedgerRecord[];
+        if (Array.isArray(ledgerRecords)) {
+          for (const rec of ledgerRecords) {
+            const guidance = evaluateBankReceiptLedgerRecordGuidance(project, rec);
+            if (guidance.missingDocs.length > 0) {
+              vendorPayableAlerts.push({
+                id: `rcpt-${rec.referenceCode}`,
+                vendor: rec.recipientName || 'Chuyển khoản NH',
+                poNumber: rec.referenceCode,
+                label: `Đã chi NH · Thiếu ${guidance.missingDocs.join(', ')}`,
+                amount: rec.amount || 0,
+                daysLate: Math.max(0, calcDaysDiff(rec.transactionDate)),
+                kind: 'MISSING_DOC',
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore ledger parse error
+    }
+
+    vendorPayableAlerts.sort((a, b) => b.daysLate - a.daysLate || b.amount - a.amount);
+
+    // 4. Tiến độ chậm & Vướng mắc hiện trường chưa xử lý
+    const delayedScheduleTasks = (project.scheduleTasks ?? [])
+      .map((t) => {
+        const ev = evaluateScheduleTaskProgress(t, todayStr);
+        const lagPct = Math.max(0, Math.round(ev.plannedProgressToday - ev.actualProgress));
+        const endLateDays =
+          t.plannedEnd && t.plannedEnd.slice(0, 10) < todayStr && ev.actualProgress < 100
+            ? Math.max(1, calcDaysDiff(t.plannedEnd))
+            : 0;
+        return {
+          id: t.id,
+          wbs: t.wbs,
+          name: t.name,
+          actual: ev.actualProgress,
+          planned: ev.plannedProgressToday,
+          lagPct,
+          endLateDays,
+        };
+      })
+      .filter((t) => t.lagPct > 0)
+      .sort((a, b) => b.lagPct - a.lagPct || b.endLateDays - a.endLateDays);
+
+    const openIssueItems = openSiteIssues.map((iss) => ({
+      ...iss,
+      daysOpen: Math.max(0, calcDaysDiff(iss.reportedAt)),
+    }));
+
+    return {
+      isOverBudget,
+      overBudgetVnd,
+      targetMargin,
+      actualMargin,
+      marginShortfallPct,
+      isBelowMargin,
+      hasBudgetProfitAlert,
+      overdueClientStages,
+      overdueClientTotal,
+      vendorPayableAlerts,
+      delayedScheduleTasks,
+      openIssueItems,
+      totalAlertCount:
+        (hasBudgetProfitAlert ? 1 : 0) +
+        overdueClientStages.length +
+        vendorPayableAlerts.length +
+        delayedScheduleTasks.length +
+        openIssueItems.length,
+    };
+  }, [
+    project,
+    projectFinancials,
+    bonusSummary.profitThresholdPercent,
+    clientPaymentSummary.stages,
+    openSiteIssues,
+    siteIssueRefreshTick,
+  ]);
 
   const safeUsers = users ?? [];
   const activeSafeUsers = useMemo(
@@ -2270,19 +2595,23 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             setActiveTab('purchaseOrders');
           },
         },
-        {
-          id: 'expenses',
-          label: isRestrictedExpensesTabViewer(currentUser, project)
-            ? 'Tạm ứng & Chi phí'
-            : 'Chi phí (KT-02)',
-          icon: Receipt,
-          badge: projectAlertCounts.expensesAlerts,
-          active: !stage2ShowClientCashflow && activeTab === 'expenses',
-          onSelect: () => {
-            setStage2ShowClientCashflow(false);
-            setActiveTab('expenses');
-          },
-        },
+        ...(!isPurchasingOnly
+          ? [
+              {
+                id: 'expenses',
+                label: isRestrictedExpensesTabViewer(currentUser, project)
+                  ? 'Tạm ứng & Chi phí'
+                  : 'Chi phí (KT-02)',
+                icon: Receipt,
+                badge: projectAlertCounts.expensesAlerts,
+                active: !stage2ShowClientCashflow && activeTab === 'expenses',
+                onSelect: () => {
+                  setStage2ShowClientCashflow(false);
+                  setActiveTab('expenses');
+                },
+              },
+            ]
+          : []),
         ...(canSeeClientPaymentBlock
           ? [
               {
@@ -2357,20 +2686,28 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           setActiveTab('handover');
         },
       },
-      {
-        id: 'handover_profit',
-        label: 'Lợi nhuận & Thưởng',
-        icon: Award,
-        badge: projectAlertCounts.bonusPayoutAlerts || (bonusPayoutMyActionReason ? 1 : 0),
-        active: stage3SubTab === 'handover_profit' && activeTab === 'handover',
-        onSelect: () => {
-          setStage3SubTab('handover_profit');
-          setActiveTab('handover');
-        },
-      },
+      ...(!isPurchasingOnly || isProjectClosingOrCompleted
+        ? [
+            {
+              id: 'handover_profit',
+              label: isProjectClosingOrCompleted
+                ? 'Minh bạch Quyết toán & Thưởng'
+                : 'Lợi nhuận & Thưởng',
+              icon: Award,
+              badge: projectAlertCounts.bonusPayoutAlerts || (bonusPayoutMyActionReason ? 1 : 0),
+              active: stage3SubTab === 'handover_profit' && activeTab === 'handover',
+              onSelect: () => {
+                setStage3SubTab('handover_profit');
+                setActiveTab('handover');
+              },
+            },
+          ]
+        : []),
     ];
   }, [
     isPartner,
+    isPurchasingOnly,
+    isProjectClosingOrCompleted,
     activeStage,
     stage1SubTab,
     stage2ShowClientCashflow,
@@ -2745,16 +3082,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           active: false,
           onSelect: () => navigateToDetailTab('purchaseOrders'),
         },
-        {
-          id: 'quick_expenses_from_stage3',
-          label: isRestrictedExpensesTabViewer(currentUser, project)
-            ? 'Tạm ứng & Chi phí'
-            : 'Chi phí (KT-02)',
-          icon: Receipt,
-          badge: tabPendingCounts.expenses,
-          active: false,
-          onSelect: () => navigateToDetailTab('expenses'),
-        },
+        ...(!isPurchasingOnly
+          ? [
+              {
+                id: 'quick_expenses_from_stage3',
+                label: isRestrictedExpensesTabViewer(currentUser, project)
+                  ? 'Tạm ứng & Chi phí'
+                  : 'Chi phí (KT-02)',
+                icon: Receipt,
+                badge: tabPendingCounts.expenses,
+                active: false,
+                onSelect: () => navigateToDetailTab('expenses'),
+              },
+            ]
+          : []),
         ...projectScopedExtraItems,
       ];
     }
@@ -2773,21 +3114,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           activeTab === 'purchaseOrders',
         onSelect: () => navigateToDetailTab('purchaseOrders'),
       },
-      {
-        id: 'expenses',
-        label: isRestrictedExpensesTabViewer(currentUser, project)
-          ? 'Tạm ứng & Chi phí'
-          : 'Chi phí (KT-02)',
-        icon: Receipt,
-        badge: tabPendingCounts.expenses,
-        active:
-          !showProjectBonusModal &&
-          !showProjectPartnersModal &&
-          activeStage === 'stage2_exec' &&
-          !stage2ShowClientCashflow &&
-          activeTab === 'expenses',
-        onSelect: () => navigateToDetailTab('expenses'),
-      },
+      ...(!isPurchasingOnly
+        ? [
+            {
+              id: 'expenses',
+              label: isRestrictedExpensesTabViewer(currentUser, project)
+                ? 'Tạm ứng & Chi phí'
+                : 'Chi phí (KT-02)',
+              icon: Receipt,
+              badge: tabPendingCounts.expenses,
+              active:
+                !showProjectBonusModal &&
+                !showProjectPartnersModal &&
+                activeStage === 'stage2_exec' &&
+                !stage2ShowClientCashflow &&
+                activeTab === 'expenses',
+              onSelect: () => navigateToDetailTab('expenses'),
+            },
+          ]
+        : []),
       ...(canSeeClientPaymentBlock
         ? [
             {
@@ -2870,7 +3215,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canOpenPurchaseOrdersTab = (visibleWorkspaceTabs as readonly string[]).includes(
     'purchaseOrders'
   );
-  const canOpenExpensesTab = (visibleWorkspaceTabs as readonly string[]).includes('expenses');
+  const canOpenExpensesTab =
+    !isPurchasingOnly && (visibleWorkspaceTabs as readonly string[]).includes('expenses');
   const canOpenScheduleOrMaterialsTab =
     (visibleWorkspaceTabs as readonly string[]).includes('schedule') ||
     (visibleWorkspaceTabs as readonly string[]).includes('materials');
@@ -3154,6 +3500,406 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {/* 3 CHỈ SỐ NGÂN SÁCH MUA HÀNG GỌN SẠCH CHO PURCHASING (ẨN HOÀN TOÀN DOANH THU CĐT / LỢI NHUẬN / QUỸ THƯỞNG / BIÊN LAI) */}
+          {isPurchasingOnly && (
+            <div
+              data-testid="purchasing-top-budget-strip"
+              className="mt-3 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+                <div className="px-4 py-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Ngân sách Vật tư &amp; Thầu phụ được duyệt
+                  </p>
+                  <p className="text-lg font-extrabold text-slate-900 tabular-nums mt-1">
+                    {formatVND(purchasingBudgetSummary.approvedBudget)}
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Tổng giá trị đã chốt PO
+                  </p>
+                  <p className="text-lg font-extrabold text-slate-900 tabular-nums mt-1">
+                    {formatVND(purchasingBudgetSummary.committedPoTotal)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    {purchasingBudgetSummary.activePoCount} gói PO đang theo dõi
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Ngân sách khả dụng còn lại
+                  </p>
+                  <p
+                    className={`text-lg font-extrabold tabular-nums mt-1 ${
+                      purchasingBudgetSummary.remainingBudget < 0
+                        ? 'text-rose-700'
+                        : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatVND(purchasingBudgetSummary.remainingBudget)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {purchasingBudgetSummary.remainingBudget < 0
+                      ? 'Vượt hạn mức dự toán mua hàng'
+                      : 'Trong hạn mức dự toán được duyệt'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* RA-ĐA 4 CẢNH BÁO CHI TIẾT & THỰC TẾ (EXECUTIVE COCKPIT — GIÁM ĐỐC & GĐDA) */}
+          {isExecutiveCockpitViewer && (
+            <section
+              data-testid="executive-cockpit-radar"
+              className="mt-3 rounded-xl border border-slate-200 bg-white overflow-hidden"
+            >
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 ${
+                      executiveCockpitData.totalAlertCount > 0
+                        ? 'text-rose-600'
+                        : 'text-emerald-600'
+                    }`}
+                  />
+                  <h2 className="text-xs md:text-sm font-extrabold text-slate-900">
+                    Ra-đa Điều hành 4 Cảnh báo Thực tế
+                  </h2>
+                  <span className="text-[11px] font-semibold text-slate-500 hidden sm:inline">
+                    · Bấm vào từng ô để mở thẳng tab xử lý
+                  </span>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${
+                    executiveCockpitData.totalAlertCount > 0
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  }`}
+                >
+                  {executiveCockpitData.totalAlertCount > 0
+                    ? `${executiveCockpitData.totalAlertCount} đầu mục cần xử lý`
+                    : 'Ổn định · 0 cảnh báo'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                {/* CỘT TRÁI: Ô 1 + Ô 3 */}
+                <div className="divide-y divide-slate-200">
+                  {/* Ô 1: NGÂN SÁCH & LỢI NHUẬN */}
+                  <button
+                    type="button"
+                    data-testid="cockpit-alert-budget-profit"
+                    onClick={() => navigateToDetailTab('overview', { overviewSub: 'financials' })}
+                    className="w-full text-left p-3.5 md:p-4 hover:bg-slate-50 transition-colors cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        1. Ngân sách &amp; Lợi nhuận
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${
+                          executiveCockpitData.hasBudgetProfitAlert
+                            ? 'bg-rose-50 border-rose-200 text-rose-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {executiveCockpitData.hasBudgetProfitAlert ? 'Cảnh báo đỏ' : 'Trong ngưỡng'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5">
+                        <p className="text-slate-500">Cam kết chi / Dự toán</p>
+                        <p className="font-bold text-slate-900 mt-0.5">
+                          {formatVND(projectFinancials.totalCommittedSpend)}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          Dự toán: {formatVND(projectFinancials.initialBudget)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5">
+                        <p className="text-slate-500">Tỷ suất LN sau thuế</p>
+                        <p
+                          className={`font-bold mt-0.5 ${
+                            executiveCockpitData.isBelowMargin
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {executiveCockpitData.actualMargin.toFixed(1)}%
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          Mục tiêu: ≥ {executiveCockpitData.targetMargin}%
+                        </p>
+                      </div>
+                    </div>
+                    {executiveCockpitData.isOverBudget && (
+                      <p className="text-[11px] font-bold text-rose-700 tabular-nums">
+                        • Vượt dự toán chi phí {formatVND(executiveCockpitData.overBudgetVnd)}
+                      </p>
+                    )}
+                    {executiveCockpitData.isBelowMargin && (
+                      <p className="text-[11px] font-bold text-rose-700 tabular-nums">
+                        • Lợi nhuận tụt {executiveCockpitData.marginShortfallPct.toFixed(1)}% so với ngưỡng chuẩn ({executiveCockpitData.targetMargin}%)
+                      </p>
+                    )}
+                    {!executiveCockpitData.hasBudgetProfitAlert && (
+                      <p className="text-[11px] text-slate-500">
+                        Chi phí và biên lợi nhuận đang nằm trong kế hoạch duyệt.
+                      </p>
+                    )}
+                  </button>
+
+                  {/* Ô 3: CHI TRẢ NHÀ THẦU & THIẾU CHỨNG TỪ */}
+                  <button
+                    type="button"
+                    data-testid="cockpit-alert-vendor-payables"
+                    onClick={() => navigateToDetailTab('purchaseOrders')}
+                    className="w-full text-left p-3.5 md:p-4 hover:bg-slate-50 transition-colors cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        3. Chi trả Nhà thầu &amp; Thiếu chứng từ
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${
+                          executiveCockpitData.vendorPayableAlerts.length > 0
+                            ? 'bg-rose-50 border-rose-200 text-rose-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {executiveCockpitData.vendorPayableAlerts.length} khoản
+                      </span>
+                    </div>
+                    {executiveCockpitData.vendorPayableAlerts.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        Không có đợt PO/ĐNTT quá hạn chi hoặc biên lai ngân hàng thiếu chứng từ.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5 text-[11px]">
+                        {executiveCockpitData.vendorPayableAlerts.slice(0, 3).map((item) => (
+                          <li
+                            key={item.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 truncate">
+                                {item.vendor} · <span className="font-semibold text-slate-600">{item.poNumber}</span>
+                              </p>
+                              <p className="text-[10px] text-rose-700 font-semibold truncate">
+                                {item.label}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0 tabular-nums">
+                              <p className="font-extrabold text-slate-900">{formatVND(item.amount)}</p>
+                              <p className="text-[10px] font-bold text-rose-700">
+                                {item.kind === 'MISSING_DOC'
+                                  ? 'Thiếu hồ sơ'
+                                  : item.daysLate > 0
+                                  ? `Trễ ${item.daysLate} ngày`
+                                  : 'Sắp tới hạn'}
+                              </p>
+                            </div>
+                          </li>
+                        ))}
+                        {executiveCockpitData.vendorPayableAlerts.length > 3 && (
+                          <p className="text-[11px] font-semibold text-slate-600">
+                            + {executiveCockpitData.vendorPayableAlerts.length - 3} khoản khác — bấm để xem toàn bộ bảng PO
+                          </p>
+                        )}
+                      </ul>
+                    )}
+                  </button>
+                </div>
+
+                {/* CỘT PHẢI: Ô 2 + Ô 4 */}
+                <div className="divide-y divide-slate-200">
+                  {/* Ô 2: THU TIỀN CĐT */}
+                  <button
+                    type="button"
+                    data-testid="cockpit-alert-client-cashflow"
+                    onClick={() => navigateToDetailTab('expenses', { clientCashflow: true })}
+                    className="w-full text-left p-3.5 md:p-4 hover:bg-slate-50 transition-colors cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        2. Thu tiền Chủ đầu tư (CĐT)
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${
+                          executiveCockpitData.overdueClientStages.length > 0
+                            ? 'bg-rose-50 border-rose-200 text-rose-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {executiveCockpitData.overdueClientStages.length > 0
+                          ? `${executiveCockpitData.overdueClientStages.length} đợt quá hạn`
+                          : 'Đúng hạn thu'}
+                      </span>
+                    </div>
+                    {executiveCockpitData.overdueClientStages.length === 0 ? (
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Đã thu {formatVND(clientPaymentSummary.totalReceivedFromClient)} / Còn lại{' '}
+                        {formatVND(clientPaymentSummary.totalRemainingFromClient)}. Chưa có đợt quá hạn.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 text-[11px]">
+                        <p className="font-bold text-rose-700 tabular-nums">
+                          Tổng quá hạn chưa thu: {formatVND(executiveCockpitData.overdueClientTotal)}
+                        </p>
+                        {executiveCockpitData.overdueClientStages.map((s) => (
+                          <div
+                            key={s.stage}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/40 px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 truncate">{s.label}</p>
+                              <p className="text-[10px] text-slate-600 tabular-nums">
+                                Hạn thu: {formatIsoDateVn(s.expectedDate)}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0 tabular-nums">
+                              <p className="font-extrabold text-rose-800">{formatVND(s.amount)}</p>
+                              <p className="text-[10px] font-bold text-rose-700">
+                                Trễ {s.daysLate} ngày
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </button>
+
+                  {/* Ô 4: TIẾN ĐỘ & VƯỚNG MẮC HIỆN TRƯỜNG */}
+                  <button
+                    type="button"
+                    data-testid="cockpit-alert-schedule-issues"
+                    onClick={() => navigateToDetailTab('schedule')}
+                    className="w-full text-left p-3.5 md:p-4 hover:bg-slate-50 transition-colors cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        4. Tiến độ &amp; Vướng mắc hiện trường
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums ${
+                          executiveCockpitData.delayedScheduleTasks.length +
+                            executiveCockpitData.openIssueItems.length >
+                          0
+                            ? 'bg-rose-50 border-rose-200 text-rose-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {executiveCockpitData.delayedScheduleTasks.length} chậm ·{' '}
+                        {executiveCockpitData.openIssueItems.length} vướng mắc
+                      </span>
+                    </div>
+                    {executiveCockpitData.delayedScheduleTasks.length === 0 &&
+                    executiveCockpitData.openIssueItems.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        Tiến độ đang bám sát kế hoạch và không còn vướng mắc tồn đọng.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 text-[11px]">
+                        {executiveCockpitData.openIssueItems.slice(0, 2).map((iss) => (
+                          <div
+                            key={iss.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/50 px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-rose-900 truncate">
+                                [{iss.categoryLabel}] {iss.note}
+                              </p>
+                              <p className="text-[10px] text-slate-600">
+                                Báo cáo: {iss.reportedByName}
+                              </p>
+                            </div>
+                            <span className="text-[10px] font-bold text-rose-700 shrink-0 tabular-nums">
+                              {iss.daysOpen > 0 ? `Mở ${iss.daysOpen} ngày` : 'Hôm nay'}
+                            </span>
+                          </div>
+                        ))}
+                        {executiveCockpitData.delayedScheduleTasks.slice(0, 2).map((t) => (
+                          <div
+                            key={t.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                          >
+                            <p className="font-semibold text-slate-900 truncate">
+                              {t.wbs ? `${t.wbs} ` : ''}
+                              {t.name}
+                            </p>
+                            <span className="text-[10px] font-bold text-rose-700 shrink-0 tabular-nums">
+                              {t.actual}% / KH {t.planned}% (-{t.lagPct}%
+                              {t.endLateDays > 0 ? ` · Trễ ${t.endLateDays}ng` : ''})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* THẺ THAO TÁC 1 CHẠM CHO GIÁM SÁT HIỆN TRƯỜNG (MOBILE-FIRST · ẨN HOÀN TOÀN GIÁ PO & LỢI NHUẬN) */}
+          {isSupervisor && (
+            <div
+              data-testid="supervisor-mobile-quick-actions"
+              className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+            >
+              <button
+                type="button"
+                onClick={() => navigateToDetailTab('schedule')}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] px-4 py-3.5 text-left transition cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-slate-900">
+                    Báo cáo cuối ngày (30s)
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Cập nhật %, chụp ảnh &amp; báo vướng mắc
+                    {openSiteIssues.length > 0 ? ` · ${openSiteIssues.length} vướng mắc mở` : ''}
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-700 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateToDetailTab('purchaseOrders')}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] px-4 py-3.5 text-left transition cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-slate-900">
+                    Yêu cầu Vật tư / Nhân công
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Gửi PM xác nhận 1 chạm → Purchasing
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-700 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateToDetailTab('expenses')}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] px-4 py-3.5 text-left transition cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold text-slate-900">
+                    Tạm ứng &amp; Chụp hóa đơn
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Hoàn ứng chi phí công trường
+                  </p>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-700 shrink-0" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -3360,8 +4106,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                           </span>
                         </div>
                         {((project.stage !== 'COMPLETED' && supervisorOverviewStats.delayedTasksCount > 0) ||
-                          Boolean(payment70MyActionReason) ||
-                          payment70.isUrgentOpen) && (
+                          (canSeeClientPaymentBlock &&
+                            (Boolean(payment70MyActionReason) || payment70.isUrgentOpen))) && (
                           <div className="flex flex-wrap gap-1.5 pt-0.5">
                             {project.stage !== 'COMPLETED' &&
                               supervisorOverviewStats.delayedTasksCount > 0 && (
@@ -3370,12 +4116,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                   <span>Chậm {supervisorOverviewStats.delayedTasksCount} hạng mục</span>
                                 </span>
                               )}
-                            {(Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
-                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 border border-amber-400 text-[11px] font-bold text-amber-900">
-                                <AlertTriangle className="w-3 h-3 shrink-0" />
-                                <span>Cần xử lý hồ sơ thanh toán 70%</span>
-                              </span>
-                            )}
+                            {canSeeClientPaymentBlock &&
+                              (Boolean(payment70MyActionReason) || payment70.isUrgentOpen) && (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 border border-amber-400 text-[11px] font-bold text-amber-900">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>Cần xử lý hồ sơ thanh toán 70%</span>
+                                </span>
+                              )}
                           </div>
                         )}
                       </div>
@@ -4000,13 +4747,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               ) : isPurchasingOnly ? (
                 <div
                   data-testid="purchasing-po-overview-card"
-                  className="hud-card p-6 space-y-5"
+                  className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
                     <div>
                       <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                        <ShoppingCart className="w-4 h-4 text-amber-600" />
-                        <span>Đặt hàng (PO) &amp; Hợp đồng — Purchasing</span>
+                        <ShoppingCart className="w-4 h-4 text-slate-700" />
+                        <span>Ngân sách Mua hàng &amp; Quản lý PO — Purchasing</span>
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {project.location || '—'} · {formatDateVN(project.startDate)} → {formatDateVN(project.endDate)}
@@ -4016,72 +4763,50 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       type="button"
                       data-testid="purchasing-overview-jump-po-btn"
                       onClick={() => navigateToDetailTab('purchaseOrders')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-slate text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <span>Mở Tab Đặt hàng (PO)</span>
+                      <span>Mở Bảng Đặt hàng (PO)</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <p className="text-slate-500">Chờ lập PO mới</p>
-                      <p
-                        className={`text-xl font-bold font-mono-tabular mt-1 ${
-                          purchasingOverviewStats.waitingCreatePoCount > 0
-                            ? 'text-amber-700'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {purchasingOverviewStats.waitingCreatePoCount}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border border-slate-200 rounded-lg bg-white">
+                    <div className="p-4">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Ngân sách Vật tư &amp; Thầu phụ được duyệt
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Nhà thầu &amp; đề xuất công trường
+                      <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-1.5">
+                        {formatVND(purchasingBudgetSummary.approvedBudget)}
                       </p>
                     </div>
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <p className="text-slate-500">PO đang nháp</p>
-                      <p
-                        className={`text-xl font-bold font-mono-tabular mt-1 ${
-                          purchasingOverviewStats.draftPosCount > 0
-                            ? 'text-amber-700'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {purchasingOverviewStats.draftPosCount}
+                    <div className="p-4">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Tổng giá trị đã chốt PO
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Tổng {purchasingOverviewStats.totalPos} PO dự án
+                      <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-1.5">
+                        {formatVND(purchasingBudgetSummary.committedPoTotal)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        {purchasingBudgetSummary.activePoCount} gói PO đang hoạt động
                       </p>
                     </div>
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <p className="text-slate-500">Hợp đồng cần xử lý</p>
+                    <div className="p-4">
+                      <p className="text-xs font-semibold text-slate-500">
+                        Ngân sách khả dụng còn lại
+                      </p>
                       <p
-                        className={`text-xl font-bold font-mono-tabular mt-1 ${
-                          purchasingOverviewStats.contractsNeedActionCount > 0
+                        className={`text-xl font-extrabold tabular-nums mt-1.5 ${
+                          purchasingBudgetSummary.remainingBudget < 0
                             ? 'text-rose-700'
-                            : 'text-slate-900'
+                            : 'text-emerald-700'
                         }`}
                       >
-                        {purchasingOverviewStats.contractsNeedActionCount}
+                        {formatVND(purchasingBudgetSummary.remainingBudget)}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Chưa gửi KT hoặc KT trả lại
-                      </p>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <p className="text-slate-500">ĐNTT nháp chờ gửi</p>
-                      <p
-                        className={`text-xl font-bold font-mono-tabular mt-1 ${
-                          purchasingOverviewStats.draftDnttsCount > 0
-                            ? 'text-blue-700'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {purchasingOverviewStats.draftDnttsCount}
-                      </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Cần hoàn thiện chuyển Kế toán
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {purchasingBudgetSummary.remainingBudget < 0
+                          ? 'Cần kiểm tra vượt ngân sách'
+                          : 'Khả dụng để lập PO mới / phát sinh'}
                       </p>
                     </div>
                   </div>
@@ -5327,8 +6052,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         )}
 
-      {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
-      {!isPartner && !stage2ShowClientCashflow && activeTab === 'expenses' && (
+      {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác và PURCHASING) */}
+      {!isPartner && !isPurchasingOnly && !stage2ShowClientCashflow && activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
           allProjects={allProjects ?? [project]}
@@ -5825,7 +6550,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {!isSupervisor && !isPartner && !isAccountantHiddenRunningBonus && showBonusPopup && (
+      {!isSupervisor && !isPartner && !isPurchasingOnly && !isAccountantHiddenRunningBonus && showBonusPopup && (
         <BonusCashflowModal
           project={unlockedProjectForDirector}
           currentUser={currentUser}
