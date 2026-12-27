@@ -11,6 +11,8 @@ import {
   isAccountantPoDelegated,
   isExternalClientRole,
 } from './permissions';
+import { calculateLockedPoTaxBreakdown } from './poTaxFormula';
+import { resolveLaborTncnRateForPo } from './purchaseOrders';
 
 export type PoApprovalTier = 'REQUESTER' | 'PM' | 'DIRECTOR';
 export type DnttApprovalTier = 'REQUESTER' | 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR';
@@ -71,9 +73,9 @@ export function canApproveDnttAsTechnical(user: UserAccount, project: Project): 
   return isAssignedPmOrDirector(user, project);
 }
 
-/** Chỉ duy nhất Giám đốc (`SUPER_ADMIN`) phê duyệt cuối cùng & đóng dấu đỏ APPROVED */
+/** Giám đốc (SUPER_ADMIN) và Giám đốc Dự án (PROJECT_DIRECTOR) phê duyệt PO 1 bước & đóng dấu đỏ APPROVED */
 export function canApproveAsDirector(user: UserAccount): boolean {
-  return user.role === 'SUPER_ADMIN';
+  return user.role === 'SUPER_ADMIN' || user.role === 'PROJECT_DIRECTOR';
 }
 
 /**
@@ -127,12 +129,10 @@ export function isPoAccountantSigned(
 }
 
 /**
- * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt PO (APPROVED)` trên PO:
- * - Khóa TUYỆT ĐỐI khi PO chưa lưu (`isUnsavedDraft`), đã hủy (`CANCELLED`),
- *   hoặc đang ở trạng thái Bản nháp (`status === 'DRAFT'` — Purchasing chưa bấm Chốt & Gửi duyệt).
- * - Quy trình 4 bước tuần tự: Chỉ mở cho Giám đốc (`SUPER_ADMIN`) khi PO đã được Purchasing
- *   ký chốt (`isPoSubmittedForApproval(po) === true`) VÀ Kế toán đã kiểm tra xác nhận
- *   (`isPoAccountantSigned(po) === true`), và chưa có `po.directorApproval`.
+ * Điều kiện hiển thị & thực thi nút `✅ Chấp thuận PO` (Duyệt 1 lần duy nhất kiểu Base Request):
+ * - Chỉ cần Purchasing bấm `🚀 Gửi duyệt PO` (`isPoSubmittedForApproval(po) === true`).
+ * - Giám đốc (`SUPER_ADMIN`) hoặc Giám đốc Dự án (`PROJECT_DIRECTOR`) duyệt trực tiếp 1 chạm
+ *   (KHÔNG còn bước Kế toán hay PM phải ký duyệt lại trên tờ PO).
  */
 export function canDirectorApprovePoNow(
   po:
@@ -156,8 +156,103 @@ export function canDirectorApprovePoNow(
   if (po.status === 'DRAFT' || po.status === 'CANCELLED') return false;
   if (po.directorApproval) return false;
   if (!isPoSubmittedForApproval(po)) return false;
-  if (!isPoAccountantSigned(po)) return false;
   return true;
+}
+
+export interface DnttPoLimitEvaluation {
+  poApproved: boolean;
+  approvedPoLimit: number;
+  alreadyPaidTotal: number;
+  thisRequestAmount: number;
+  cumulativeTotal: number;
+  isOverPoLimit: boolean;
+  overLimitAmount: number;
+}
+
+/**
+ * Kiểm tra hạn mức chi của Phiếu ĐNTT so với giá trị PO đã được Giám đốc / GĐDA phê duyệt:
+ * - Nếu tổng lũy kế (Đã thanh toán + Đợt này) NẰM TRONG hạn mức PO đã duyệt (sai số làm tròn <= 1.000đ):
+ *   ĐNTT đi thẳng sang Kế toán (`Chờ Kế toán xử lý`) — KHÔNG bắt Giám đốc ký duyệt lặp lại vòng 2.
+ * - Nếu tổng lũy kế VƯỢT hạn mức PO đã duyệt: kích hoạt cổng cảnh báo `⚠️ Vượt hạn mức PO — Chờ Giám đốc duyệt bổ sung`.
+ */
+export function evaluateDnttPoLimit(
+  project: Project | null | undefined,
+  req:
+    | Pick<
+        PaymentRequest,
+        'id' | 'poId' | 'requestedAmount' | 'actualPaymentAmount' | 'isLaborTncnContract'
+      >
+    | null
+    | undefined
+): DnttPoLimitEvaluation {
+  const thisRequestAmount = Math.max(
+    0,
+    Math.round(Number(req?.actualPaymentAmount || req?.requestedAmount || 0))
+  );
+  if (!project || !req) {
+    return {
+      poApproved: false,
+      approvedPoLimit: 0,
+      alreadyPaidTotal: 0,
+      thisRequestAmount,
+      cumulativeTotal: thisRequestAmount,
+      isOverPoLimit: false,
+      overLimitAmount: 0,
+    };
+  }
+  const linkedPo = (project.purchaseOrders ?? []).find((p) => p.id === req.poId);
+  if (!linkedPo) {
+    return {
+      poApproved: true,
+      approvedPoLimit: 0,
+      alreadyPaidTotal: 0,
+      thisRequestAmount,
+      cumulativeTotal: thisRequestAmount,
+      isOverPoLimit: false,
+      overLimitAmount: 0,
+    };
+  }
+
+  const poApproved = Boolean(linkedPo.directorApproval);
+  const isLabor = linkedPo.partnerType === 'LABOR';
+  const baseAmt =
+    isLabor && typeof linkedPo.laborTotalNet === 'number' && linkedPo.laborTotalNet > 0
+      ? linkedPo.laborTotalNet
+      : linkedPo.preTaxAmount;
+  const locked = calculateLockedPoTaxBreakdown({
+    baseAmount: baseAmt,
+    partnerType: linkedPo.partnerType,
+    vatRatePercent: isLabor ? 0 : linkedPo.vatPercent,
+    tncnRatePercent: isLabor ? resolveLaborTncnRateForPo(linkedPo) : 0,
+  });
+  const approvedAddendumsTotal = (linkedPo.inlineAddendums ?? [])
+    .filter((a) => a.status === 'APPROVED')
+    .reduce((s, a) => s + (Number(a.totalAmount) || 0), 0);
+
+  // Với tổ thợ (LABOR), số tiền thực chi trên ĐNTT là tiền công NET; với NCC/Thầu phụ là tổng sau VAT.
+  const approvedPoLimit = Math.max(
+    0,
+    Math.round((isLabor ? locked.netAmount : locked.grandTotal) + approvedAddendumsTotal)
+  );
+
+  const alreadyPaidTotal = (project.paymentRequests ?? [])
+    .filter((r) => r.poId === linkedPo.id && r.id !== req.id && r.status === 'PAID')
+    .reduce((s, r) => s + Math.max(0, Math.round(Number(r.actualPaymentAmount || r.requestedAmount || 0))), 0);
+
+  const cumulativeTotal = alreadyPaidTotal + thisRequestAmount;
+  const overLimitAmount =
+    approvedPoLimit > 0 ? Math.max(0, cumulativeTotal - approvedPoLimit) : 0;
+  const isOverPoLimit = approvedPoLimit > 0 && cumulativeTotal > approvedPoLimit + 1000;
+
+  return {
+    poApproved,
+    approvedPoLimit,
+    alreadyPaidTotal,
+    thisRequestAmount,
+    cumulativeTotal,
+    isOverPoLimit,
+    overLimitAmount,
+  };
 }
 
 /**
@@ -228,12 +323,8 @@ export function canAccountantSignDnttNow(
 }
 
 /**
- * Chặng 2 — Bước 2C: Khóa chặt điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt ĐNTT (APPROVED)`:
- * - CHỈ trả về `true` khi:
- *   1. `user.role === 'SUPER_ADMIN'` (Giám đốc)
- *   2. Phiếu đã lưu (`!isUnsavedDraft`) và KHÔNG ở trạng thái `DRAFT`
- *   3. Chưa có `directorApproval`
- *   4. Purchasing đã ký (`isDnttPurchasingSigned`) VÀ Kế toán đã kiểm tra/ký xác nhận (`accountantApproval || accountantApprovedForPrint`).
+ * Điều kiện hiển thị & thực thi nút `✅ Chấp thuận vượt hạn mức` / Duyệt ĐNTT của Giám đốc / GĐDA:
+ * - Áp dụng khi ĐNTT vượt hạn mức PO (hoặc khi Giám đốc cần duyệt bổ sung trực tiếp) mà KHÔNG bắt Kế toán ký trước.
  */
 export function canDirectorApproveDnttNow(
   req:
@@ -248,24 +339,30 @@ export function canDirectorApproveDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveAsDirector(user)) return false;
-  if (req.status === 'DRAFT') return false;
+  if (req.status === 'DRAFT' || req.status === 'PAID') return false;
   if (isDnttDirectorApproved(req)) return false;
-  return isDnttPurchasingSigned(req) && isDnttAccountantSigned(req);
+  return isDnttPurchasingSigned(req);
 }
 
 /**
- * Khóa cứng điều kiện hiển thị & thực thi nút `✓ Xác nhận Đã Thanh Toán` trên Phiếu ĐNTT & bảng KT-02:
- * CHỈ mở khi ĐNTT đã đủ TUẦN TỰ cả 3 chữ ký & phê duyệt:
- *   1. Purchasing đã ký ĐNTT (`dnttPurchasingSigned === true`)
- *   2. Kế toán đã ký xác nhận ĐNTT (`dnttAccountantSigned === true`)
- *   3. Giám đốc đã phê duyệt ĐNTT (`dnttDirectorApproved === true`)
- * và phiếu chưa ở trạng thái `PAID`.
+ * Luồng ĐNTT Straight-Through kiểu Base Request:
+ * - Nếu PO đã được Giám đốc/GĐDA phê duyệt VÀ lũy kế ĐNTT NẰM TRONG hạn mức PO:
+ *   Mở thẳng nút `💸 Xác nhận chi & Gắn biên lai` cho Kế toán ngay sau khi Purchasing gửi (KHÔNG cần Giám đốc duyệt lại vòng 2).
+ * - Nếu lũy kế ĐNTT VƯỢT hạn mức PO: BẮT BUỘC chờ Giám đốc / GĐDA duyệt bổ sung (`isDnttDirectorApproved(req)`).
  */
 export function canAccountantConfirmDnttPaidNow(
   req:
     | (Pick<
         PaymentRequest,
-        'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
+        | 'id'
+        | 'poId'
+        | 'status'
+        | 'requesterSignature'
+        | 'accountantApproval'
+        | 'directorApproval'
+        | 'requestedAmount'
+        | 'actualPaymentAmount'
+        | 'isLaborTncnContract'
       > & { accountantApprovedForPrint?: boolean })
     | null
     | undefined,
@@ -276,11 +373,14 @@ export function canAccountantConfirmDnttPaidNow(
   if (isUnsavedDraft || !req || !user || !project) return false;
   if (!canConfirmPaymentRequestPaid(user, project)) return false;
   if (req.status === 'DRAFT' || req.status === 'PAID') return false;
-  return (
-    isDnttPurchasingSigned(req) &&
-    isDnttAccountantSigned(req) &&
-    isDnttDirectorApproved(req)
-  );
+  if (!isDnttPurchasingSigned(req)) return false;
+
+  const limitEval = evaluateDnttPoLimit(project, req);
+  if (!limitEval.poApproved) return false;
+  if (limitEval.isOverPoLimit) {
+    return isDnttDirectorApproved(req);
+  }
+  return true;
 }
 
 /** Quyền tải / cập nhật mẫu chữ ký điện tử của 1 nhân sự */
@@ -470,7 +570,7 @@ export function applyPoTierApproval(
       updatedAt: nowIso,
     };
   }
-  if (actor.role !== 'SUPER_ADMIN') {
+  if (!canApproveAsDirector(actor)) {
     return po;
   }
   return {
@@ -478,6 +578,7 @@ export function applyPoTierApproval(
     status: po.status === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
     completedAt: po.completedAt || nowIso,
     directorApproval: stamp,
+    proposalStatus: po.proposalStatus === 'NEEDS_SUPPLEMENT' ? undefined : po.proposalStatus,
     updatedAt: nowIso,
   };
 }
@@ -532,7 +633,7 @@ export function applyDnttTierApproval(
       updatedAt: nowIso,
     };
   }
-  if (actor.role !== 'SUPER_ADMIN') return req;
+  if (!canApproveAsDirector(actor)) return req;
   return {
     ...req,
     status: req.status === 'PAID' ? 'PAID' : 'APPROVED_WAITING_PAYMENT',
@@ -744,10 +845,16 @@ export interface DnttFooterSignaturesResult {
  */
 export function resolveDnttFooterSignatures(
   paymentRequest: PaymentRequest,
-  users: UserAccount[] = []
+  users: UserAccount[] = [],
+  linkedPo?: Pick<PurchaseOrder, 'directorApproval'> | null
 ): DnttFooterSignaturesResult {
   const isPaid = paymentRequest.status === 'PAID';
-  const isDirectorApproved = Boolean(paymentRequest.directorApproval) || isPaid;
+  const effectiveDirectorStamp =
+    paymentRequest.directorApproval || linkedPo?.directorApproval;
+  const isDirectorApproved =
+    Boolean(paymentRequest.directorApproval) ||
+    isPaid ||
+    (Boolean(linkedPo?.directorApproval) && isDnttPurchasingSigned(paymentRequest));
   const isPurchasingSigned = isDnttPurchasingSigned(paymentRequest);
   const validAcctApproval =
     paymentRequest.accountantApproval &&
@@ -871,11 +978,11 @@ export function resolveDnttFooterSignatures(
       ''
     : '';
 
-  // 3. GIÁM ĐỐC (CHỈ hiển thị khi Giám đốc đã ký duyệt tường minh hoặc chứng từ cũ đã PAID)
-  const targetDirName = normalizeMatchName(paymentRequest.directorApproval?.userName);
+  // 3. GIÁM ĐỐC (Tự động kế thừa dấu đỏ APPROVED từ PO đã duyệt hoặc chữ ký duyệt ĐNTT)
+  const targetDirName = normalizeMatchName(effectiveDirectorStamp?.userName);
   const matchedDirector =
-    (paymentRequest.directorApproval?.userId
-      ? users.find((u) => u.id === paymentRequest.directorApproval!.userId)
+    (effectiveDirectorStamp?.userId
+      ? users.find((u) => u.id === effectiveDirectorStamp.userId)
       : undefined) ||
     (targetDirName
       ? users.find((u) => normalizeMatchName(u.name) === targetDirName)
@@ -884,16 +991,16 @@ export function resolveDnttFooterSignatures(
 
   const showDirectorApprovedStamp = isDirectorApproved;
   const dirSigUrl = showDirectorApprovedStamp
-    ? resolveSignatureImageUrl(paymentRequest.directorApproval, users) ||
+    ? resolveSignatureImageUrl(effectiveDirectorStamp, users) ||
       matchedDirector?.signatureUrl
     : undefined;
   const dirName = showDirectorApprovedStamp
-    ? paymentRequest.directorApproval?.userName ||
+    ? effectiveDirectorStamp?.userName ||
       matchedDirector?.name ||
       'Nguyễn Duy Hưng'
     : '';
   const directorApprovedDate =
-    paymentRequest.directorApproval?.signedAt ||
+    effectiveDirectorStamp?.signedAt ||
     paymentRequest.paidAt ||
     paymentRequest.paidDate ||
     paymentRequest.completedAt ||
