@@ -211,27 +211,54 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
 
         {/* Zone 2 & 3: Active Staff Switcher + Notifs + Change Password + Logout */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-          {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (
-            <div className="hidden xl:flex items-center gap-1.5 bg-white/15 border border-white/25 rounded-xl px-2.5 py-1.5">
-              <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <div className="relative">
-                <select
-                  id="member-switcher-select"
-                  aria-label="Chuyển xem góc nhìn nhân sự đang hoạt động"
-                  value={currentUser.id}
-                  onChange={(e) => onSelectUserId(e.target.value)}
-                  className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[180px] truncate [&>option]:text-slate-900"
-                >
-                  {activeUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({getRoleShortLabel(u.role)})
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-200 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
+          {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (() => {
+            const roleOrder = [
+              'SUPER_ADMIN',
+              'PROJECT_DIRECTOR',
+              'PM',
+              'SITE_SUPERVISOR',
+              'PURCHASING',
+              'ACCOUNTANT',
+            ] as const;
+            const roleTitleMap: Record<string, string> = {
+              SUPER_ADMIN: 'Giám đốc',
+              PROJECT_DIRECTOR: 'Giám đốc Dự án',
+              PM: 'PM',
+              SITE_SUPERVISOR: 'Giám sát',
+              PURCHASING: 'Purchasing',
+              ACCOUNTANT: 'Kế toán',
+            };
+            const roleOptions = roleOrder
+              .map((r) => {
+                const match =
+                  currentUser.role === r
+                    ? currentUser
+                    : activeUsers.find((u) => u.role === r);
+                return match ? { user: match, label: roleTitleMap[r] } : null;
+              })
+              .filter((x): x is { user: typeof currentUser; label: string } => Boolean(x));
+            return (
+              <div className="hidden xl:flex items-center gap-1.5 bg-white/15 border border-white/25 rounded-xl px-2.5 py-1.5">
+                <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <div className="relative">
+                  <select
+                    id="member-switcher-select"
+                    aria-label="Chuyển đổi góc nhìn chức danh"
+                    value={currentUser.id}
+                    onChange={(e) => onSelectUserId(e.target.value)}
+                    className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[160px] truncate [&>option]:text-slate-900"
+                  >
+                    {roleOptions.map(({ user, label }) => (
+                      <option key={user.id} value={user.id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-200 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Notifications Popover */}
           <div className="relative" ref={notifContainerRef}>
@@ -473,10 +500,19 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
           <div className="flex items-center gap-2 pl-1.5 sm:pl-2.5 border-l border-white/20">
             <div className="hidden md:block text-right">
               <p className="text-xs font-extrabold text-white whitespace-nowrap">
-                {currentUser.name}
-              </p>
-              <p className="text-[11px] text-slate-200 whitespace-nowrap">
-                {currentUser.position || getRoleShortLabel(currentUser.role)}
+                {currentUser.role === 'SUPER_ADMIN'
+                  ? 'Giám đốc'
+                  : currentUser.role === 'PROJECT_DIRECTOR'
+                  ? 'Giám đốc Dự án'
+                  : currentUser.role === 'PM'
+                  ? 'PM'
+                  : currentUser.role === 'SITE_SUPERVISOR'
+                  ? 'Giám sát'
+                  : currentUser.role === 'PURCHASING'
+                  ? 'Purchasing'
+                  : currentUser.role === 'ACCOUNTANT'
+                  ? 'Kế toán'
+                  : getRoleShortLabel(currentUser.role)}
               </p>
             </div>
             <button

@@ -617,15 +617,28 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
               className="min-w-0 text-left cursor-pointer py-0.5"
             >
               <div className="flex items-center gap-1">
-                <span className="text-xs font-extrabold text-white truncate max-w-[110px] sm:max-w-[165px]">
-                  {currentUser.name}
+                <span className="text-xs font-extrabold text-white truncate max-w-[130px] sm:max-w-[165px]">
+                  {currentUser.role === 'SUPER_ADMIN'
+                    ? 'Giám đốc'
+                    : currentUser.role === 'PROJECT_DIRECTOR'
+                    ? 'Giám đốc Dự án'
+                    : currentUser.role === 'PM'
+                    ? 'PM'
+                    : currentUser.role === 'SITE_SUPERVISOR'
+                    ? 'Giám sát'
+                    : currentUser.role === 'PURCHASING'
+                    ? 'Purchasing'
+                    : currentUser.role === 'ACCOUNTANT'
+                    ? 'Kế toán'
+                    : getRoleShortLabel(currentUser.role)}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-blue-200 shrink-0" />
               </div>
-              <p className="text-[10px] font-bold text-amber-300 truncate leading-tight">
-                {getRoleShortLabel(currentUser.role)}
-                {selectedProject ? ` · ${selectedProject.code}` : ''}
-              </p>
+              {selectedProject && (
+                <p className="text-[10px] font-bold text-amber-300 truncate leading-tight">
+                  {selectedProject.code}
+                </p>
+              )}
             </button>
           </div>
 
@@ -701,31 +714,58 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
                   </div>
                 )}
 
-                {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (
-                  <div className="bg-white border border-[#cbd5e1] rounded-xl p-2 space-y-1">
-                    <label
-                      htmlFor="member-switcher-select"
-                      className="text-[10px] font-extrabold uppercase tracking-wider text-[#3b4b72] block"
-                    >
-                      Chuyển góc nhìn nhân sự
-                    </label>
-                    <select
-                      id="member-switcher-select"
-                      value={currentUser.id}
-                      onChange={(e) => {
-                        onSelectUserId(e.target.value);
-                        setAccountOpen(false);
-                      }}
-                      className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 text-xs font-bold text-slate-900"
-                    >
-                      {activeUsers.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name} ({getRoleShortLabel(u.role)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (() => {
+                  const roleOrder = [
+                    'SUPER_ADMIN',
+                    'PROJECT_DIRECTOR',
+                    'PM',
+                    'SITE_SUPERVISOR',
+                    'PURCHASING',
+                    'ACCOUNTANT',
+                  ] as const;
+                  const roleTitleMap: Record<string, string> = {
+                    SUPER_ADMIN: 'Giám đốc',
+                    PROJECT_DIRECTOR: 'Giám đốc Dự án',
+                    PM: 'PM',
+                    SITE_SUPERVISOR: 'Giám sát',
+                    PURCHASING: 'Purchasing',
+                    ACCOUNTANT: 'Kế toán',
+                  };
+                  const roleOptions = roleOrder
+                    .map((r) => {
+                      const match =
+                        currentUser.role === r
+                          ? currentUser
+                          : activeUsers.find((u) => u.role === r);
+                      return match ? { user: match, label: roleTitleMap[r] } : null;
+                    })
+                    .filter((x): x is { user: typeof currentUser; label: string } => Boolean(x));
+                  return (
+                    <div className="bg-white border border-[#cbd5e1] rounded-xl p-2 space-y-1">
+                      <label
+                        htmlFor="member-switcher-select"
+                        className="text-[10px] font-extrabold uppercase tracking-wider text-[#3b4b72] block"
+                      >
+                        Chuyển góc nhìn chức danh
+                      </label>
+                      <select
+                        id="member-switcher-select"
+                        value={currentUser.id}
+                        onChange={(e) => {
+                          onSelectUserId(e.target.value);
+                          setAccountOpen(false);
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2 py-1.5 text-xs font-bold text-slate-900"
+                      >
+                        {roleOptions.map(({ user, label }) => (
+                          <option key={user.id} value={user.id}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
 
                 {onOpenMySignature && (
                   <button

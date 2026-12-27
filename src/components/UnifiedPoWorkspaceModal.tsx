@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  CornerUpLeft,
   ExternalLink,
   FileCheck2,
   FileDown,
@@ -14,13 +15,16 @@ import {
   Layers,
   Loader2,
   Lock,
+  Package,
   Paperclip,
   Pencil,
   Plus,
+  Printer,
   Receipt,
   Save,
   SearchCheck,
   Send,
+  ShieldCheck,
   Trash2,
   X,
   Zap,
@@ -72,7 +76,9 @@ import {
 } from '../utils/permissions';
 import {
   canAccountantConfirmDnttPaidNow,
+  canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
+  evaluateDnttPoLimit,
   isPoSubmittedForApproval,
   isPoUnlockedForDntt,
 } from '../utils/documentApprovals';
@@ -129,10 +135,12 @@ import {
 import { DocumentStatusBadge, InfoTooltip } from './RowActionMenu';
 
 type UnifiedRibbonTabId =
-  | UnifiedPoTabId
-  | 'ADDENDUMS'
-  | 'HISTORY'
-  | 'ATTACHMENTS';
+  | 'PO'
+  | 'CONTRACT'
+  | 'DNTT'
+  | 'HISTORY';
+
+type ContractSubViewId = 'ORIGINAL' | 'ADDENDUMS' | 'LIQUIDATION';
 
 interface UnifiedPoWorkspaceModalProps {
   project: Project;
@@ -373,8 +381,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       checkCanEditOrDeletePoContract(currentUser, false, project, users) &&
       canManage
   );
-  const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(() =>
-    initialTab ?? resolveSmartInitialWorkspaceTab(editingPo, project.paymentRequests ?? [])
+  const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(() => {
+    const raw =
+      initialTab ?? resolveSmartInitialWorkspaceTab(editingPo, project.paymentRequests ?? []);
+    if ((raw as string) === 'ADDENDUMS') return 'CONTRACT';
+    if ((raw as string) === 'ATTACHMENTS') return 'HISTORY';
+    return (raw === 'PO' || raw === 'CONTRACT' || raw === 'DNTT' ? raw : 'PO') as UnifiedRibbonTabId;
+  });
+  const [contractSubView, setContractSubView] = useState<ContractSubViewId>(() =>
+    (initialTab as string) === 'ADDENDUMS' ? 'ADDENDUMS' : 'ORIGINAL'
   );
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
@@ -780,25 +795,212 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     });
   };
 
-  // Danh sách PO liên quan cùng đối tác (Tab Phát sinh & Phụ lục)
+  // Danh sách PO liên quan cùng đối tác (Tab Phát sinh & Phụ lục + Thanh chuyển nhanh ngang)
   const relatedPartnerPos = useMemo(() => {
     if (!effectivePo) return [];
     const normName = (effectivePo.partnerName || '').trim().toLowerCase();
-    return (project.purchaseOrders ?? []).filter((candidate) => {
-      if (!canUserOpenPoInWorkspace(currentUser, candidate)) return false;
-      if (
-        effectivePo.linkedContractorId &&
-        candidate.linkedContractorId &&
-        candidate.linkedContractorId === effectivePo.linkedContractorId
-      ) {
-        return true;
-      }
-      return (
-        normName.length > 0 &&
-        (candidate.partnerName || '').trim().toLowerCase() === normName
-      );
-    });
+    return (project.purchaseOrders ?? [])
+      .filter((candidate) => {
+        if (candidate.status === 'CANCELLED') return false;
+        if (!canUserOpenPoInWorkspace(currentUser, candidate)) return false;
+        if (
+          effectivePo.linkedContractorId &&
+          candidate.linkedContractorId &&
+          candidate.linkedContractorId === effectivePo.linkedContractorId
+        ) {
+          return true;
+        }
+        return (
+          normName.length > 0 &&
+          (candidate.partnerName || '').trim().toLowerCase() === normName
+        );
+      })
+      .sort((a, b) => {
+        const aVar = Boolean(a.isAddendum);
+        const bVar = Boolean(b.isAddendum);
+        if (aVar !== bVar) return aVar ? 1 : -1;
+        return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+      });
   }, [project.purchaseOrders, effectivePo, currentUser]);
+
+  const [showPackageLiquidation, setShowPackageLiquidation] = useState(false);
+  const [creatingVariationBusy, setCreatingVariationBusy] = useState(false);
+  const [poRejectOpen, setPoRejectOpen] = useState(false);
+  const [poRejectReason, setPoRejectReason] = useState('');
+  const [poApprovalBusy, setPoApprovalBusy] = useState<'SUBMIT' | 'APPROVE' | 'REJECT' | null>(
+    null
+  );
+
+  useEffect(() => {
+    setPoRejectOpen(false);
+    setPoRejectReason('');
+  }, [editingPo?.id]);
+
+  const rootPackagePo = useMemo(
+    () => relatedPartnerPos.find((p) => !p.isAddendum) ?? relatedPartnerPos[0] ?? effectivePo ?? null,
+    [relatedPartnerPos, effectivePo]
+  );
+
+  const packageLiquidationSummary = useMemo(() => {
+    if (relatedPartnerPos.length === 0) return null;
+    let totalPreTax = 0;
+    let totalTax = 0;
+    let totalGross = 0;
+    let totalPaid = 0;
+    const rows: Array<{
+      id: string;
+      label: string;
+      poNumber: string;
+      workScope: string;
+      isVariation: boolean;
+      isApproved: boolean;
+      preTax: number;
+      tax: number;
+      gross: number;
+      paid: number;
+      remaining: number;
+    }> = [];
+    let varIdx = 0;
+    for (const poItem of relatedPartnerPos) {
+      const fin = computePoFinancials(poItem);
+      const isVar = Boolean(poItem.isAddendum);
+      if (isVar) varIdx += 1;
+      const paidInst = (poItem.installments ?? []).reduce(
+        (s, inst) => s + (inst.isPaid ? Number(inst.amount) || 0 : 0),
+        0
+      );
+      const paidDntt = (project.paymentRequests ?? [])
+        .filter((r) => r.poId === poItem.id && r.status === 'PAID')
+        .reduce((s, r) => s + Number(r.actualPaymentAmount || r.requestedAmount || 0), 0);
+      const paid = Math.max(paidInst, paidDntt);
+      const preTax = Number(fin.preTaxAmount || poItem.preTaxAmount || 0);
+      const gross = Number(fin.totalAmount || 0);
+      const tax = Math.max(0, gross - preTax);
+      totalPreTax += preTax;
+      totalTax += tax;
+      totalGross += gross;
+      totalPaid += paid;
+      rows.push({
+        id: poItem.id,
+        label: isVar ? `PO Phát sinh ${String(varIdx).padStart(2, '0')}` : 'PO Gốc',
+        poNumber: formatPoDisplayNumber(poItem.poNumber, poItem.revision),
+        workScope: poItem.workScope || '',
+        isVariation: isVar,
+        isApproved: Boolean(poItem.directorApproval),
+        preTax,
+        tax,
+        gross,
+        paid,
+        remaining: Math.max(0, gross - paid),
+      });
+      for (const [aIdx, add] of (poItem.inlineAddendums ?? [])
+        .filter((a) => a.status === 'APPROVED')
+        .entries()) {
+        const aPre = Number(add.preTaxAmount) || 0;
+        const aTax = Number(add.vatAmount) || 0;
+        const aGross = Number(add.totalAmount) || 0;
+        totalPreTax += aPre;
+        totalTax += aTax;
+        totalGross += aGross;
+        rows.push({
+          id: add.id || `${poItem.id}-add-${aIdx}`,
+          label: `Phụ lục PS ${String(aIdx + 1).padStart(2, '0')}`,
+          poNumber: add.addendumPoNumber || poItem.poNumber,
+          workScope: add.workScope || 'Phụ lục phát sinh',
+          isVariation: true,
+          isApproved: true,
+          preTax: aPre,
+          tax: aTax,
+          gross: aGross,
+          paid: 0,
+          remaining: aGross,
+        });
+      }
+    }
+    return {
+      partnerName: rootPackagePo?.partnerName || effectivePo?.partnerName || '',
+      rows,
+      totalPreTax,
+      totalTax,
+      totalGross,
+      totalPaid,
+      totalRemaining: Math.max(0, totalGross - totalPaid),
+    };
+  }, [relatedPartnerPos, project.paymentRequests, rootPackagePo, effectivePo]);
+
+  const handleQuickCreateVariationFromSwitcher = async () => {
+    const base = rootPackagePo ?? effectivePo;
+    if (!base || creatingVariationBusy) return;
+    setCreatingVariationBusy(true);
+    setBanner(null);
+    try {
+      const existingVarCount = relatedPartnerPos.filter((p) => p.isAddendum).length;
+      const nextIdx = existingVarCount + 1;
+      const baseNumClean = (base.poNumber || 'PO').replace(/-PS\d+$/i, '');
+      const nextPoNumber = `${baseNumClean}-PS${String(nextIdx).padStart(2, '0')}`;
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const res = await onSavePo({
+        poNumber: nextPoNumber,
+        poDate: todayIso,
+        partnerType: base.partnerType,
+        partnerCode: base.partnerCode || '',
+        partnerName: base.partnerName,
+        partnerAttention: base.partnerAttention || base.partnerRepName || '',
+        partnerAddress: base.partnerAddress || '',
+        partnerEmail: base.partnerEmail || '',
+        partnerMobile: base.partnerMobile || '',
+        partnerTaxCode: base.partnerTaxCode || '',
+        partnerRepName: base.partnerRepName || '',
+        partnerRepTitle: base.partnerRepTitle || '',
+        partnerDob: base.partnerDob || '',
+        partnerIdCard: base.partnerIdCard || '',
+        partnerIdCardDate: base.partnerIdCardDate || '',
+        partnerIdCardPlace: base.partnerIdCardPlace || '',
+        partnerIdCardFrontUrl: base.partnerIdCardFrontUrl || '',
+        partnerIdCardBackUrl: base.partnerIdCardBackUrl || '',
+        refText: `Phát sinh từ ${base.poNumber}`,
+        workScope: `Phát sinh đợt ${String(nextIdx).padStart(2, '0')} — ${base.workScope || base.partnerName}`,
+        preTaxAmount: 0,
+        vatPercent: base.partnerType === 'LABOR' ? 0 : base.vatPercent,
+        contractNumber: base.contractNumber
+          ? `${base.contractNumber}-PL${String(nextIdx).padStart(2, '0')}`
+          : nextPoNumber,
+        bankAccountNumber: base.bankAccountNumber || '',
+        bankName: base.bankName || '',
+        bankAccountHolder: base.bankAccountHolder || base.partnerName,
+        startDate: todayIso,
+        endDate: base.endDate || todayIso,
+        warrantyMode: base.warrantyMode || 'NONE',
+        warrantyRetentionPercent: base.warrantyRetentionPercent || 0,
+        warrantyMonths: base.warrantyMonths || 0,
+        isAddendum: true,
+        parentPoId: base.id,
+        linkedContractorId: base.linkedContractorId,
+        installments: [
+          {
+            id: `ps-inst-${Date.now()}`,
+            label: 'Đợt 1 - Thanh toán phát sinh 100%',
+            percent: 100,
+            amount: 0,
+            dueCondition: 'Sau nghiệm thu khối lượng phát sinh',
+            isPaid: false,
+          },
+        ],
+      });
+      if (!res.ok) {
+        setBanner({ type: 'err', text: res.error || 'Không thể khởi tạo nhanh PO Phát sinh.' });
+      } else if (res.purchaseOrder) {
+        setBanner({
+          type: 'ok',
+          text: `Đã tạo nhanh ${nextPoNumber} (tự kế thừa 100% thông tin đối tác & tài khoản từ PO Gốc).`,
+        });
+        onSelectPo?.(res.purchaseOrder, 'PO');
+        setIsEditingMode(true);
+      }
+    } finally {
+      setCreatingVariationBusy(false);
+    }
+  };
 
   // Danh sách file đính kèm (Báo giá + CCCD 2 mặt)
   const attachments = useMemo(() => {
@@ -973,13 +1175,23 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       id: 'PO',
       testId: 'unified-tab-po',
       label: 'ĐƠN ĐẶT HÀNG (PO)',
+      badge: (() => {
+        const varCount = relatedPartnerPos.filter((p) => p.isAddendum).length;
+        return varCount > 0 ? `+${varCount} PS` : undefined;
+      })(),
       icon: <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />,
       activeClass: 'bg-slate-900 text-white border-slate-900 shadow-sm',
     },
     {
       id: 'CONTRACT',
       testId: 'unified-tab-contract',
-      label: `HỢP ĐỒNG (${header.contractLabel})`,
+      label: 'HỢP ĐỒNG & PHỤ LỤC',
+      badge: (() => {
+        const inlineCount = (rootPackagePo?.inlineAddendums ?? effectivePo?.inlineAddendums ?? []).filter(
+          (a) => a.status !== 'CANCELLED'
+        ).length;
+        return inlineCount > 0 ? `${inlineCount} PL` : undefined;
+      })(),
       icon: <FileText className="w-3.5 h-3.5 shrink-0" />,
       activeClass: 'bg-amber-500 text-slate-950 border-amber-600 shadow-sm',
     },
@@ -1002,37 +1214,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       activeClass: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
     },
     {
-      id: 'ADDENDUMS',
-      testId: 'unified-tab-addendums',
-      label: 'PHÁT SINH & PHỤ LỤC',
-      badge: (() => {
-        const inlineCount = (effectivePo?.inlineAddendums ?? []).filter(
-          (a) => a.status !== 'CANCELLED'
-        ).length;
-        const totalBadge = inlineCount + Math.max(0, relatedPartnerPos.length - 1);
-        return totalBadge > 0 ? totalBadge : undefined;
-      })(),
-      icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
-      activeClass: 'bg-sky-700 text-white border-sky-800 shadow-sm',
-    },
-    {
       id: 'HISTORY',
       testId: 'unified-tab-history',
-      label: 'LỊCH SỬ THANH TOÁN',
-      badge:
-        installments.filter((i) => i.isPaid).length > 0
-          ? `${installments.filter((i) => i.isPaid).length}/${installments.length}`
-          : undefined,
+      label: 'LỊCH SỬ THANH TOÁN & ĐÍNH KÈM',
+      badge: (() => {
+        const paidCount = installments.filter((i) => i.isPaid).length;
+        if (paidCount > 0 && attachments.length > 0) {
+          return `${paidCount}/${installments.length} · ${attachments.length} tệp`;
+        }
+        if (paidCount > 0) return `${paidCount}/${installments.length}`;
+        if (attachments.length > 0) return `${attachments.length} tệp`;
+        return undefined;
+      })(),
       icon: <History className="w-3.5 h-3.5 shrink-0" />,
       activeClass: 'bg-indigo-700 text-white border-indigo-800 shadow-sm',
-    },
-    {
-      id: 'ATTACHMENTS',
-      testId: 'unified-tab-attachments',
-      label: 'ĐÍNH KÈM (BÁO GIÁ / CCCD)',
-      badge: attachments.length > 0 ? attachments.length : undefined,
-      icon: <Paperclip className="w-3.5 h-3.5 shrink-0" />,
-      activeClass: 'bg-slate-700 text-white border-slate-800 shadow-sm',
     },
   ];
 
@@ -1103,6 +1298,110 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         </div>
       </header>
 
+      {/* ================= THANH CHUYỂN NGANG 1 CHẠM: PO GỐC ([Số tiền]) | PO PHÁT SINH 01 ([Số tiền]) | ➕ TẠO PO PHÁT SINH ================= */}
+      {effectivePo && (
+        <div
+          data-testid="po-sibling-switcher-bar"
+          className="no-print bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shrink-0 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar"
+        >
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(() => {
+              let vNum = 0;
+              return (relatedPartnerPos.length > 0 ? relatedPartnerPos : [effectivePo]).map((sib) => {
+                const isVar = Boolean(sib.isAddendum);
+                if (isVar) vNum += 1;
+                const isCurrent = sib.id === effectivePo.id;
+                const isSibApproved = Boolean(sib.directorApproval);
+                const sibTotal = computePoFinancials(sib).totalAmount;
+                return (
+                  <button
+                    key={sib.id}
+                    type="button"
+                    onClick={() => {
+                      setShowPackageLiquidation(false);
+                      if (!isCurrent) {
+                        const targetTab: UnifiedPoTabId =
+                          activeTab === 'DNTT'
+                            ? 'DNTT'
+                            : activeTab === 'CONTRACT'
+                            ? 'CONTRACT'
+                            : 'PO';
+                        onSelectPo?.(sib, targetTab);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      isCurrent && !showPackageLiquidation
+                        ? isVar
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                          : 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : isVar
+                        ? 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isVar ? (
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Package className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {isVar ? `PO Phát sinh ${String(vNum).padStart(2, '0')}` : 'PO Gốc'}
+                    </span>
+                    <span className="font-mono-tabular text-[11px] font-extrabold">
+                      ({formatVND(sibTotal)})
+                    </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isSibApproved ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                      title={isSibApproved ? 'Đã duyệt' : 'Chờ duyệt'}
+                    />
+                  </button>
+                );
+              });
+            })()}
+
+            {(currentUser.role === 'PURCHASING' || currentUser.role === 'SUPER_ADMIN') && (
+              <button
+                type="button"
+                data-testid="switcher-add-variation-btn"
+                disabled={creatingVariationBusy}
+                onClick={() => void handleQuickCreateVariationFromSwitcher()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-dashed border-orange-400 bg-orange-50/80 hover:bg-orange-100 text-orange-800 text-[11px] font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+              >
+                {creatingVariationBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                <span>➕ Tạo PO Phát sinh</span>
+              </button>
+            )}
+          </div>
+
+          {packageLiquidationSummary && (
+            <button
+              type="button"
+              data-testid="switcher-package-liquidation-btn"
+              onClick={() => {
+                setShowPackageLiquidation(false);
+                setActiveTab('CONTRACT');
+                setContractSubView('LIQUIDATION');
+                scrollContainerRef.current?.scrollTo({ top: 0 });
+              }}
+              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                activeTab === 'CONTRACT' && contractSubView === 'LIQUIDATION'
+                  ? 'bg-indigo-700 text-white border-indigo-700 shadow-xs'
+                  : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+              <span>Biên bản Thanh lý Gói</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Feedback Banner */}
       {banner && (
         <div
@@ -1130,6 +1429,143 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
       >
+        {/* BẢNG TỔNG HỢP THANH LÝ GÓI (CỘNG DỒN PO GỐC + TẤT CẢ PO PHÁT SINH + PHỤ LỤC) */}
+        {showPackageLiquidation && packageLiquidationSummary && (
+          <div
+            data-testid="package-liquidation-summary-panel"
+            className="max-w-5xl mx-auto my-4 bg-white rounded-xl border border-indigo-200 shadow-md overflow-hidden print:shadow-none print:border-0"
+          >
+            <div className="px-5 py-3.5 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2 print:bg-white print:text-slate-950 print:border-b print:border-slate-900">
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wide">
+                  📑 Tổng hợp Thanh lý Gói thầu — {packageLiquidationSummary.partnerName}
+                </h2>
+                <p className="text-[11px] text-indigo-200 print:text-slate-600">
+                  Dự án: {project.code} · {project.name} · Gồm PO Gốc &amp; toàn bộ Phát sinh ({packageLiquidationSummary.rows.length} hạng mục)
+                </p>
+              </div>
+              <div className="no-print flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-indigo-950 hover:bg-indigo-50 text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>In Biên bản Thanh lý Gói</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPackageLiquidation(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-900 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Quay lại PO</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Tổng trước thuế</p>
+                  <p className="text-sm font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    {formatVND(packageLiquidationSummary.totalPreTax)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                  <p className="text-[11px] font-semibold text-slate-500">Tổng giá trị quyết toán gói</p>
+                  <p className="text-sm font-extrabold text-indigo-800 tabular-nums mt-0.5">
+                    {formatVND(packageLiquidationSummary.totalGross)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5">
+                  <p className="text-[11px] font-semibold text-emerald-700">Tổng đã thanh toán</p>
+                  <p className="text-sm font-extrabold text-emerald-800 tabular-nums mt-0.5">
+                    {formatVND(packageLiquidationSummary.totalPaid)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5">
+                  <p className="text-[11px] font-semibold text-amber-800">Còn lại cần thanh lý</p>
+                  <p className="text-sm font-extrabold text-amber-900 tabular-nums mt-0.5">
+                    {formatVND(packageLiquidationSummary.totalRemaining)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 text-left">
+                      <th className="px-3 py-2 font-bold">Phân loại / Số PO</th>
+                      <th className="px-3 py-2 font-bold">Nội dung công việc</th>
+                      <th className="px-3 py-2 font-bold text-center">Trạng thái</th>
+                      <th className="px-3 py-2 font-bold text-right">Giá trị chốt</th>
+                      <th className="px-3 py-2 font-bold text-right">Đã chi</th>
+                      <th className="px-3 py-2 font-bold text-right">Còn lại</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {packageLiquidationSummary.rows.map((r) => (
+                      <tr
+                        key={r.id}
+                        className={r.isVariation ? 'bg-orange-50/40' : 'bg-white'}
+                      >
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`font-bold ${
+                              r.isVariation ? 'text-orange-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {r.label}
+                          </span>
+                          <p className="text-[11px] font-mono-tabular text-slate-500">
+                            {r.poNumber}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700">{r.workScope || '—'}</td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10.5px] font-bold ${
+                              r.isApproved
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {r.isApproved ? 'Đã duyệt' : 'Chờ duyệt'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-slate-900 tabular-nums">
+                          {formatVND(r.gross)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                          {formatVND(r.paid)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-extrabold text-slate-900 tabular-nums">
+                          {formatVND(r.remaining)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-900 text-white font-extrabold">
+                      <td colSpan={3} className="px-3 py-2.5 uppercase">
+                        TỔNG CỘNG THANH LÝ TOÀN GÓI
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {formatVND(packageLiquidationSummary.totalGross)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-emerald-300">
+                        {formatVND(packageLiquidationSummary.totalPaid)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-amber-300">
+                        {formatVND(packageLiquidationSummary.totalRemaining)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Nhắc nhở nổi bật cho Purchasing khi Quản lý gắn cờ kiểm tra bất thường / trùng lặp PO */}
         {effectivePo && !isPoCancelled && effectivePo.needsPurchasingAudit && (
           <div
@@ -1687,105 +2123,305 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           </div>
         )}
 
-        {/* TAB 2 — HỢP ĐỒNG (HĐGKTG / HĐTC — BẢN IN A4) */}
+        {/* TAB 2 — HỢP ĐỒNG & PHỤ LỤC (HỢP ĐỒNG GỐC · PHỤ LỤC HỢP ĐỒNG PHÁT SINH · BIÊN BẢN THANH LÝ HỢP ĐỒNG) */}
         {effectivePo && (activeTab === 'CONTRACT' || printTarget === 'CONTRACT') && (
           <div
             className={
               printTarget === 'CONTRACT'
                 ? 'block'
                 : activeTab === 'CONTRACT'
-                ? 'block no-print'
+                ? 'block'
                 : 'hidden'
             }
           >
-            {fin?.needsContract ? (
-              <ZoomableDocumentViewport
-                label={`Hợp đồng (${header.poCodeDisplay})`}
-                baseWidthPx={820}
+            {/* Thanh chọn nhanh 3 hồ sơ pháp lý ngay trong Tab HỢP ĐỒNG & PHỤ LỤC */}
+            <div className="no-print max-w-5xl mx-auto mt-3 mb-2 px-3 sm:px-0 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
+                <button
+                  type="button"
+                  data-testid="contract-subtab-original"
+                  onClick={() => setContractSubView('ORIGINAL')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    contractSubView === 'ORIGINAL'
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  📄 Hợp đồng gốc ({header.contractLabel})
+                </button>
+                <button
+                  type="button"
+                  data-testid="contract-subtab-addendums"
+                  onClick={() => setContractSubView('ADDENDUMS')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    contractSubView === 'ADDENDUMS'
+                      ? 'bg-sky-700 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  📑 Phụ lục Hợp đồng phát sinh (
+                  {(rootPackagePo?.inlineAddendums ?? effectivePo.inlineAddendums ?? []).filter(
+                    (a) => a.status !== 'CANCELLED'
+                  ).length}
+                  )
+                </button>
+                <button
+                  type="button"
+                  data-testid="contract-subtab-liquidation"
+                  onClick={() => setContractSubView('LIQUIDATION')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    contractSubView === 'LIQUIDATION'
+                      ? 'bg-indigo-700 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  📋 Biên bản Thanh lý Hợp đồng (Gộp PO Gốc + Phát sinh)
+                </button>
+              </div>
+            </div>
+
+            {/* SUB-VIEW 2A: HỢP ĐỒNG GỐC */}
+            {(contractSubView === 'ORIGINAL' || printTarget === 'CONTRACT') && (
+              fin?.needsContract ? (
+                <ZoomableDocumentViewport
+                  label={`Hợp đồng (${header.poCodeDisplay})`}
+                  baseWidthPx={820}
+                >
+                  <LinkedContractModal
+                    embedded
+                    isUnsavedDraft={isUnsavedDraft}
+                    project={project}
+                    po={effectivePo}
+                    currentUser={currentUser}
+                    canManage={canEditOrDeletePoContract}
+                    onClose={onClose}
+                    onSaveContract={async (updates) => {
+                      if (isPaidLocked) {
+                        return {
+                          ok: false,
+                          error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                        };
+                      }
+                      if (!editingPo || !onUpdateLinkedContract) {
+                        return {
+                          ok: false,
+                          error:
+                            'Vui lòng lưu PO trước khi lưu chỉnh sửa hợp đồng.',
+                        };
+                      }
+                      return onUpdateLinkedContract(editingPo.id, updates);
+                    }}
+                    onCompleteContract={async () => {
+                      if (isPaidLocked) {
+                        return {
+                          ok: false,
+                          error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                        };
+                      }
+                      if (!editingPo || !onCompleteLinkedContract) {
+                        return { ok: false, error: 'Chưa có PO đã lưu để gửi hợp đồng.' };
+                      }
+                      return onCompleteLinkedContract(editingPo.id);
+                    }}
+                    onSkipContract={
+                      !isPaidLocked && editingPo && onSkipLinkedContract
+                        ? () => onSkipLinkedContract(editingPo.id)
+                        : undefined
+                    }
+                    onAdvanceToDntt={() => {
+                      setActiveTab('DNTT');
+                      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    onAccountantApprovePrint={
+                      !isPaidLocked && editingPo && onAccountantApproveContractPrint
+                        ? () => onAccountantApproveContractPrint(editingPo.id)
+                        : undefined
+                    }
+                    onAccountantReturn={
+                      !isPaidLocked && editingPo && onAccountantReturnContract
+                        ? (reason) => onAccountantReturnContract(editingPo.id, reason)
+                        : undefined
+                    }
+                  />
+                </ZoomableDocumentViewport>
+              ) : (
+                <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-3">
+                  <FileCheck2 className="w-10 h-10 text-emerald-600 mx-auto" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {effectivePo.skipContract
+                      ? 'Đã bỏ qua bước Hợp đồng (Chỉ làm PO & ĐNTT)'
+                      : effectivePo.partnerType === 'LABOR'
+                      ? 'Miễn bắt buộc Hợp đồng Giao khoán (< 5.000.000 VNĐ)'
+                      : 'Không yêu cầu lập Hợp đồng'}
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {effectivePo.skipContract
+                      ? `Đã xác nhận bởi ${effectivePo.skipContractByName || 'Purchasing'} — Hồ sơ chuyển thẳng sang bước Phiếu ĐNTT.`
+                      : effectivePo.partnerType === 'LABOR'
+                      ? 'Gói Nhân công / Tổ thợ dưới 5.000.000 VNĐ được miễn lập HĐGKTG và miễn khấu trừ thuế TNCN.'
+                      : 'PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ 5.000.000 VNĐ trở xuống chỉ cần Đơn đặt hàng (PO) và Phiếu ĐNTT.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setContractSubView('LIQUIDATION')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer"
+                    >
+                      <span>📋 Xem Biên bản Thanh lý Gói</span>
+                    </button>
+                    {!effectivePoPaidFromAdvance && (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('DNTT')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <span>→ Chuyển sang Phiếu ĐNTT</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
+
+            {/* SUB-VIEW 2C: BIÊN BẢN THANH LÝ HỢP ĐỒNG (TỰ ĐỘNG CỘNG GỘP PO GỐC + TẤT CẢ PO PHÁT SINH) */}
+            {contractSubView === 'LIQUIDATION' && packageLiquidationSummary && (
+              <div
+                data-testid="contract-liquidation-sheet"
+                className="max-w-5xl mx-auto my-4 bg-white rounded-xl border border-indigo-200 shadow-sm overflow-hidden print:shadow-none print:border-0"
               >
-                <LinkedContractModal
-                  embedded
-                  isUnsavedDraft={isUnsavedDraft}
-                  project={project}
-                  po={effectivePo}
-                  currentUser={currentUser}
-                  canManage={canEditOrDeletePoContract}
-                  onClose={onClose}
-                  onSaveContract={async (updates) => {
-                    if (isPaidLocked) {
-                      return {
-                        ok: false,
-                        error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
-                      };
-                    }
-                    if (!editingPo || !onUpdateLinkedContract) {
-                      return {
-                        ok: false,
-                        error:
-                          'Vui lòng lưu PO trước khi lưu chỉnh sửa hợp đồng.',
-                      };
-                    }
-                    return onUpdateLinkedContract(editingPo.id, updates);
-                  }}
-                  onCompleteContract={async () => {
-                    if (isPaidLocked) {
-                      return {
-                        ok: false,
-                        error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
-                      };
-                    }
-                    if (!editingPo || !onCompleteLinkedContract) {
-                      return { ok: false, error: 'Chưa có PO đã lưu để gửi hợp đồng.' };
-                    }
-                    return onCompleteLinkedContract(editingPo.id);
-                  }}
-                  onSkipContract={
-                    !isPaidLocked && editingPo && onSkipLinkedContract
-                      ? () => onSkipLinkedContract(editingPo.id)
-                      : undefined
-                  }
-                  onAdvanceToDntt={() => {
-                    setActiveTab('DNTT');
-                    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  onAccountantApprovePrint={
-                    !isPaidLocked && editingPo && onAccountantApproveContractPrint
-                      ? () => onAccountantApproveContractPrint(editingPo.id)
-                      : undefined
-                  }
-                  onAccountantReturn={
-                    !isPaidLocked && editingPo && onAccountantReturnContract
-                      ? (reason) => onAccountantReturnContract(editingPo.id, reason)
-                      : undefined
-                  }
-                />
-              </ZoomableDocumentViewport>
-            ) : (
-              <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-3">
-                <FileCheck2 className="w-10 h-10 text-emerald-600 mx-auto" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  {effectivePo.skipContract
-                    ? 'Đã bỏ qua bước Hợp đồng (Chỉ làm PO & ĐNTT)'
-                    : effectivePo.partnerType === 'LABOR'
-                    ? 'Miễn bắt buộc Hợp đồng Giao khoán (< 5.000.000 VNĐ)'
-                    : 'Không yêu cầu lập Hợp đồng'}
-                </h3>
-                <p className="text-xs text-slate-600">
-                  {effectivePo.skipContract
-                    ? `Đã xác nhận bởi ${effectivePo.skipContractByName || 'Purchasing'} — Hồ sơ chuyển thẳng sang bước Phiếu ĐNTT.`
-                    : effectivePo.partnerType === 'LABOR'
-                    ? 'Gói Nhân công / Tổ thợ dưới 5.000.000 VNĐ được miễn lập HĐGKTG và miễn khấu trừ thuế TNCN.'
-                    : 'PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ 5.000.000 VNĐ trở xuống chỉ cần Đơn đặt hàng (PO) và Phiếu ĐNTT.'}
-                </p>
-                {!effectivePoPaidFromAdvance && (
+                <div className="px-5 py-4 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2 print:bg-white print:text-slate-950 print:border-b-2 print:border-slate-900">
+                  <div>
+                    <h2 className="text-sm font-extrabold uppercase tracking-wide">
+                      BIÊN BẢN THANH LÝ HỢP ĐỒNG &amp; QUYẾT TOÁN GÓI THẦU
+                    </h2>
+                    <p className="text-[11px] text-indigo-200 print:text-slate-700 mt-0.5">
+                      Đối tác: <strong>{packageLiquidationSummary.partnerName}</strong> · Dự án:{' '}
+                      {project.code} — {project.name} (Gộp PO Gốc + toàn bộ PO Phát sinh &amp; Phụ lục)
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => switchTab('DNTT')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    onClick={() => window.print()}
+                    className="no-print inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-indigo-950 hover:bg-indigo-50 text-xs font-bold cursor-pointer"
                   >
-                    <span>→ Chuyển sang Thẻ ③ Phiếu ĐNTT</span>
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>In Biên bản Thanh lý</span>
                   </button>
-                )}
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                      <p className="text-[11px] font-semibold text-slate-500">Tổng trước thuế</p>
+                      <p className="text-sm font-extrabold text-slate-900 tabular-nums mt-0.5">
+                        {formatVND(packageLiquidationSummary.totalPreTax)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2.5">
+                      <p className="text-[11px] font-semibold text-indigo-700">Tổng giá trị quyết toán gói</p>
+                      <p className="text-sm font-extrabold text-indigo-900 tabular-nums mt-0.5">
+                        {formatVND(packageLiquidationSummary.totalGross)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5">
+                      <p className="text-[11px] font-semibold text-emerald-700">Tổng đã thanh toán</p>
+                      <p className="text-sm font-extrabold text-emerald-800 tabular-nums mt-0.5">
+                        {formatVND(packageLiquidationSummary.totalPaid)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5">
+                      <p className="text-[11px] font-semibold text-amber-800">Giá trị còn lại thanh lý</p>
+                      <p className="text-sm font-extrabold text-amber-900 tabular-nums mt-0.5">
+                        {formatVND(packageLiquidationSummary.totalRemaining)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 text-left">
+                          <th className="px-3 py-2 font-bold">Hạng mục / Số PO</th>
+                          <th className="px-3 py-2 font-bold">Nội dung công việc</th>
+                          <th className="px-3 py-2 font-bold text-center">Trạng thái</th>
+                          <th className="px-3 py-2 font-bold text-right">Giá trị chốt</th>
+                          <th className="px-3 py-2 font-bold text-right">Đã chi</th>
+                          <th className="px-3 py-2 font-bold text-right">Còn lại</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {packageLiquidationSummary.rows.map((r) => (
+                          <tr
+                            key={r.id}
+                            className={r.isVariation ? 'bg-orange-50/40' : 'bg-white'}
+                          >
+                            <td className="px-3 py-2.5">
+                              <span
+                                className={`font-bold ${
+                                  r.isVariation ? 'text-orange-700' : 'text-slate-900'
+                                }`}
+                              >
+                                {r.label}
+                              </span>
+                              <p className="text-[11px] font-mono-tabular text-slate-500">
+                                {r.poNumber}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-700">{r.workScope || '—'}</td>
+                            <td className="px-3 py-2.5 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10.5px] font-bold ${
+                                  r.isApproved
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {r.isApproved ? 'Đã duyệt' : 'Chờ duyệt'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-bold text-slate-900 tabular-nums">
+                              {formatVND(r.gross)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-bold text-emerald-700 tabular-nums">
+                              {formatVND(r.paid)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-extrabold text-slate-900 tabular-nums">
+                              {formatVND(r.remaining)}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="bg-slate-900 text-white font-extrabold print:bg-slate-100 print:text-slate-950">
+                          <td colSpan={3} className="px-3 py-2.5 uppercase">
+                            TỔNG GIÁ TRỊ THANH LÝ HỢP ĐỒNG (PO GỐC + PHÁT SINH)
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums">
+                            {formatVND(packageLiquidationSummary.totalGross)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-emerald-300 print:text-slate-950">
+                            {formatVND(packageLiquidationSummary.totalPaid)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right tabular-nums text-amber-300 print:text-slate-950">
+                            {formatVND(packageLiquidationSummary.totalRemaining)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Signature block for printed Biên bản Thanh lý */}
+                  <div className="grid grid-cols-2 gap-6 pt-4 text-center text-xs">
+                    <div>
+                      <p className="font-bold uppercase text-slate-900">ĐẠI DIỆN BÊN A (NIKKOH VIỆT NAM)</p>
+                      <p className="italic text-[11px] text-slate-500 mt-0.5">(Ký, ghi rõ họ tên &amp; đóng dấu)</p>
+                      <div className="h-16" />
+                    </div>
+                    <div>
+                      <p className="font-bold uppercase text-slate-900">ĐẠI DIỆN BÊN B ({packageLiquidationSummary.partnerName})</p>
+                      <p className="italic text-[11px] text-slate-500 mt-0.5">(Ký, ghi rõ họ tên &amp; đóng dấu)</p>
+                      <div className="h-16" />
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -2090,8 +2726,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           </div>
         )}
 
-        {/* TAB 4 — PHÁT SINH & PHỤ LỤC */}
-        {activeTab === 'ADDENDUMS' && (() => {
+        {/* SUB-VIEW 2B: PHỤ LỤC HỢP ĐỒNG PHÁT SINH (Gom thẳng vào Tab HỢP ĐỒNG & PHỤ LỤC — Đã xóa tab phụ PHÁT SINH & PHỤ LỤC) */}
+        {activeTab === 'CONTRACT' && contractSubView === 'ADDENDUMS' && (() => {
           const allProjectPos = project.purchaseOrders ?? [];
           const rootPoForSummary = effectivePo
             ? effectivePo.isAddendum && effectivePo.parentPoId
@@ -3143,12 +3779,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 </ul>
               )}
             </div>
-          </div>
-        )}
-
-        {/* TAB 6 — ĐÍNH KÈM (BÁO GIÁ / CCCD) */}
-        {activeTab === 'ATTACHMENTS' && (
-          <div className="no-print max-w-5xl mx-auto my-4 px-3 sm:px-4">
+            {/* Chứng từ đính kèm (Báo giá / CCCD) — gộp thẳng vào Tab LỊCH SỬ THANH TOÁN & ĐÍNH KÈM */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">
@@ -3157,8 +3788,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               </div>
 
               {attachments.length === 0 ? (
-                <div className="p-10 text-center text-xs text-slate-500 space-y-2">
-                  <Paperclip className="w-8 h-8 text-slate-300 mx-auto" />
+                <div className="p-8 text-center text-xs text-slate-500 space-y-2">
+                  <Paperclip className="w-7 h-7 text-slate-300 mx-auto" />
                   <p>Chưa có file báo giá hoặc ảnh CCCD đính kèm cho hồ sơ này.</p>
                 </div>
               ) : (
@@ -3526,6 +4157,84 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
 
           {/* Nhóm phải: Duy nhất 1 nút xuất PDF của tab đang mở + Hành động chính */}
           <div className="flex items-center gap-2 shrink-0">
+            {activeTab === 'PO' &&
+              editingPo &&
+              !isPoCancelled &&
+              !isUnsavedDraft &&
+              !editingPo.directorApproval &&
+              !isPoSubmittedForApproval(editingPo) &&
+              canSubmitDocumentForApproval(currentUser, project, users) &&
+              onCompletePo && (
+                <button
+                  type="button"
+                  data-testid="unified-po-submit-btn"
+                  disabled={busyAction !== null || poApprovalBusy !== null}
+                  onClick={async () => {
+                    setPoApprovalBusy('SUBMIT');
+                    const res = await onCompletePo(editingPo.id);
+                    setPoApprovalBusy(null);
+                    if (res && !res.ok) {
+                      setBanner({ type: 'err', text: res.error || 'Không thể gửi duyệt PO.' });
+                    } else {
+                      setBanner({
+                        type: 'ok',
+                        text: 'Đã gửi duyệt PO! Hệ thống đã tự chèn chữ ký Purchasing và chuyển thẳng Giám đốc / GĐDA phê duyệt 1 chạm.',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5 shrink-0" />
+                  <span>{poApprovalBusy === 'SUBMIT' ? 'Đang gửi...' : '🚀 Gửi duyệt PO'}</span>
+                </button>
+              )}
+
+            {activeTab === 'PO' &&
+              editingPo &&
+              !isPoCancelled &&
+              canDirectorApprovePoNow(editingPo, currentUser, isUnsavedDraft) &&
+              onApprovePoTier && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="unified-po-base-approve-btn"
+                    disabled={busyAction !== null || poApprovalBusy !== null}
+                    onClick={async () => {
+                      setPoApprovalBusy('APPROVE');
+                      const res = await onApprovePoTier(editingPo.id, 'DIRECTOR');
+                      setPoApprovalBusy(null);
+                      if (res && !res.ok) {
+                        setBanner({ type: 'err', text: res.error || 'Không thể phê duyệt PO.' });
+                      } else {
+                        setPoRejectOpen(false);
+                        setBanner({
+                          type: 'ok',
+                          text: 'Đã Chấp thuận PO (APPROVED)! Kế toán có thể chi thẳng các ĐNTT trong hạn mức PO này.',
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {poApprovalBusy === 'APPROVE' ? 'Đang duyệt...' : '✅ Chấp thuận PO'}
+                    </span>
+                  </button>
+                  {onRequestMissingInfo && (
+                    <button
+                      type="button"
+                      data-testid="unified-po-base-reject-btn"
+                      disabled={busyAction !== null || poApprovalBusy !== null}
+                      onClick={() => setPoRejectOpen((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <CornerUpLeft className="w-3.5 h-3.5 shrink-0" />
+                      <span>↩️ Từ chối (Kèm lý do)</span>
+                    </button>
+                  )}
+                </>
+              )}
+
             {activeTab === 'PO' && (
               <button
                 type="button"
@@ -3581,20 +4290,46 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   data-testid="unified-primary-action-btn"
                   disabled={busyAction !== null}
                   onClick={() => void handleAccountantPrimaryClick()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
                 >
                   <Check className="w-4 h-4 shrink-0" />
-                  <span>Xác nhận Thanh toán</span>
+                  <span>💸 Xác nhận chi &amp; Gắn biên lai</span>
                 </button>
               ) : (
-                <span
-                  data-testid="unified-payment-locked-badge"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-[11px] font-bold whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0 text-blue-600" />
-                  <span>Chờ Giám đốc duyệt ĐNTT</span>
-                  <InfoTooltip text="Cần Giám đốc đóng dấu APPROVED trên ĐNTT trước khi Kế toán xác nhận đi tiền." />
-                </span>
+                (() => {
+                  const footLimitEval = evaluateDnttPoLimit(project, livePaymentRequest);
+                  const isOver = footLimitEval.poApproved && footLimitEval.isOverPoLimit;
+                  return (
+                    <span
+                      data-testid="unified-payment-locked-badge"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap ${
+                        isOver
+                          ? 'border-rose-300 bg-rose-50 text-rose-800'
+                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      {isOver ? (
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                      )}
+                      <span>
+                        {!footLimitEval.poApproved
+                          ? 'Chờ Giám đốc duyệt PO gốc'
+                          : isOver
+                          ? '⚠️ Vượt hạn mức PO — Chờ GĐ duyệt bổ sung'
+                          : 'Chờ Purchasing gửi yêu cầu chi'}
+                      </span>
+                      <InfoTooltip
+                        text={
+                          isOver
+                            ? 'ĐNTT vượt hạn mức PO đã duyệt, cần Giám đốc phê duyệt bổ sung trước khi chi.'
+                            : 'PO đã duyệt cho phép Kế toán chi thẳng ĐNTT trong hạn mức ngay sau khi Purchasing gửi.'
+                        }
+                      />
+                    </span>
+                  );
+                })()
               ))}
 
             {canSupplementOnly && editingPo && (
@@ -3610,6 +4345,50 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             )}
           </div>
         </div>
+
+        {/* Inline Base Rejection Reason Strip in Sticky Footer */}
+        {poRejectOpen && activeTab === 'PO' && editingPo && onRequestMissingInfo && (
+          <div className="mt-2 pt-2 border-t border-rose-200 bg-rose-50/70 -mx-3 sm:-mx-5 px-3 sm:px-5 pb-1 flex flex-wrap items-center gap-2 text-xs">
+            <input
+              type="text"
+              value={poRejectReason}
+              onChange={(e) => setPoRejectReason(e.target.value)}
+              placeholder="Nhập lý do từ chối PO để Purchasing chỉnh sửa..."
+              className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-slate-900 focus:outline-none focus:border-rose-500"
+            />
+            <button
+              type="button"
+              disabled={poApprovalBusy !== null}
+              onClick={async () => {
+                const reason = poRejectReason.trim();
+                if (!reason) {
+                  setBanner({ type: 'err', text: 'Vui lòng nhập lý do từ chối PO.' });
+                  return;
+                }
+                setPoApprovalBusy('REJECT');
+                const res = await onRequestMissingInfo(editingPo.id, ['OTHER'], reason);
+                setPoApprovalBusy(null);
+                if (res && !res.ok) {
+                  setBanner({ type: 'err', text: res.error || 'Không thể từ chối PO.' });
+                } else {
+                  setPoRejectOpen(false);
+                  setPoRejectReason('');
+                  setBanner({ type: 'ok', text: 'Đã từ chối và trả lại PO kèm lý do cho Purchasing.' });
+                }
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold cursor-pointer disabled:opacity-60"
+            >
+              {poApprovalBusy === 'REJECT' ? 'Đang gửi...' : 'Xác nhận từ chối'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPoRejectOpen(false)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+            >
+              Hủy
+            </button>
+          </div>
+        )}
       </footer>
 
       {/* Modal Lập ĐNTT Đợt tiếp theo / Chia nhỏ Thanh toán Đột xuất */}
@@ -3881,8 +4660,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     computePoFinancials(duplicateSaveWarning.matchedPos[0]).totalAmount
                   )}
                 </strong>
-                ) trong dự án này. Để tránh trùng lặp, vui lòng lập bổ sung bên trong{' '}
-                <strong>Thẻ ④ Phát sinh &amp; Phụ lục</strong> của PO gốc.
+                ) trong dự án này. Để tránh trùng lặp, vui lòng lập PO Phát sinh hoặc Phụ lục ngay bên trong{' '}
+                <strong>Hồ sơ PO gốc</strong>.
               </p>
 
               {duplicateSaveWarning.exactAmountMatch && (
@@ -3899,11 +4678,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     onClick={() => {
                       const rootTarget = duplicateSaveWarning.matchedPos[0];
                       setDuplicateSaveWarning(null);
-                      onSelectPo(rootTarget, 'ADDENDUMS');
+                      setContractSubView('ADDENDUMS');
+                      onSelectPo(rootTarget, 'CONTRACT');
                     }}
                     className="w-full py-2.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold cursor-pointer shadow-xs"
                   >
-                    👉 Mở PO gốc &amp; Vào ngay Thẻ ④ Phát sinh
+                    👉 Mở PO gốc &amp; Lập Phụ lục / PO Phát sinh
                   </button>
                 )}
 

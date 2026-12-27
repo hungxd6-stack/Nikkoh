@@ -3357,6 +3357,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onOpenClosureModal={() => setShowClosureModal(true)}
           onOpenDeleteConfirm={() => setShowDeleteConfirm(true)}
           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
+          onUpdateBonusShares={onUpdateBonusShares}
           onOpenBonusPopup={() => setShowBonusPopup(true)}
           onOpenPoWorkspaceModal={(opts) => {
             const foundPo = (project.purchaseOrders ?? []).find((p) => p.id === opts.poId);
