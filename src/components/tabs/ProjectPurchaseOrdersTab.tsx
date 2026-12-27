@@ -1621,7 +1621,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             };
           }
           return {
-            label: 'Kiểm tra & Gửi duyệt PO',
+            label: '🚀 Gửi duyệt PO',
             tone: 'amber',
             onClick: () => openEditPo(po, 'PO'),
           };
@@ -3958,7 +3958,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       canEditDntt
     ) {
       nextActionKind = 'CREATE_DNTT';
-      nextActionLabel = `🟣 Lập ĐNTT Đợt ${nextMilestoneNumber}`;
+      nextActionLabel = `💰 Yêu cầu chi Đợt ${nextMilestoneNumber}`;
       nextActionSubtext = `Gửi thẳng Kế toán · ${formatVND(nextMilestoneAmount)}`;
       nextActionBtnClass = 'bg-violet-600 hover:bg-violet-700 text-white';
       onTriggerNextAction = () => {
@@ -3977,15 +3977,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     } else if (isSettled) {
       waitingLabel = 'Đã thanh toán đủ';
     } else if (activeSubmittedDntt) {
-      waitingLabel = activeSubmittedDntt.directorApproval
-        ? 'Chờ Kế toán chi tiền'
-        : activeSubmittedDntt.accountantApproval || activeSubmittedDntt.accountantApprovedForPrint
-        ? 'Chờ Giám đốc duyệt ĐNTT'
-        : 'Chờ Kế toán duyệt ĐNTT';
+      waitingLabel = 'Chờ Kế toán xử lý chi';
     } else if (!po.directorApproval) {
-      waitingLabel = po.contractApprovedForPrint
-        ? 'Chờ Giám đốc duyệt PO'
-        : 'Chờ Kế toán kiểm tra PO';
+      waitingLabel = 'Chờ Giám đốc / GĐDA duyệt PO';
     }
 
     return {
@@ -7864,7 +7858,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             Đang mở quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT &amp; yêu cầu BỔ SUNG ({accountantDelegationInfo.reasonLabel}).
           </span>
           <span className="text-[11px] text-emerald-800">
-            Quy trình 2 chặng: ① PO (Chốt &amp; Gửi duyệt → Giám đốc APPROVED) → ② ĐNTT (Purchasing ký → Kế toán ký → Giám đốc APPROVED → Kế toán Xác nhận Đã Thanh Toán).
+            Luồng 1 chạm: ① PO (Purchasing gửi duyệt → Giám đốc / GĐDA duyệt 1 lần APPROVED) → ② ĐNTT trong hạn mức (Purchasing yêu cầu chi → Kế toán chi thẳng &amp; gắn biên lai).
           </span>
         </div>
       )}
