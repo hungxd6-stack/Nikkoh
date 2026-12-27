@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CornerUpLeft,
   ExternalLink,
   FileCheck2,
@@ -10,12 +12,14 @@ import {
   HardHat,
   Landmark,
   Loader2,
+  Lock,
   Plus,
   Receipt,
   Search,
   Upload,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ExpenseCategory,
@@ -39,6 +43,11 @@ import { calculateLockedPoTaxBreakdown } from '../../utils/poTaxFormula';
 import { resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ConfirmPaymentRequestPaidPayload } from '../../utils/paymentRequests';
+import {
+  canApproveAsDirector,
+  DnttPoLimitEvaluation,
+  evaluateDnttPoLimit,
+} from '../../utils/documentApprovals';
 import { DisburseSiteAdvancePayload } from '../../utils/siteSupervisorWorkflow';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { ProjectBankReceiptDropzone } from '../bank-receipt-import/ProjectBankReceiptDropzone';
@@ -237,6 +246,8 @@ type PendingQueueItem =
       poId?: string;
       request: PaymentRequest;
       attachments: Array<{ name: string; url: string }>;
+      limitEval: DnttPoLimitEvaluation;
+      requiresDirectorOverride: boolean;
     }
   | {
       kind: 'SITE_ADVANCE';
@@ -302,6 +313,12 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
   // Site advance final spent override per advance ID
   const [advanceFinalSpentMap, setAdvanceFinalSpentMap] = useState<Record<string, string>>({});
 
+  // Expandable PO / Variation child rows in Tab 2
+  const [expandedVendorKeys, setExpandedVendorKeys] = useState<Record<string, boolean>>({});
+  const toggleVendorExpand = (key: string) => {
+    setExpandedVendorKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   // Tab 4: Internal overhead form
   const [showAddInternalForm, setShowAddInternalForm] = useState(false);
   const [internalPreset, setInternalPreset] = useState<InternalCostPresetKey>('INVOICE_FEE');
@@ -337,6 +354,9 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
             url: linkedPo.refAttachmentUrl,
           });
         }
+        const limitEval = evaluateDnttPoLimit(project, req);
+        const requiresDirectorOverride =
+          !limitEval.poApproved || (limitEval.isOverPoLimit && !req.directorApproval);
         list.push({
           kind: 'DNTT',
           id: `dntt-${req.id}`,
@@ -348,6 +368,8 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
           poId: req.poId,
           request: req,
           attachments,
+          limitEval,
+          requiresDirectorOverride,
         });
       }
     }
@@ -421,6 +443,26 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
   // TAB 2: THẦU PHỤ & TỔ THỢ (PO GỘP PHÁT SINH — TÁCH BẠCH NET vs THUẾ VAT/TNCN)
   // ============================================================================
   const vendorPoRows = useMemo(() => {
+    interface PoChildSummary {
+      po: PurchaseOrder;
+      isVariation: boolean;
+      netPartner: number;
+      stateTax: number;
+      gross: number;
+      paid: number;
+      remaining: number;
+      isApproved: boolean;
+    }
+    interface InlineAddendumSummary {
+      id: string;
+      poId: string;
+      poNumber: string;
+      title: string;
+      preTaxAmount: number;
+      vatAmount: number;
+      totalAmount: number;
+    }
+
     const groups = new Map<
       string,
       {
@@ -428,10 +470,15 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
         vendorName: string;
         partnerType: PurchaseOrder['partnerType'];
         pos: PurchaseOrder[];
+        poSummaries: PoChildSummary[];
+        inlineAddendums: InlineAddendumSummary[];
         netPartnerAmount: number;
         stateTaxAmount: number;
         taxLabel: string;
         grossTotal: number;
+        rootBaseGross: number;
+        variationGross: number;
+        variationCount: number;
         paidTotal: number;
         remainingTotal: number;
         hasContractDoc: boolean;
@@ -489,6 +536,27 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
         .reduce((s, r) => s + Number(r.actualPaymentAmount || r.requestedAmount || 0), 0);
       const rowPaid = Math.max(paidFromInst, paidFromDntt);
 
+      const poSummary: PoChildSummary = {
+        po,
+        isVariation: Boolean(po.isAddendum),
+        netPartner: locked.netAmount,
+        stateTax: isLabor ? locked.tncnAmount : locked.vatAmount,
+        gross: locked.grandTotal,
+        paid: rowPaid,
+        remaining: Math.max(0, locked.grandTotal - rowPaid),
+        isApproved: Boolean(po.directorApproval),
+      };
+
+      const inlineAddSummaries: InlineAddendumSummary[] = approvedAddendums.map((a, idx) => ({
+        id: a.id || `${po.id}-add-${idx}`,
+        poId: po.id,
+        poNumber: po.poNumber,
+        title: a.addendumPoNumber || a.workScope || `Phụ lục PS ${String(idx + 1).padStart(2, '0')}`,
+        preTaxAmount: Number(a.preTaxAmount) || 0,
+        vatAmount: Number(a.vatAmount) || 0,
+        totalAmount: Number(a.totalAmount) || 0,
+      }));
+
       const docs = getPoVaultDocs(project, po.id);
       const hasContract =
         po.contractStatus === 'COMPLETED' ||
@@ -504,23 +572,38 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
             /hoa\s*don|vat|invoice/i.test(d.fileName)
         );
 
+      const isVariationPo = Boolean(po.isAddendum);
+      const addedRootGross = isVariationPo ? 0 : locked.grandTotal;
+      const addedVarGross = (isVariationPo ? locked.grandTotal : 0) + addendumGross;
+      const addedVarCount = (isVariationPo ? 1 : 0) + approvedAddendums.length;
+
       const existing = groups.get(key);
       if (existing) {
         existing.pos.push(po);
+        existing.poSummaries.push(poSummary);
+        existing.inlineAddendums.push(...inlineAddSummaries);
         existing.netPartnerAmount += rowNetPartner;
         existing.stateTaxAmount += rowStateTax;
         existing.grossTotal += rowGross;
+        existing.rootBaseGross += addedRootGross;
+        existing.variationGross += addedVarGross;
+        existing.variationCount += addedVarCount;
         existing.paidTotal += rowPaid;
         existing.remainingTotal = Math.max(0, existing.grossTotal - existing.paidTotal);
         existing.hasContractDoc = existing.hasContractDoc && hasContract;
         existing.hasAcceptanceDoc = existing.hasAcceptanceDoc || hasAcceptance;
         existing.hasInvoiceDoc = existing.hasInvoiceDoc || hasInvoice;
+        if (!po.isAddendum && existing.poSummaries[0]?.isVariation) {
+          existing.rootPoId = po.id;
+        }
       } else {
         groups.set(key, {
           key,
           vendorName: po.partnerName,
           partnerType: po.partnerType,
           pos: [po],
+          poSummaries: [poSummary],
+          inlineAddendums: inlineAddSummaries,
           netPartnerAmount: rowNetPartner,
           stateTaxAmount: rowStateTax,
           taxLabel: isLabor
@@ -529,6 +612,9 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
             ? `VAT ${po.vatPercent}%`
             : 'Không VAT',
           grossTotal: rowGross,
+          rootBaseGross: addedRootGross,
+          variationGross: addedVarGross,
+          variationCount: addedVarCount,
           paidTotal: rowPaid,
           remainingTotal: Math.max(0, rowGross - rowPaid),
           hasContractDoc: hasContract,
@@ -539,7 +625,15 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
       }
     }
 
-    return Array.from(groups.values()).sort((a, b) => b.remainingTotal - a.remainingTotal);
+    return Array.from(groups.values())
+      .map((row) => ({
+        ...row,
+        poSummaries: [...row.poSummaries].sort((a, b) => {
+          if (a.isVariation !== b.isVariation) return a.isVariation ? 1 : -1;
+          return String(a.po.createdAt || '').localeCompare(String(b.po.createdAt || ''));
+        }),
+      }))
+      .sort((a, b) => b.remainingTotal - a.remainingTotal);
   }, [project]);
 
   // ============================================================================
@@ -1051,6 +1145,32 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                               <p className="text-[11px] text-slate-500 mt-0.5">
                                 Gửi bởi: <strong className="text-slate-700">{item.requester}</strong>
                               </p>
+                              {item.kind === 'DNTT' && (
+                                <div className="mt-1.5">
+                                  {!item.limitEval.poApproved ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10.5px] font-bold">
+                                      <Lock className="w-3 h-3 shrink-0" />
+                                      <span>Chờ Giám đốc duyệt PO gốc</span>
+                                    </span>
+                                  ) : item.limitEval.isOverPoLimit && !item.request.directorApproval ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300 text-[10.5px] font-bold">
+                                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        Vượt hạn mức PO (+{formatVND(item.limitEval.overLimitAmount)}) — Chờ Giám đốc duyệt bổ sung
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
+                                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                      <span>
+                                        {item.limitEval.isOverPoLimit
+                                          ? 'Giám đốc đã duyệt vượt hạn mức — Sẵn sàng chi'
+                                          : 'Trong hạn mức PO — Chi thẳng (không cần duyệt lại)'}
+                                      </span>
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </td>
 
                             <td className="px-3 py-3">
@@ -1080,10 +1200,55 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                               <p className="font-extrabold text-slate-900 tabular-nums">
                                 {formatVND(item.amount)}
                               </p>
+                              {item.kind === 'DNTT' && item.limitEval.approvedPoLimit > 0 && (
+                                <p className="text-[10.5px] text-slate-500 tabular-nums mt-0.5">
+                                  Hạn mức PO: {formatVND(item.limitEval.approvedPoLimit)}
+                                </p>
+                              )}
                             </td>
 
                             <td className="px-3 py-3 text-right">
-                              {canAccountantAct ? (
+                              {item.kind === 'DNTT' && item.requiresDirectorOverride ? (
+                                <div className="inline-flex flex-col items-end gap-1.5">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700">
+                                    <Lock className="w-3.5 h-3.5" />
+                                    <span>
+                                      {!item.limitEval.poApproved
+                                        ? 'Khóa chi — Chờ duyệt PO'
+                                        : 'Khóa chi — Chờ GĐ duyệt vượt'}
+                                    </span>
+                                  </span>
+                                  {canApproveAsDirector(currentUser) && item.poId && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenPoWorkspace({
+                                          poId: item.poId!,
+                                          initialTab: item.limitEval.poApproved ? 'DNTT' : 'PO',
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                                    >
+                                      <span>Mở duyệt ngay</span>
+                                    </button>
+                                  )}
+                                  {canAccountantAct && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setReturningKey(isReturning ? null : item.id);
+                                        setPayingItemKey(null);
+                                        setReturnReason('');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                    >
+                                      <CornerUpLeft className="w-3 h-3" />
+                                      <span>Trả lại Purchasing</span>
+                                    </button>
+                                  )}
+                                </div>
+                              ) : canAccountantAct ? (
                                 <div className="inline-flex flex-wrap justify-end gap-1.5">
                                   <button
                                     type="button"
@@ -1279,68 +1444,264 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filteredVendorRows.map((row) => (
-                    <tr key={row.key} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-3 py-3">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenPoWorkspace({ poId: row.rootPoId, initialTab: 'PO' })
-                          }
-                          className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
-                        >
-                          {row.vendorName}
-                        </button>
-                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                          {row.pos.map((p) => p.poNumber).join(' + ')}
-                          {row.partnerType === 'LABOR' ? ' · Tổ thợ nhân công' : ' · Thầu phụ / NCC'}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3 text-right font-bold text-slate-900 tabular-nums">
-                        {formatVND(row.netPartnerAmount)}
-                        <p className="text-[10px] font-medium text-slate-500">
-                          {row.partnerType === 'LABOR' ? 'Công NET trả tổ thợ' : 'Giá trị trước VAT'}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3 text-right font-bold text-amber-800 tabular-nums">
-                        {formatVND(row.stateTaxAmount)}
-                        <p className="text-[10px] font-medium text-slate-500">{row.taxLabel}</p>
-                      </td>
-                      <td className="px-3 py-3 text-right font-bold text-emerald-700 tabular-nums">
-                        {formatVND(row.paidTotal)}
-                      </td>
-                      <td className="px-3 py-3 text-right font-extrabold text-slate-900 tabular-nums">
-                        {formatVND(row.remainingTotal)}
-                      </td>
-                      <td className="px-3 py-3 text-right">
-                        <div className="flex flex-wrap justify-end gap-1.5 text-[11px] font-bold">
-                          <span
-                            className={
-                              row.hasContractDoc ? 'text-emerald-700' : 'text-rose-700'
-                            }
-                          >
-                            {row.hasContractDoc ? '✓ HĐ' : '✕ HĐ'}
-                          </span>
-                          <span className="text-slate-300">·</span>
-                          <span
-                            className={
-                              row.hasAcceptanceDoc ? 'text-emerald-700' : 'text-amber-700'
-                            }
-                          >
-                            {row.hasAcceptanceDoc ? '✓ NT' : '✕ NT'}
-                          </span>
-                          <span className="text-slate-300">·</span>
-                          <span
-                            className={
-                              row.hasInvoiceDoc ? 'text-emerald-700' : 'text-rose-700'
-                            }
-                          >
-                            {row.hasInvoiceDoc ? '✓ Hóa đơn' : '✕ Hóa đơn'}
-                          </span>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredVendorRows.map((row) => {
+                    const hasChildren =
+                      row.poSummaries.length > 1 || row.inlineAddendums.length > 0;
+                    const isExpanded = Boolean(expandedVendorKeys[row.key]);
+                    let varCounter = 0;
+
+                    return (
+                      <React.Fragment key={row.key}>
+                        <tr className="hover:bg-slate-50/70 align-top">
+                          <td className="px-3 py-3">
+                            <div className="flex items-start gap-1.5">
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleVendorExpand(row.key)}
+                                  title="Mở rộng PO Gốc & các PO Phát sinh"
+                                  className="mt-0.5 p-0.5 rounded hover:bg-slate-200 text-slate-600 cursor-pointer shrink-0"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="w-4 shrink-0" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace({ poId: row.rootPoId, initialTab: 'PO' })
+                                    }
+                                    className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer"
+                                  >
+                                    {row.vendorName}
+                                  </button>
+                                  {row.variationCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleVendorExpand(row.key)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-purple-600 text-white text-[10px] font-extrabold tracking-tight shadow-xs hover:opacity-95 cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Zap className="w-2.5 h-2.5 shrink-0" />
+                                      <span>
+                                        +{row.variationCount} PHÁT SINH (+
+                                        {formatVND(row.variationGross)})
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                  {row.pos.map((p) => p.poNumber).join(' + ')}
+                                  {row.partnerType === 'LABOR'
+                                    ? ' · Tổ thợ nhân công'
+                                    : ' · Thầu phụ / NCC'}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right tabular-nums">
+                            <p className="font-bold text-slate-900">
+                              {formatVND(row.netPartnerAmount)}
+                            </p>
+                            {row.variationCount > 0 ? (
+                              <div className="mt-0.5 space-y-0.5 text-[10.5px]">
+                                <p className="text-slate-500">
+                                  Gốc: {formatVND(row.rootBaseGross)}
+                                </p>
+                                <p className="font-bold text-orange-600">
+                                  Phát sinh: +{formatVND(row.variationGross)}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="text-[10px] font-medium text-slate-500">
+                                {row.partnerType === 'LABOR'
+                                  ? 'Công NET trả tổ thợ'
+                                  : 'Giá trị trước VAT'}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-right font-bold text-amber-800 tabular-nums">
+                            {formatVND(row.stateTaxAmount)}
+                            <p className="text-[10px] font-medium text-slate-500">
+                              {row.taxLabel}
+                            </p>
+                          </td>
+                          <td className="px-3 py-3 text-right font-bold text-emerald-700 tabular-nums">
+                            {formatVND(row.paidTotal)}
+                          </td>
+                          <td className="px-3 py-3 text-right font-extrabold text-slate-900 tabular-nums">
+                            {formatVND(row.remainingTotal)}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="flex flex-wrap justify-end gap-1.5 text-[11px] font-bold">
+                              <span
+                                className={
+                                  row.hasContractDoc ? 'text-emerald-700' : 'text-rose-700'
+                                }
+                              >
+                                {row.hasContractDoc ? '✓ HĐ' : '✕ HĐ'}
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={
+                                  row.hasAcceptanceDoc ? 'text-emerald-700' : 'text-amber-700'
+                                }
+                              >
+                                {row.hasAcceptanceDoc ? '✓ NT' : '✕ NT'}
+                              </span>
+                              <span className="text-slate-300">·</span>
+                              <span
+                                className={
+                                  row.hasInvoiceDoc ? 'text-emerald-700' : 'text-rose-700'
+                                }
+                              >
+                                {row.hasInvoiceDoc ? '✓ Hóa đơn' : '✕ Hóa đơn'}
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+
+                        {/* Expandable Child Rows: PO Gốc + PO Phát sinh + Phụ lục phát sinh */}
+                        {isExpanded && hasChildren && (
+                          <>
+                            {row.poSummaries.map((child) => {
+                              if (child.isVariation) varCounter += 1;
+                              const childLabel = child.isVariation
+                                ? `↳ PO Phát sinh ${String(varCounter).padStart(2, '0')}`
+                                : '↳ PO Gốc';
+                              return (
+                                <tr
+                                  key={`child-${child.po.id}`}
+                                  className={
+                                    child.isVariation
+                                      ? 'bg-orange-50/40 hover:bg-orange-50/80'
+                                      : 'bg-slate-50/70 hover:bg-slate-100/70'
+                                  }
+                                >
+                                  <td className="pl-8 pr-3 py-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenPoWorkspace({
+                                            poId: child.po.id,
+                                            initialTab: 'PO',
+                                          })
+                                        }
+                                        className={`font-bold text-[11px] hover:underline cursor-pointer ${
+                                          child.isVariation
+                                            ? 'text-orange-700'
+                                            : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {childLabel} · {child.po.poNumber}
+                                      </button>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                          child.isApproved
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : 'bg-amber-100 text-amber-800'
+                                        }`}
+                                      >
+                                        {child.isApproved ? 'Đã duyệt' : 'Chờ duyệt'}
+                                      </span>
+                                    </div>
+                                    {child.po.workScope && (
+                                      <p className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                                        {child.po.workScope}
+                                      </p>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold text-slate-800 tabular-nums text-[11px]">
+                                    {formatVND(child.netPartner)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold text-amber-700 tabular-nums text-[11px]">
+                                    {formatVND(child.stateTax)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-semibold text-emerald-700 tabular-nums text-[11px]">
+                                    {formatVND(child.paid)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-bold text-slate-900 tabular-nums text-[11px]">
+                                    {formatVND(child.remaining)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onOpenPoWorkspace({
+                                          poId: child.po.id,
+                                          initialTab: 'DNTT',
+                                        })
+                                      }
+                                      className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                                    >
+                                      Mở ĐNTT
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {row.inlineAddendums.map((add, aIdx) => (
+                              <tr
+                                key={`inline-add-${add.id}`}
+                                className="bg-purple-50/40 hover:bg-purple-50/80"
+                              >
+                                <td className="pl-8 pr-3 py-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace({
+                                        poId: add.poId,
+                                        initialTab: 'ADDENDUMS',
+                                      })
+                                    }
+                                    className="font-bold text-[11px] text-purple-800 hover:underline cursor-pointer"
+                                  >
+                                    ↳ Phụ lục PS {String(aIdx + 1).padStart(2, '0')} · {add.title}
+                                  </button>
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    Đã duyệt
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-right font-semibold text-purple-900 tabular-nums text-[11px]">
+                                  +{formatVND(add.preTaxAmount)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-semibold text-amber-700 tabular-nums text-[11px]">
+                                  +{formatVND(add.vatAmount)}
+                                </td>
+                                <td className="px-3 py-2 text-right text-slate-400 text-[11px]">
+                                  Gộp thanh toán
+                                </td>
+                                <td className="px-3 py-2 text-right font-bold text-purple-900 tabular-nums text-[11px]">
+                                  +{formatVND(add.totalAmount)}
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace({
+                                        poId: add.poId,
+                                        initialTab: 'ADDENDUMS',
+                                      })
+                                    }
+                                    className="text-[11px] font-bold text-purple-700 hover:underline cursor-pointer"
+                                  >
+                                    Xem phụ lục
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
