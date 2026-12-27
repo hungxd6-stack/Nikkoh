@@ -1400,7 +1400,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       const nextPo = res.purchaseOrder ?? po;
       setFeedback({
         type: 'ok',
-        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Vui lòng kiểm tra Checklist 3 bước trước khi gửi duyệt.`,
+        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Bấm "🚀 Gửi duyệt PO" trên thanh Luồng duyệt 1 chạm để gửi thẳng Giám đốc / GĐDA duyệt.`,
       });
       openEditPo(nextPo, 'PO');
     } finally {
@@ -1428,7 +1428,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       }
       setFeedback({
         type: 'ok',
-        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Vui lòng kiểm tra Checklist 3 bước.`,
+        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Bấm "🚀 Gửi duyệt PO" trên thanh Luồng duyệt 1 chạm để gửi thẳng Giám đốc / GĐDA duyệt.`,
       });
       if (res.purchaseOrder) {
         openEditPo(res.purchaseOrder, 'PO');
@@ -9431,7 +9431,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             )}
                             {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                PO · Chờ Checklist 3 bước
+                                PO · Chờ Gửi duyệt
                               </span>
                             )}
                             {po?.isAddendum && (
@@ -9973,7 +9973,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           )}
                           {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
                             <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                              PO · Chờ Checklist 3 bước
+                              PO · Chờ Gửi duyệt
                             </span>
                           )}
                           {!isCancelledRow && dupVendorPoCount >= 2 && (
