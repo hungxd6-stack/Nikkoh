@@ -398,8 +398,8 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
-          {/* 4-Step Streamlined Electronic Approval Strip (PM already approved at proposal step) */}
-          {(currentUser || po.requesterSignature || effectivePmStamp || po.directorApproval) && (
+          {/* 3-Step Base Request PO Approval Strip (1-Touch Director / Project Director Approval) */}
+          {(currentUser || po.requesterSignature || po.directorApproval) && (
             <div
               data-testid="po-approval-strip"
               className="no-print max-w-[900px] mx-auto mb-3 bg-white border border-slate-200 rounded-xl p-3 shadow-xs space-y-2"
@@ -408,19 +408,8 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Tiến trình PO:
+                    Luồng duyệt 1 chạm:
                   </span>
-                  <span
-                    className={`px-2 py-0.5 rounded font-semibold ${
-                      effectivePmStamp
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                    }`}
-                    title="PM chỉ duyệt 1 lần duy nhất ở bước khởi tạo đề xuất — chữ ký tự động điền vào PO"
-                  >
-                    1. PM đã duyệt đề xuất {effectivePmStamp ? '✓' : ''}
-                  </span>
-                  <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPurchasingSubmitted
@@ -431,10 +420,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     }`}
                   >
                     {isPurchasingSubmitted
-                      ? '2. Purchasing đã lập PO ✓'
+                      ? '1. Purchasing đã gửi PO ✓'
                       : isPrStage
-                      ? '2. Phiếu Yêu Cầu (PR) — Chờ ⚡ Tạo PO'
-                      : '2. Đã tạo PO — Chờ Checklist & Gửi duyệt'}
+                      ? '1. Yêu cầu (PR) — Chờ tạo PO'
+                      : '1. Purchasing lập & gửi PO'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
@@ -447,18 +436,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     }`}
                   >
                     {po.directorApproval
-                      ? '3. Giám đốc APPROVED ✓'
-                      : '3. Chờ Giám đốc duyệt'}
+                      ? '2. Giám đốc / GĐDA đã duyệt (APPROVED) ✓'
+                      : '2. Chờ Giám đốc / GĐDA duyệt PO'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPoFullyPaid
                         ? 'bg-emerald-600 text-white'
+                        : po.directorApproval
+                        ? 'bg-blue-50 text-blue-800 border border-blue-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isPoFullyPaid ? '4. Đã thanh toán ✓' : '4. Thanh toán'}
+                    {isPoFullyPaid
+                      ? '3. Đã thanh toán đủ ✓'
+                      : po.directorApproval
+                      ? '3. Mở chi thẳng theo ĐNTT trong hạn mức'
+                      : '3. Kế toán chi theo ĐNTT'}
                   </span>
                 </div>
 
@@ -490,19 +485,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
                           setApprovalFeedback({
                             type: 'err',
-                            text: res.error || 'Không thể chốt & gửi duyệt PO.',
+                            text: res.error || 'Không thể gửi duyệt PO.',
                           });
                         } else {
                           setApprovalFeedback({
                             type: 'ok',
-                            text: 'Đã chốt PO, tự động chèn chữ ký Purchasing & PM và chuyển thẳng Giám đốc phê duyệt.',
+                            text: 'Đã gửi duyệt PO — tự động chèn chữ ký Purchasing và chuyển thẳng Giám đốc / GĐDA phê duyệt 1 chạm.',
                           });
                         }
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Chốt &amp; Gửi duyệt PO</span>
+                      <span>🚀 Gửi duyệt PO</span>
                     </button>
                   )}
 
@@ -512,13 +507,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       data-testid="po-approve-director-btn"
                       disabled={approvingTier !== null}
                       onClick={() => void handleRunApprove('DIRECTOR')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>
                         {approvingTier === 'DIRECTOR'
                           ? 'Đang đóng dấu...'
-                          : '✓ Giám đốc Duyệt PO (APPROVED)'}
+                          : '✅ Chấp thuận PO'}
                       </span>
                     </button>
                   )}
@@ -528,7 +523,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       data-testid="po-director-waiting-draft-badge"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold"
                     >
-                      ⏳ PO đang là Bản nháp — Chờ Purchasing hoàn thiện và bấm Gửi duyệt
+                      ⏳ PO đang là Bản nháp — Chờ Purchasing hoàn thiện và bấm Gửi duyệt PO
                     </span>
                   )}
                 </div>
