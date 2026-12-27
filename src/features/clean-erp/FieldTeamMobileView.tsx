@@ -6,25 +6,31 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  ExternalLink,
   FilePlus2,
+  FileText,
   Hammer,
   Loader2,
+  Lock,
   Plus,
   Receipt,
   RotateCcw,
   Send,
   ShieldAlert,
+  Trash2,
   Upload,
   Users,
   Wallet,
   Wrench,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   AcceptanceRecord,
   DailyProgressReport,
   ExpenseCategory,
   ExpenseItem,
+  FieldPoProposal,
   OtherExpenseAttachment,
   OtherExpenseFlowType,
   Project,
@@ -225,6 +231,215 @@ function calcDaysSince(dateStr?: string): number {
   return Math.max(0, Math.floor((today.getTime() - d.getTime()) / (1000 * 60 * 60 * 24)));
 }
 
+// ============================================================================
+// SHARED ACCEPTANCE DOCUMENT VAULT (ĐỒNG BỘ TRỰC TIẾP SANG PURCHASING & KẾ TOÁN)
+// ============================================================================
+interface FieldVaultDocItem {
+  id: string;
+  category: 'SIGNED_CONTRACT' | 'PAYMENT_REQUEST' | 'ACCEPTANCE' | 'LIQUIDATION_OTHER';
+  fileName: string;
+  fileUrl: string;
+  mimeType: string;
+  size?: number;
+  uploadedAt: string;
+  uploadedByName: string;
+}
+
+interface FieldVaultEntry {
+  files: FieldVaultDocItem[];
+  [key: string]: unknown;
+}
+
+type FieldVaultMap = Record<string, FieldVaultEntry>;
+
+function getContractDocVaultStorageKey(projectId: string): string {
+  return `nikkoh_contract_doc_vault_v1_${projectId}`;
+}
+
+function loadContractDocVaultForField(project: Project): FieldVaultMap {
+  const rawHeader = project.sampleHeader as unknown as Record<string, unknown> | undefined;
+  const fromHeader =
+    rawHeader?._contractDocVault && typeof rawHeader._contractDocVault === 'object'
+      ? (rawHeader._contractDocVault as FieldVaultMap)
+      : {};
+  let fromLocal: FieldVaultMap = {};
+  try {
+    const raw = window.localStorage.getItem(getContractDocVaultStorageKey(project.id));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        fromLocal = parsed as FieldVaultMap;
+      }
+    }
+  } catch {
+    // ignore storage error
+  }
+  const merged: FieldVaultMap = { ...fromHeader };
+  for (const [key, entry] of Object.entries(fromLocal)) {
+    if (!merged[key]) {
+      merged[key] = entry;
+    } else {
+      const existingFiles = Array.isArray(merged[key].files) ? merged[key].files : [];
+      const localFiles = Array.isArray(entry?.files) ? entry.files : [];
+      const byUrl = new Map<string, FieldVaultDocItem>();
+      for (const f of [...existingFiles, ...localFiles]) {
+        if (f && f.fileUrl) byUrl.set(f.fileUrl, f);
+      }
+      merged[key] = { ...merged[key], ...entry, files: Array.from(byUrl.values()) };
+    }
+  }
+  return merged;
+}
+
+async function persistContractDocVaultForField(
+  project: Project,
+  nextVault: FieldVaultMap
+): Promise<void> {
+  try {
+    window.localStorage.setItem(
+      getContractDocVaultStorageKey(project.id),
+      JSON.stringify(nextVault)
+    );
+  } catch {
+    // ignore quota error
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent('nikkoh:contract-doc-vault-updated', {
+        detail: { projectId: project.id, vault: nextVault },
+      })
+    );
+  } catch {
+    // ignore
+  }
+  try {
+    const nextSampleHeader = {
+      ...(project.sampleHeader ?? {}),
+      _contractDocVault: nextVault,
+    } as unknown as Project['sampleHeader'];
+    await updateDuAnDirect({ ...project, sampleHeader: nextSampleHeader });
+  } catch {
+    // localStorage cache already saved
+  }
+}
+
+function isPdfUrlOrName(url: string, name?: string, mimeType?: string): boolean {
+  const hay = `${url || ''} ${name || ''} ${mimeType || ''}`.toLowerCase();
+  return hay.includes('.pdf') || hay.includes('application/pdf');
+}
+
+// ============================================================================
+// STRUCTURED MATERIAL / LABOR REQUEST DETAILS (ĐỒNG BỘ SUPERVISOR -> PM)
+// ============================================================================
+interface FieldRequestLineItem {
+  id: string;
+  name: string;
+  spec: string;
+  quantity: string;
+  unit: string;
+  note: string;
+}
+
+interface FieldRequestPhotoItem {
+  url: string;
+  name: string;
+}
+
+interface FieldRequestDetailMeta {
+  proposalId?: string;
+  matchKey: string;
+  partnerName: string;
+  neededDate?: string;
+  senderName?: string;
+  createdAt?: string;
+  items: FieldRequestLineItem[];
+  photos: FieldRequestPhotoItem[];
+}
+
+function getFieldRequestDetailsStorageKey(projectId: string): string {
+  return `nikkoh_field_request_details_v1_${projectId}`;
+}
+
+function loadFieldRequestDetails(project: Project): FieldRequestDetailMeta[] {
+  const rawHeader = project.sampleHeader as unknown as Record<string, unknown> | undefined;
+  const fromHeader = Array.isArray(rawHeader?._fieldProposalDetails)
+    ? ((rawHeader._fieldProposalDetails as FieldRequestDetailMeta[]) ?? [])
+    : [];
+  let fromLocal: FieldRequestDetailMeta[] = [];
+  try {
+    const raw = window.localStorage.getItem(getFieldRequestDetailsStorageKey(project.id));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) fromLocal = parsed as FieldRequestDetailMeta[];
+    }
+  } catch {
+    // ignore
+  }
+  const map = new Map<string, FieldRequestDetailMeta>();
+  for (const item of [...fromHeader, ...fromLocal]) {
+    if (item && typeof item.matchKey === 'string') {
+      map.set(item.matchKey, item);
+    }
+  }
+  return Array.from(map.values());
+}
+
+async function persistFieldRequestDetails(
+  project: Project,
+  nextList: FieldRequestDetailMeta[]
+): Promise<void> {
+  try {
+    window.localStorage.setItem(
+      getFieldRequestDetailsStorageKey(project.id),
+      JSON.stringify(nextList)
+    );
+  } catch {
+    // ignore
+  }
+  try {
+    const nextSampleHeader = {
+      ...(project.sampleHeader ?? {}),
+      _fieldProposalDetails: nextList,
+    } as unknown as Project['sampleHeader'];
+    await updateDuAnDirect({ ...project, sampleHeader: nextSampleHeader });
+  } catch {
+    // fallback already in localStorage
+  }
+}
+
+function parseFallbackLineItemsFromScope(workScope: string): FieldRequestLineItem[] {
+  const clean = (workScope || '').trim();
+  if (!clean) return [];
+  const rawLines = clean
+    .split(/\n|;/)
+    .map((s) => s.replace(/^[-•*\d.)\s]+/, '').trim())
+    .filter(Boolean);
+  return rawLines.map((line, idx) => {
+    const pipeParts = line.split('|').map((p) => p.trim());
+    if (pipeParts.length >= 3) {
+      return {
+        id: `parsed-${idx}`,
+        name: pipeParts[0] || line,
+        spec: pipeParts[1] || '—',
+        quantity: pipeParts[2] || '1',
+        unit: pipeParts[3] || 'Gói',
+        note: pipeParts[4] || '',
+      };
+    }
+    const qtyMatch = /(\d+(?:[.,]\d+)?)\s*(m2|m3|m|md|cái|bộ|tấm|bao|thùng|kg|lít|cây|cuộn|viên|công|ngày|gói|hộp|lon|kg)\b/i.exec(
+      line
+    );
+    return {
+      id: `parsed-${idx}`,
+      name: line,
+      spec: 'Theo yêu cầu hiện trường',
+      quantity: qtyMatch ? qtyMatch[1] : '1',
+      unit: qtyMatch ? qtyMatch[2] : 'Gói',
+      note: '',
+    };
+  });
+}
+
 export interface FieldTeamMobileViewProps {
   project: Project;
   currentUser: UserAccount;
@@ -368,10 +583,176 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   const [issueNote, setIssueNote] = useState('');
   const [issueBusy, setIssueBusy] = useState(false);
 
-  // Card 2: Material / Labor Request Form
+  // Shared acceptance document vault & structured field request metadata
+  const [acceptanceVault, setAcceptanceVault] = useState<FieldVaultMap>(() =>
+    loadContractDocVaultForField(project)
+  );
+  const [acceptanceUploadingKey, setAcceptanceUploadingKey] = useState<string | null>(null);
+  const [pmAcceptanceNotes, setPmAcceptanceNotes] = useState<Record<string, string>>({});
+  const [previewDoc, setPreviewDoc] = useState<{
+    url: string;
+    name: string;
+    isPdf: boolean;
+  } | null>(null);
+  const [supAccMsg, setSupAccMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [requestDetailsList, setRequestDetailsList] = useState<FieldRequestDetailMeta[]>(() =>
+    loadFieldRequestDetails(project)
+  );
+
+  useEffect(() => {
+    setAcceptanceVault(loadContractDocVaultForField(project));
+    setRequestDetailsList(loadFieldRequestDetails(project));
+    const onVaultUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ projectId?: string }>).detail;
+      if (!detail || detail.projectId === project.id) {
+        setAcceptanceVault(loadContractDocVaultForField(project));
+      }
+    };
+    window.addEventListener('nikkoh:contract-doc-vault-updated', onVaultUpdated);
+    return () => window.removeEventListener('nikkoh:contract-doc-vault-updated', onVaultUpdated);
+  }, [project]);
+
+  const getAcceptanceDocsForTarget = (
+    targetKey: string,
+    extraUrls?: string[]
+  ): FieldVaultDocItem[] => {
+    const entryFiles = (acceptanceVault[targetKey]?.files ?? []).filter(
+      (f) => f.category === 'ACCEPTANCE' && Boolean(f.fileUrl)
+    );
+    const seen = new Set(entryFiles.map((f) => f.fileUrl));
+    const merged: FieldVaultDocItem[] = [...entryFiles];
+    (extraUrls ?? []).forEach((url, idx) => {
+      if (!url || !url.trim() || seen.has(url.trim())) return;
+      seen.add(url.trim());
+      merged.push({
+        id: `rec-photo-${targetKey}-${idx}`,
+        category: 'ACCEPTANCE',
+        fileName: `Biên bản nghiệm thu #${idx + 1}`,
+        fileUrl: url.trim(),
+        mimeType: isPdfUrlOrName(url) ? 'application/pdf' : 'image/jpeg',
+        uploadedAt: new Date().toISOString(),
+        uploadedByName: 'Công trường',
+      });
+    });
+    return merged;
+  };
+
+  const handleUploadSignedAcceptanceFiles = async (
+    targetKey: string,
+    files: FileList | null,
+    existingRecord?: AcceptanceRecord
+  ) => {
+    if (!files || files.length === 0) return;
+    setAcceptanceUploadingKey(targetKey);
+    setSupAccMsg(null);
+    setPmFeedback(null);
+    try {
+      const uploadedItems: FieldVaultDocItem[] = [];
+      for (const file of Array.from(files).slice(0, 10)) {
+        const isPdf =
+          file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+        let fileToUpload = file;
+        let fallbackUrl = '';
+        if (!isPdf && file.type.startsWith('image/')) {
+          const compressed = await compressPhotoUnder500Kb(file);
+          fileToUpload = compressed.file;
+          fallbackUrl = compressed.dataUrl;
+        } else {
+          fallbackUrl = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => resolve('');
+            reader.readAsDataURL(file);
+          });
+        }
+        const uploaded = await uploadFileToNikkohStorage(fileToUpload, 'acceptance', project.id);
+        const finalUrl = uploaded.ok && uploaded.publicUrl ? uploaded.publicUrl : fallbackUrl;
+        if (!finalUrl) continue;
+        uploadedItems.push({
+          id: `acc-doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          category: 'ACCEPTANCE',
+          fileName: fileToUpload.name,
+          fileUrl: finalUrl,
+          mimeType: isPdf ? 'application/pdf' : fileToUpload.type || 'image/jpeg',
+          size: fileToUpload.size,
+          uploadedAt: new Date().toISOString(),
+          uploadedByName: currentUser.name,
+        });
+      }
+
+      if (uploadedItems.length === 0) {
+        const errMsg = { type: 'err' as const, text: 'Không tải được tệp Biên bản nghiệm thu. Vui lòng thử lại.' };
+        if (isSupervisor) setSupAccMsg(errMsg);
+        else setPmFeedback(errMsg);
+        return;
+      }
+
+      const prevEntry = acceptanceVault[targetKey] ?? { files: [] };
+      const nextVault: FieldVaultMap = {
+        ...acceptanceVault,
+        [targetKey]: {
+          ...prevEntry,
+          files: [...(prevEntry.files ?? []), ...uploadedItems],
+        },
+      };
+      setAcceptanceVault(nextVault);
+      await persistContractDocVaultForField(project, nextVault);
+
+      if (existingRecord) {
+        const mergedUrls = Array.from(
+          new Set([
+            ...(existingRecord.photoUrls ?? []),
+            ...uploadedItems.map((i) => i.fileUrl),
+          ])
+        );
+        onUpdateAcceptanceRecord(existingRecord.id, { photoUrls: mergedUrls });
+      }
+
+      const okMsg = {
+        type: 'ok' as const,
+        text: `Đã tải lên ${uploadedItems.length} trang Biên bản nghiệm thu ký ngoài và tự động đính kèm vào hồ sơ chứng từ cho Purchasing & Kế toán.`,
+      };
+      if (isSupervisor) setSupAccMsg(okMsg);
+      else setPmFeedback(okMsg);
+    } finally {
+      setAcceptanceUploadingKey(null);
+    }
+  };
+
+  const handleRemoveSignedAcceptanceFile = async (
+    targetKey: string,
+    fileUrl: string,
+    existingRecord?: AcceptanceRecord
+  ) => {
+    const prevEntry = acceptanceVault[targetKey];
+    if (prevEntry) {
+      const nextVault: FieldVaultMap = {
+        ...acceptanceVault,
+        [targetKey]: {
+          ...prevEntry,
+          files: (prevEntry.files ?? []).filter((f) => f.fileUrl !== fileUrl),
+        },
+      };
+      setAcceptanceVault(nextVault);
+      await persistContractDocVaultForField(project, nextVault);
+    }
+    if (existingRecord) {
+      onUpdateAcceptanceRecord(existingRecord.id, {
+        photoUrls: (existingRecord.photoUrls ?? []).filter((u) => u !== fileUrl),
+      });
+    }
+  };
+
+  // Card 2: Material / Labor Request Form (Structured Items + Needed Date + Photos)
   const [reqTargetType, setReqTargetType] = useState<'SUPPLIER' | 'LABOR'>('SUPPLIER');
   const [reqPartnerName, setReqPartnerName] = useState('');
-  const [reqWorkScope, setReqWorkScope] = useState('');
+  const [reqNeededDate, setReqNeededDate] = useState(todayStr);
+  const [reqLineItems, setReqLineItems] = useState<FieldRequestLineItem[]>([
+    { id: 'item-1', name: '', spec: '', quantity: '', unit: 'm2', note: '' },
+  ]);
+  const [reqPhotos, setReqPhotos] = useState<FieldRequestPhotoItem[]>([]);
+  const [reqPhotoUploading, setReqPhotoUploading] = useState(false);
   const [reqPhone, setReqPhone] = useState('');
   const [reqNote, setReqNote] = useState('');
   const [reqBusy, setReqBusy] = useState(false);
@@ -509,10 +890,33 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     }
   };
 
+  const handleUploadFieldRequestPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setReqPhotoUploading(true);
+    try {
+      const added: FieldRequestPhotoItem[] = [];
+      for (const file of Array.from(files).slice(0, 6)) {
+        const compressed = await compressPhotoUnder500Kb(file);
+        const uploaded = await uploadFileToNikkohStorage(compressed.file, 'field-proposals', project.id);
+        added.push({
+          url: uploaded.ok && uploaded.publicUrl ? uploaded.publicUrl : compressed.dataUrl,
+          name: compressed.file.name,
+        });
+      }
+      setReqPhotos((prev) => [...prev, ...added]);
+    } finally {
+      setReqPhotoUploading(false);
+    }
+  };
+
   const handleSubmitFieldRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reqPartnerName.trim() || !reqWorkScope.trim()) {
-      setReqMsg({ type: 'err', text: 'Vui lòng nhập Tên vật tư/Tổ thợ và Hạng mục khối lượng.' });
+    const validItems = reqLineItems.filter((it) => it.name.trim());
+    if (!reqPartnerName.trim() || validItems.length === 0) {
+      setReqMsg({
+        type: 'err',
+        text: 'Vui lòng nhập Tên nhà cung cấp / tổ thợ và tối thiểu 1 dòng vật tư/hạng mục chi tiết.',
+      });
       return;
     }
     if (!onCreateFieldPoProposal) {
@@ -522,9 +926,21 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     setReqBusy(true);
     setReqMsg(null);
     try {
-      const combinedScope = reqNote.trim()
-        ? `${reqWorkScope.trim()} (Ghi chú: ${reqNote.trim()})`
-        : reqWorkScope.trim();
+      const formattedLines = validItems.map(
+        (it) =>
+          `${it.name.trim()} | ${it.spec.trim() || 'Chuẩn'} | ${it.quantity.trim() || '1'} | ${
+            it.unit.trim() || 'Gói'
+          }${it.note.trim() ? ` | ${it.note.trim()}` : ''}`
+      );
+      const neededTag = reqNeededDate ? `[Ngày cần hàng: ${formatDateVN(reqNeededDate)}]` : '';
+      const combinedScope = [
+        neededTag,
+        formattedLines.join('\n'),
+        reqNote.trim() ? `Ghi chú chung: ${reqNote.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       const payload: CreateFieldPoProposalPayload = {
         targetType: reqTargetType,
         partnerName: reqPartnerName.trim(),
@@ -534,6 +950,8 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         idCardNumber: '',
         idCardFrontUrl: '',
         idCardBackUrl: '',
+        quotationUrl: reqPhotos[0]?.url || '',
+        quotationName: reqPhotos[0]?.name || '',
         hasInvoice: false,
         isPaidFromAdvance: false,
       };
@@ -541,9 +959,26 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
       if (res && !res.ok) {
         setReqMsg({ type: 'err', text: res.error || 'Không gửi được yêu cầu.' });
       } else {
-        setReqMsg({ type: 'ok', text: 'Đã gửi yêu cầu lên PM duyệt. Khi PM duyệt sẽ tự chuyển sang Purchasing.' });
+        const metaEntry: FieldRequestDetailMeta = {
+          matchKey: `${reqPartnerName.trim().toLowerCase()}::${combinedScope.slice(0, 60)}`,
+          partnerName: reqPartnerName.trim(),
+          neededDate: reqNeededDate || todayStr,
+          senderName: currentUser.name,
+          createdAt: new Date().toISOString(),
+          items: validItems,
+          photos: reqPhotos,
+        };
+        const nextDetails = [metaEntry, ...requestDetailsList];
+        setRequestDetailsList(nextDetails);
+        await persistFieldRequestDetails(project, nextDetails);
+
+        setReqMsg({
+          type: 'ok',
+          text: 'Đã gửi đầy đủ chi tiết yêu cầu lên PM duyệt. Khi PM duyệt sẽ tự chuyển sang Purchasing.',
+        });
         setReqPartnerName('');
-        setReqWorkScope('');
+        setReqLineItems([{ id: `item-${Date.now()}`, name: '', spec: '', quantity: '', unit: 'm2', note: '' }]);
+        setReqPhotos([]);
         setReqPhone('');
         setReqNote('');
       }
@@ -804,12 +1239,26 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     }
   };
 
-  const handlePmConfirmPoAcceptance = (poNumber: string, partnerName: string, scope: string) => {
+  const handlePmConfirmPoAcceptance = async (
+    poId: string,
+    poNumber: string,
+    partnerName: string,
+    scope: string
+  ) => {
+    const attachedDocs = getAcceptanceDocsForTarget(poId);
+    if (attachedDocs.length === 0) {
+      setPmFeedback({
+        type: 'err',
+        text: `⚠️ Chưa tải ảnh/scan Biên bản nghiệm thu ký ngoài cho ${poNumber}. Vui lòng tải lên trước khi xác nhận.`,
+      });
+      return;
+    }
+    const pmNote = (pmAcceptanceNotes[poId] || '').trim();
     const newRec: AcceptanceRecord = {
       id: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       projectId: project.id,
       type: 'NGHIEM_THU_HANG_MUC',
-      category: 'Lắp đặt Đồ gỗ Nội thất & Phụ kiện',
+      category: 'Nghiệm thu khối lượng theo Biên bản ký ngoài',
       title: `Nghiệm thu khối lượng ${poNumber}`,
       status: 'Đạt',
       checklist: [
@@ -820,21 +1269,28 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         },
         {
           id: `chk-${Date.now()}-2`,
-          label: 'Chất lượng lắp đặt & hoàn thiện đạt yêu cầu bản vẽ',
+          label: `Đã đối chiếu ${attachedDocs.length} trang Biên bản nghiệm thu ký ngoài công trường`,
           passed: true,
         },
       ],
-      photoUrls: [],
+      photoUrls: attachedDocs.map((d) => d.fileUrl),
       createdById: currentUser.id,
       createdByName: currentUser.name,
       approvedByName: currentUser.name,
       date: todayStr,
-      note: `PM xác nhận nghiệm thu khối lượng hạng mục: ${scope || partnerName}`,
+      note: pmNote
+        ? `PM xác nhận nghiệm thu theo biên bản (${attachedDocs.length} tệp) — Ghi chú thực tế: ${pmNote}`
+        : `PM xác nhận đã nghiệm thu theo biên bản ký ngoài (${attachedDocs.length} tệp) cho: ${scope || partnerName}`,
     };
     onAddAcceptanceRecord(newRec);
+    setPmAcceptanceNotes((prev) => {
+      const next = { ...prev };
+      delete next[poId];
+      return next;
+    });
     setPmFeedback({
       type: 'ok',
-      text: `Đã xác nhận nghiệm thu khối lượng cho ${poNumber} (${partnerName}).`,
+      text: `Đã xác nhận nghiệm thu theo biên bản ký ngoài cho ${poNumber} (${partnerName}). File biên bản đã gắn sẵn vào chứng từ cho Purchasing & Kế toán.`,
     });
   };
 
@@ -927,7 +1383,248 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   };
 
   // ============================================================================
-  // RENDER 1: SITE_SUPERVISOR — MOBILE-FIRST 3 LARGE VERTICAL TOUCH CARDS
+  // SHARED RENDER HELPERS (PROPOSAL DETAILS, SIGNED ACCEPTANCE UPLOAD & LIGHTBOX)
+  // ============================================================================
+  const resolveProposalFullDetails = (prop: FieldPoProposal) => {
+    const scopeStr = String(prop.workScope || '');
+    const neededMatch = scopeStr.match(/\[Ngày cần hàng:\s*([^\]]+)\]/i);
+    const generalNoteMatch = scopeStr.match(/Ghi chú chung:\s*(.+)$/im);
+    const cleanedScope = scopeStr
+      .replace(/\[Ngày cần hàng:\s*[^\]]+\]/gi, '')
+      .replace(/Ghi chú chung:\s*.+$/gim, '')
+      .trim();
+
+    const matchedMeta = requestDetailsList.find((m) => {
+      if (m.proposalId && m.proposalId === prop.id) return true;
+      const samePartner =
+        m.partnerName.trim().toLowerCase() === (prop.partnerName || '').trim().toLowerCase();
+      if (!samePartner) return false;
+      const keyPrefix = `${(prop.partnerName || '').trim().toLowerCase()}::${scopeStr.slice(0, 60)}`;
+      if (m.matchKey === keyPrefix) return true;
+      if (m.createdAt && prop.createdAt) {
+        const diff = Math.abs(
+          new Date(m.createdAt).getTime() - new Date(prop.createdAt).getTime()
+        );
+        return diff < 5 * 60 * 1000;
+      }
+      return false;
+    });
+
+    const neededDateLabel = matchedMeta?.neededDate
+      ? formatDateVN(matchedMeta.neededDate)
+      : neededMatch?.[1]?.trim() || 'Chưa ghi rõ';
+
+    let items: FieldRequestLineItem[] = [];
+    if (matchedMeta && matchedMeta.items.length > 0) {
+      items = matchedMeta.items;
+    } else if (prop.laborWorkItems && prop.laborWorkItems.length > 0) {
+      items = prop.laborWorkItems.map((lw) => ({
+        id: lw.id,
+        name: lw.name,
+        spec: lw.acceptanceCriteria || 'Theo yêu cầu kỹ thuật',
+        quantity: String(lw.quantity || 1),
+        unit: lw.unit || 'Gói',
+        note: lw.deadline ? `Hạn: ${formatDateVN(lw.deadline)}` : '',
+      }));
+    } else {
+      items = parseFallbackLineItemsFromScope(cleanedScope || prop.partnerName);
+    }
+
+    const photos: FieldRequestPhotoItem[] = [];
+    const seenUrl = new Set<string>();
+    const pushPhoto = (url?: string, name?: string) => {
+      const clean = (url || '').trim();
+      if (!clean || seenUrl.has(clean)) return;
+      seenUrl.add(clean);
+      photos.push({ url: clean, name: name || 'Ảnh đính kèm' });
+    };
+    (matchedMeta?.photos ?? []).forEach((ph) => pushPhoto(ph.url, ph.name));
+    pushPhoto(prop.quotationUrl, prop.quotationName || 'Ảnh / Báo giá đính kèm');
+    pushPhoto(prop.idCardFrontUrl, prop.idCardFrontName || 'CCCD mặt trước');
+    pushPhoto(prop.idCardBackUrl, prop.idCardBackName || 'CCCD mặt sau');
+
+    return {
+      senderName: prop.createdByName || matchedMeta?.senderName || 'Giám sát hiện trường',
+      sentDateLabel: prop.createdAt ? formatDateVN(prop.createdAt.slice(0, 10)) : 'Hôm nay',
+      neededDateLabel,
+      items,
+      photos,
+      generalNote: generalNoteMatch?.[1]?.trim() || prop.pmReviewNote || '',
+    };
+  };
+
+  const renderAcceptanceAttachmentsBlock = (
+    targetKey: string,
+    extraUrls?: string[],
+    existingRecord?: AcceptanceRecord
+  ) => {
+    const docs = getAcceptanceDocsForTarget(targetKey, extraUrls);
+    const isUploading = acceptanceUploadingKey === targetKey;
+
+    return (
+      <div className="space-y-2.5 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-dashed border-blue-500 bg-blue-50/70 hover:bg-blue-100 text-blue-800 text-xs font-bold cursor-pointer transition-colors">
+            {isUploading ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Camera className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {isUploading
+                ? 'Đang nén & tải Biên bản nghiệm thu...'
+                : '📸 Chụp ảnh / Tải scan Biên bản nghiệm thu đã ký'}
+            </span>
+            <input
+              type="file"
+              accept="image/*,.pdf,application/pdf"
+              multiple
+              className="hidden"
+              disabled={isUploading}
+              onChange={(e) => {
+                void handleUploadSignedAcceptanceFiles(targetKey, e.target.files, existingRecord);
+                e.target.value = '';
+              }}
+            />
+          </label>
+
+          {docs.length > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Đã đính kèm {docs.length} tệp Biên bản ký ngoài · Tự đồng bộ sang Purchasing &amp; Kế toán
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-md px-2 py-1">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>⚠️ Chưa tải ảnh/scan Biên bản nghiệm thu ký ngoài</span>
+            </span>
+          )}
+        </div>
+
+        {docs.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {docs.map((doc) => {
+              const docIsPdf = isPdfUrlOrName(doc.fileUrl, doc.fileName, doc.mimeType);
+              return (
+                <div
+                  key={doc.id}
+                  className="group relative rounded-lg border border-slate-200 bg-slate-50 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewDoc({
+                        url: doc.fileUrl,
+                        name: doc.fileName,
+                        isPdf: docIsPdf,
+                      })
+                    }
+                    className="w-full h-24 flex flex-col items-center justify-center relative cursor-pointer overflow-hidden"
+                    title="Bấm để xem phóng to Biên bản nghiệm thu"
+                  >
+                    {docIsPdf ? (
+                      <div className="flex flex-col items-center justify-center px-2 text-center gap-1">
+                        <FileText className="w-7 h-7 text-rose-600" />
+                        <span className="text-[10px] font-bold text-slate-700 line-clamp-2 break-all">
+                          {doc.fileName}
+                        </span>
+                      </div>
+                    ) : (
+                      <img
+                        src={doc.fileUrl}
+                        alt={doc.fileName}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    <span className="absolute inset-x-0 bottom-0 bg-slate-900/75 text-white text-[10px] font-semibold px-1.5 py-0.5 flex items-center justify-center gap-1">
+                      <ZoomIn className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{docIsPdf ? 'Xem PDF' : 'Phóng to'}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleRemoveSignedAcceptanceFile(targetKey, doc.fileUrl, existingRecord)
+                    }
+                    className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/80 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition-colors"
+                    title="Xóa tệp biên bản này"
+                    aria-label="Xóa tệp biên bản"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderPreviewLightbox = () => {
+    if (!previewDoc) return null;
+    return (
+      <div
+        className="fixed inset-0 z-[120] bg-slate-950/80 flex items-center justify-center p-4"
+        onClick={() => setPreviewDoc(null)}
+      >
+        <div
+          className="w-full max-w-4xl max-h-[90vh] rounded-xl bg-white border border-slate-200 overflow-hidden flex flex-col shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              {previewDoc.isPdf ? (
+                <FileText className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <ZoomIn className="w-4 h-4 text-sky-400 shrink-0" />
+              )}
+              <span className="text-xs sm:text-sm font-bold truncate">{previewDoc.name}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={previewDoc.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Mở tệp gốc</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(null)}
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                aria-label="Đóng xem phóng to"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 bg-slate-100 overflow-auto flex items-center justify-center p-3">
+            {previewDoc.isPdf ? (
+              <iframe
+                src={previewDoc.url}
+                title={previewDoc.name}
+                className="w-full h-[75vh] rounded-lg border border-slate-300 bg-white"
+              />
+            ) : (
+              <img
+                src={previewDoc.url}
+                alt={previewDoc.name}
+                className="max-w-full max-h-[75vh] object-contain rounded-lg shadow"
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // ============================================================================
+  // RENDER 1: SITE_SUPERVISOR — MOBILE-FIRST 4 LARGE VERTICAL TOUCH CARDS
   // (ZERO PROJECT MONEY / PO / CONTRACT / PROFIT / BONUS)
   // ============================================================================
   if (isSupervisor) {
@@ -1251,34 +1948,215 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-800">
-                {reqTargetType === 'SUPPLIER' ? 'Tên vật tư / Nhà cung cấp đề xuất' : 'Tên tổ thợ / Đội thi công'}
-              </label>
-              <input
-                type="text"
-                value={reqPartnerName}
-                onChange={(e) => setReqPartnerName(e.target.value)}
-                placeholder={
-                  reqTargetType === 'SUPPLIER'
-                    ? 'VD: Gạch ốp lát 60x60 / Keo dán gạch Weber'
-                    : 'VD: Tổ thợ điện nước anh Hùng'
-                }
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-800">
+                  {reqTargetType === 'SUPPLIER' ? 'Tên Nhà cung cấp / Nhóm vật tư' : 'Tên tổ thợ / Đội thi công'}
+                </label>
+                <input
+                  type="text"
+                  value={reqPartnerName}
+                  onChange={(e) => setReqPartnerName(e.target.value)}
+                  placeholder={
+                    reqTargetType === 'SUPPLIER'
+                      ? 'VD: Gạch ốp lát / Vật tư điện nước'
+                      : 'VD: Tổ thợ điện nước anh Hùng'
+                  }
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-800">
+                  Ngày cần hàng / cần tổ thợ tại công trường
+                </label>
+                <input
+                  type="date"
+                  value={reqNeededDate}
+                  onChange={(e) => setReqNeededDate(e.target.value)}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-800">
-                Hạng mục & Khối lượng cần đặt
+            {/* Danh sách chi tiết từng vật tư / hạng mục */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-slate-800">
+                  Danh sách chi tiết vật tư / hạng mục ({reqLineItems.length})
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReqLineItems((prev) => [
+                      ...prev,
+                      {
+                        id: `item-${Date.now()}-${prev.length + 1}`,
+                        name: '',
+                        spec: '',
+                        quantity: '',
+                        unit: reqTargetType === 'LABOR' ? 'Công' : 'm2',
+                        note: '',
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-600 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm dòng vật tư</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {reqLineItems.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        Dòng #{idx + 1}
+                      </span>
+                      {reqLineItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReqLineItems((prev) => prev.filter((item) => item.id !== row.id))
+                          }
+                          className="text-[11px] font-bold text-rose-600 hover:text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Xóa</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={row.name}
+                        onChange={(e) =>
+                          setReqLineItems((prev) =>
+                            prev.map((it) =>
+                              it.id === row.id ? { ...it, name: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="Tên vật tư / Hạng mục (VD: Gạch ốp lát)"
+                        className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                      <input
+                        type="text"
+                        value={row.spec}
+                        onChange={(e) =>
+                          setReqLineItems((prev) =>
+                            prev.map((it) =>
+                              it.id === row.id ? { ...it, spec: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="Quy cách / Chủng loại (VD: 60x60 men mờ)"
+                        className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={row.quantity}
+                        onChange={(e) =>
+                          setReqLineItems((prev) =>
+                            prev.map((it) =>
+                              it.id === row.id ? { ...it, quantity: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="Số lượng (VD: 45)"
+                        className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:border-blue-600"
+                      />
+                      <input
+                        type="text"
+                        value={row.unit}
+                        onChange={(e) =>
+                          setReqLineItems((prev) =>
+                            prev.map((it) =>
+                              it.id === row.id ? { ...it, unit: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="ĐVT (m2, bao, bộ)"
+                        className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                      <input
+                        type="text"
+                        value={row.note}
+                        onChange={(e) =>
+                          setReqLineItems((prev) =>
+                            prev.map((it) =>
+                              it.id === row.id ? { ...it, note: e.target.value } : it
+                            )
+                          )
+                        }
+                        placeholder="Ghi chú vị trí..."
+                        className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Ảnh đính kèm hiện trường / bản vẽ / mẫu vật tư */}
+            <div className="space-y-2">
+              <label className="w-full min-h-[44px] rounded-lg border border-dashed border-slate-300 hover:border-blue-400 bg-slate-50 px-3 py-2 flex items-center justify-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                {reqPhotoUploading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Camera className="w-4 h-4 text-blue-700" />
+                )}
+                <span>
+                  {reqPhotoUploading
+                    ? 'Đang nén & tải ảnh đính kèm...'
+                    : `📸 Đính kèm ảnh hiện trường / mẫu vật tư / bản vẽ (${reqPhotos.length})`}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadFieldRequestPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
               </label>
-              <textarea
-                rows={2}
-                value={reqWorkScope}
-                onChange={(e) => setReqWorkScope(e.target.value)}
-                placeholder="VD: 45 m2 gạch + 15 bao keo dán, cần giao trước thứ 5..."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-              />
+
+              {reqPhotos.length > 0 && (
+                <div className="grid grid-cols-3 gap-2">
+                  {reqPhotos.map((ph, idx) => (
+                    <div
+                      key={`${ph.url}-${idx}`}
+                      className="relative rounded-lg border border-slate-200 overflow-hidden bg-slate-100 h-20"
+                    >
+                      <img
+                        src={ph.url}
+                        alt={ph.name}
+                        className="w-full h-full object-cover cursor-pointer"
+                        onClick={() =>
+                          setPreviewDoc({ url: ph.url, name: ph.name, isPdf: false })
+                        }
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReqPhotos((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center cursor-pointer"
+                        aria-label="Xóa ảnh đính kèm"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1286,14 +2164,14 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 type="tel"
                 value={reqPhone}
                 onChange={(e) => setReqPhone(e.target.value)}
-                placeholder="SĐT liên hệ (nếu có)"
+                placeholder="SĐT liên hệ tổ thợ / NCC (nếu có)"
                 className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
               />
               <input
                 type="text"
                 value={reqNote}
                 onChange={(e) => setReqNote(e.target.value)}
-                placeholder="Ghi chú ngày cần tại công trường"
+                placeholder="Ghi chú chung gửi PM (nếu có)"
                 className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -1556,6 +2434,78 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
             </div>
           )}
         </section>
+
+        {/* KHỐI 4: CHỤP ẢNH / TẢI SCAN BIÊN BẢN NGHIỆM THU ĐÃ KÝ NGOÀI CÔNG TRƯỜNG (KHÔNG HIỂN THỊ TIỀN) */}
+        <section
+          data-testid="supervisor-card-acceptance-upload"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+        >
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ClipboardCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900">
+                  4. Tải Biên bản Nghiệm thu đã ký ngoài công trường
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Chụp ảnh hoặc tải file PDF biên bản ký giấy giữa nhà thầu &amp; công trường để PM đối chiếu xác nhận
+                </p>
+              </div>
+            </div>
+            <span className="text-xs font-extrabold text-slate-700 tabular-nums shrink-0">
+              {pmPendingAcceptanceItems.pendingRecords.length +
+                pmPendingAcceptanceItems.activePosNeedingAcceptance.length}{' '}
+              gói
+            </span>
+          </div>
+
+          {supAccMsg && (
+            <div
+              className={`mx-4 mt-3 rounded-lg border px-3 py-2 text-xs font-semibold ${
+                supAccMsg.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-rose-200 bg-rose-50 text-rose-800'
+              }`}
+            >
+              {supAccMsg.text}
+            </div>
+          )}
+
+          {pmPendingAcceptanceItems.pendingRecords.length === 0 &&
+          pmPendingAcceptanceItems.activePosNeedingAcceptance.length === 0 ? (
+            <div className="p-5 text-center text-xs text-slate-500">
+              Hiện chưa có gói thầu / hạng mục nào cần tải Biên bản nghiệm thu.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200">
+              {pmPendingAcceptanceItems.pendingRecords.map((rec) => (
+                <div key={rec.id} className="p-4 space-y-2">
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-500">{rec.category}</p>
+                    <p className="text-sm font-bold text-slate-900">{rec.title}</p>
+                    {rec.note && <p className="text-xs text-slate-600 mt-0.5">{rec.note}</p>}
+                  </div>
+                  {renderAcceptanceAttachmentsBlock(`acc-rec-${rec.id}`, rec.photoUrls, rec)}
+                </div>
+              ))}
+
+              {pmPendingAcceptanceItems.activePosNeedingAcceptance.map((po) => (
+                <div key={po.id} className="p-4 space-y-2">
+                  <div>
+                    <p className="text-[11px] font-bold text-blue-700">{po.poNumber}</p>
+                    <p className="text-sm font-bold text-slate-900">{po.partnerName}</p>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {po.workScope || 'Hạng mục thi công / vật tư theo đơn đặt hàng'}
+                    </p>
+                  </div>
+                  {renderAcceptanceAttachmentsBlock(po.id)}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {renderPreviewLightbox()}
       </div>
     );
   }
@@ -1648,26 +2598,37 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 {pmPendingFieldProposals.map((prop) => {
                   const isBusy = pmBusyKey === `prop-${prop.id}` || pmBusyKey === `prop-rev-${prop.id}`;
                   const isRevising = pmRevisingProposalId === prop.id;
+                  const details = resolveProposalFullDetails(prop);
                   return (
-                    <div key={prop.id} className="p-4 space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="font-bold text-blue-700">
+                    <div key={prop.id} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          {/* Metadata header strip */}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                            <span className="font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded px-2 py-0.5">
                               {prop.targetType === 'LABOR' ? 'Tổ thợ / Nhân công' : 'Vật tư'}
                             </span>
-                            <span className="text-slate-300">·</span>
-                            <span className="text-slate-500">
-                              Giám sát {prop.createdByName || 'hiện trường'} gửi{' '}
-                              {prop.createdAt ? formatDateVN(prop.createdAt.slice(0, 10)) : ''}
+                            <span className="text-slate-700">
+                              Giám sát gửi: <strong className="text-slate-900">{details.senderName}</strong>
                             </span>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-slate-600 tabular-nums">
+                              Ngày gửi: <strong className="text-slate-800">{details.sentDateLabel}</strong>
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5 font-bold tabular-nums">
+                              Ngày cần hàng: {details.neededDateLabel}
+                            </span>
+                            {prop.phone && (
+                              <span className="text-slate-600 tabular-nums">
+                                SĐT: <strong className="text-slate-800">{prop.phone}</strong>
+                              </span>
+                            )}
                           </div>
-                          <p className="text-sm font-bold text-slate-900 mt-0.5">{prop.partnerName}</p>
-                          <p className="text-xs text-slate-600 mt-0.5">{prop.workScope}</p>
-                          {prop.pmReviewNote && (
-                            <p className="text-xs text-slate-500 mt-0.5">Ghi chú: {prop.pmReviewNote}</p>
-                          )}
+
+                          <p className="text-sm font-extrabold text-slate-900">{prop.partnerName}</p>
                         </div>
+
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
@@ -1676,7 +2637,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
                           >
                             {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                            <span>Duyệt chuyển Purchasing</span>
+                            <span>✅ Duyệt chuyển Purchasing</span>
                           </button>
                           <button
                             type="button"
@@ -1685,13 +2646,91 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                               setPmRevisingProposalId(isRevising ? null : prop.id);
                               setPmRevisionNote('');
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-slate-700 text-xs font-bold whitespace-nowrap cursor-pointer"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Bổ sung</span>
+                            <span>↩️ Trả lại</span>
                           </button>
                         </div>
                       </div>
+
+                      {/* Bảng danh sách chi tiết từng vật tư / hạng mục */}
+                      <div className="rounded-lg border border-slate-200 overflow-x-auto">
+                        <table className="w-full min-w-[560px] border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
+                              <th className="w-[30%] px-3 py-2 font-bold">Tên vật tư / Hạng mục</th>
+                              <th className="w-[24%] px-3 py-2 font-bold">Quy cách</th>
+                              <th className="w-[12%] px-3 py-2 font-bold text-right">Số lượng</th>
+                              <th className="w-[12%] px-3 py-2 font-bold">Đơn vị</th>
+                              <th className="w-[22%] px-3 py-2 font-bold">Ghi chú</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 bg-white">
+                            {details.items.map((item) => (
+                              <tr key={item.id}>
+                                <td className="px-3 py-2 font-semibold text-slate-900">{item.name}</td>
+                                <td className="px-3 py-2 text-slate-700">{item.spec || '—'}</td>
+                                <td className="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
+                                  {item.quantity || '—'}
+                                </td>
+                                <td className="px-3 py-2 text-slate-700">{item.unit || '—'}</td>
+                                <td className="px-3 py-2 text-slate-600">{item.note || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {details.generalNote && (
+                        <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                          <strong className="text-slate-800">Ghi chú chung:</strong> {details.generalNote}
+                        </p>
+                      )}
+
+                      {/* Ảnh đính kèm hiện trường / bản vẽ / mẫu vật tư */}
+                      {details.photos.length > 0 && (
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-bold text-slate-600">
+                            Ảnh đính kèm ({details.photos.length}) — bấm để phóng to:
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            {details.photos.map((ph, idx) => {
+                              const phIsPdf = isPdfUrlOrName(ph.url, ph.name);
+                              return (
+                                <button
+                                  key={`${ph.url}-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewDoc({
+                                      url: ph.url,
+                                      name: ph.name,
+                                      isPdf: phIsPdf,
+                                    })
+                                  }
+                                  className="relative w-20 h-20 rounded-lg border border-slate-200 bg-slate-100 overflow-hidden cursor-pointer hover:ring-2 hover:ring-blue-500 transition-all"
+                                  title={ph.name}
+                                >
+                                  {phIsPdf ? (
+                                    <div className="w-full h-full flex flex-col items-center justify-center p-1 text-center">
+                                      <FileText className="w-6 h-6 text-rose-600" />
+                                      <span className="text-[9px] font-bold text-slate-700 truncate w-full">
+                                        PDF
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <img
+                                      src={ph.url}
+                                      alt={ph.name}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {isRevising && (
                         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1699,16 +2738,16 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                             type="text"
                             value={pmRevisionNote}
                             onChange={(e) => setPmRevisionNote(e.target.value)}
-                            placeholder="Nhập yêu cầu cần Giám sát bổ sung khối lượng / thông tin..."
-                            className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900"
+                            placeholder="Nhập lý do trả lại / nội dung cần Giám sát chỉnh sửa bổ sung..."
+                            className="flex-1 min-w-[240px] rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
                           />
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handlePmRequestRevisionProposal(prop.id)}
-                            className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                            className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
                           >
-                            Gửi trả lại
+                            Xác nhận trả lại
                           </button>
                         </div>
                       )}
@@ -1802,55 +2841,153 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
             {pmPendingAcceptanceItems.pendingRecords.length === 0 &&
             pmPendingAcceptanceItems.activePosNeedingAcceptance.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                Tất cả các hạng mục & đơn hàng đang thi công đã được xác nhận nghiệm thu.
+                Tất cả các hạng mục &amp; đơn hàng đang thi công đã được xác nhận nghiệm thu.
               </div>
             ) : (
               <div className="divide-y divide-slate-200">
-                {pmPendingAcceptanceItems.pendingRecords.map((rec) => (
-                  <div key={rec.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs text-slate-500">{rec.category}</p>
-                      <p className="text-sm font-bold text-slate-900">{rec.title}</p>
-                      <p className="text-xs text-slate-600">{rec.note || 'Đang chờ PM xác nhận Đạt'}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUpdateAcceptanceRecord(rec.id, {
-                          status: 'Đạt',
-                          approvedByName: currentUser.name,
-                        });
-                        setPmFeedback({ type: 'ok', text: `Đã xác nhận Đạt nghiệm thu: ${rec.title}` });
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Xác nhận Đạt</span>
-                    </button>
-                  </div>
-                ))}
+                {pmPendingAcceptanceItems.pendingRecords.map((rec) => {
+                  const targetKey = `acc-rec-${rec.id}`;
+                  const attachedDocs = getAcceptanceDocsForTarget(targetKey, rec.photoUrls);
+                  const hasSignedDoc = attachedDocs.length > 0;
+                  const variationNote = pmAcceptanceNotes[targetKey] || '';
+                  return (
+                    <div key={rec.id} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-slate-500">{rec.category}</p>
+                          <p className="text-sm font-bold text-slate-900">{rec.title}</p>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {rec.note || 'Chờ tải ảnh/scan Biên bản nghiệm thu ký ngoài để PM đối chiếu xác nhận'}
+                          </p>
+                        </div>
+                      </div>
 
-                {pmPendingAcceptanceItems.activePosNeedingAcceptance.map((po) => (
-                  <div key={po.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-slate-500">{po.poNumber}</p>
-                      <p className="text-sm font-bold text-slate-900">{po.partnerName}</p>
-                      <p className="text-xs text-slate-600 truncate">
-                        {po.workScope || 'Hạng mục thi công / vật tư theo đơn đặt hàng'}
-                      </p>
+                      {renderAcceptanceAttachmentsBlock(targetKey, rec.photoUrls, rec)}
+
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                        <input
+                          type="text"
+                          value={variationNote}
+                          onChange={(e) =>
+                            setPmAcceptanceNotes((prev) => ({
+                              ...prev,
+                              [targetKey]: e.target.value,
+                            }))
+                          }
+                          placeholder="Ghi chú thực tế (nếu phát sinh tăng/giảm khối lượng theo biên bản)..."
+                          className="flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          disabled={!hasSignedDoc}
+                          onClick={() => {
+                            if (!hasSignedDoc) return;
+                            const cleanNote = variationNote.trim();
+                            onUpdateAcceptanceRecord(rec.id, {
+                              status: 'Đạt',
+                              approvedByName: currentUser.name,
+                              photoUrls: attachedDocs.map((d) => d.fileUrl),
+                              note: cleanNote
+                                ? `${rec.note ? `${rec.note} · ` : ''}PM xác nhận theo biên bản (${attachedDocs.length} tệp) — Ghi chú thực tế: ${cleanNote}`
+                                : `${rec.note ? `${rec.note} · ` : ''}PM xác nhận đã nghiệm thu theo biên bản ký ngoài (${attachedDocs.length} tệp)`,
+                            });
+                            setPmAcceptanceNotes((prev) => {
+                              const next = { ...prev };
+                              delete next[targetKey];
+                              return next;
+                            });
+                            setPmFeedback({
+                              type: 'ok',
+                              text: `Đã xác nhận nghiệm thu theo biên bản ký ngoài: ${rec.title}`,
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                            hasSignedDoc
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                              : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                          }`}
+                          title={
+                            hasSignedDoc
+                              ? 'Xác nhận đã nghiệm thu theo biên bản ký ngoài'
+                              : 'Bắt buộc tải tối thiểu 1 ảnh/scan Biên bản nghiệm thu đã ký mới được xác nhận'
+                          }
+                        >
+                          {hasSignedDoc ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>✅ Xác nhận đã nghiệm thu theo biên bản</span>
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handlePmConfirmPoAcceptance(po.poNumber, po.partnerName, po.workScope || '')
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-600 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold whitespace-nowrap cursor-pointer"
-                    >
-                      <ClipboardCheck className="w-3.5 h-3.5" />
-                      <span>Xác nhận nghiệm thu khối lượng</span>
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
+
+                {pmPendingAcceptanceItems.activePosNeedingAcceptance.map((po) => {
+                  const attachedDocs = getAcceptanceDocsForTarget(po.id);
+                  const hasSignedDoc = attachedDocs.length > 0;
+                  const variationNote = pmAcceptanceNotes[po.id] || '';
+                  return (
+                    <div key={po.id} className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-blue-700">{po.poNumber}</p>
+                          <p className="text-sm font-bold text-slate-900">{po.partnerName}</p>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {po.workScope || 'Hạng mục thi công / vật tư theo đơn đặt hàng'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {renderAcceptanceAttachmentsBlock(po.id)}
+
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                        <input
+                          type="text"
+                          value={variationNote}
+                          onChange={(e) =>
+                            setPmAcceptanceNotes((prev) => ({
+                              ...prev,
+                              [po.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="Ghi chú thực tế (nếu phát sinh tăng/giảm khối lượng so với PO)..."
+                          className="flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          disabled={!hasSignedDoc}
+                          onClick={() =>
+                            void handlePmConfirmPoAcceptance(
+                              po.id,
+                              po.poNumber,
+                              po.partnerName,
+                              po.workScope || ''
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                            hasSignedDoc
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                              : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                          }`}
+                          title={
+                            hasSignedDoc
+                              ? 'Xác nhận đã nghiệm thu theo biên bản ký ngoài'
+                              : 'Bắt buộc tải tối thiểu 1 ảnh/scan Biên bản nghiệm thu đã ký mới được xác nhận'
+                          }
+                        >
+                          {hasSignedDoc ? (
+                            <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>✅ Xác nhận đã nghiệm thu theo biên bản</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -2070,6 +3207,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
           </div>
         </div>
       )}
+      {renderPreviewLightbox()}
     </div>
   );
 };
