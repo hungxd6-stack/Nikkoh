@@ -47,8 +47,10 @@ import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
 import {
   canAccountantConfirmDnttPaidNow,
   canAccountantSignDnttNow,
+  canApproveAsDirector,
   canDirectorApproveDnttNow,
   canSubmitDocumentForApproval,
+  evaluateDnttPoLimit,
   isDnttAccountantSigned,
   isDnttPurchasingSigned,
   isPoUnlockedForDntt,
@@ -143,6 +145,52 @@ function formatSignedDateTime(iso?: string): string {
   const min = String(dt.getMinutes()).padStart(2, '0');
   return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
+
+const AutoGrowTextarea: React.FC<{
+  value: string;
+  onChange: (val: string) => void;
+  placeholder?: string;
+  className?: string;
+  printClassName?: string;
+}> = ({ value, onChange, placeholder, className = '', printClassName = '' }) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const adjustHeight = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(el.scrollHeight, 22)}px`;
+  }, []);
+
+  useEffect(() => {
+    adjustHeight();
+    const raf = window.requestAnimationFrame(adjustHeight);
+    window.addEventListener('resize', adjustHeight);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', adjustHeight);
+    };
+  }, [value, adjustHeight]);
+
+  return (
+    <>
+      <textarea
+        ref={ref}
+        rows={1}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className={`resize-none overflow-hidden leading-snug whitespace-pre-wrap break-words print:hidden ${className}`}
+      />
+      <span
+        className={`hidden print:inline whitespace-pre-wrap break-words leading-snug ${
+          printClassName || className
+        }`}
+      >
+        {value || placeholder || '—'}
+      </span>
+    </>
+  );
+};
 
 interface DnttCustomLabels {
   titleEn: string;
@@ -313,7 +361,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     typeof isPoApprovedForDntt === 'boolean'
       ? isPoApprovedForDntt
       : isPaid || !linkedPoForLock || isPoUnlockedForDntt(linkedPoForLock);
+  const limitEval = useMemo(
+    () => evaluateDnttPoLimit(project, paymentRequest),
+    [project, paymentRequest]
+  );
   const isDirectorApproved = Boolean(paymentRequest.directorApproval);
+  const isOverPoLimitWaitingDirector = Boolean(
+    poApprovedForDntt && limitEval.isOverPoLimit && !isDirectorApproved && !isPaid
+  );
   const isPurchasingSubmitted = isDnttPurchasingSigned(paymentRequest);
   const isAccountantSigned = isDnttAccountantSigned(paymentRequest);
   const canAccountantSignNow = Boolean(
@@ -329,7 +384,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const isDirectorWaitingPriorSignatures = Boolean(
     !isUnsavedDraft &&
       poApprovedForDntt &&
-      currentUser.role === 'SUPER_ADMIN' &&
+      canApproveAsDirector(currentUser) &&
       !isDirectorApproved &&
       !isPaid &&
       !canDirectorApproveNow
@@ -381,8 +436,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     showDirectorApprovedStamp,
     directorApprovedDate,
   } = useMemo(
-    () => resolveDnttFooterSignatures(paymentRequest, users),
-    [paymentRequest, users]
+    () => resolveDnttFooterSignatures(paymentRequest, users, linkedPoForLock),
+    [paymentRequest, users, linkedPoForLock]
   );
 
   useEffect(() => {
@@ -1316,12 +1371,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
                     : postEditedSet.size > 0
                     ? `Đã sửa (${postEditedSet.size})`
-                    : isDirectorApproved && isAccountantSigned
-                    ? 'APPROVED · Chờ Kế toán đi tiền'
-                    : isAccountantSigned
-                    ? 'Đã đủ chữ ký · Chờ Giám đốc APPROVED'
-                    : isPurchasingSubmitted
-                    ? 'Purchasing đã ký · Chờ Kế toán ký'
+                    : isOverPoLimitWaitingDirector
+                    ? '⚠️ Vượt hạn mức PO · Chờ Giám đốc duyệt bổ sung'
+                    : isPurchasingSubmitted && poApprovedForDntt
+                    ? '✓ Trong hạn mức PO · Chờ Kế toán chi thẳng'
                     : 'Bản nháp'}
                 </span>
               </div>
@@ -1801,7 +1854,69 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {/* Thông báo khóa cứng cho Kế toán theo quy trình 4 bước tuần tự */}
+          {/* Cảnh báo Vượt hạn mức PO (Chặn cứng chi cho đến khi Giám đốc duyệt bổ sung) */}
+          {isOverPoLimitWaitingDirector && (
+            <div
+              data-testid="dntt-over-po-limit-gate"
+              className="no-print rounded-xl border-2 border-rose-400 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-extrabold text-rose-900">
+                    ⚠️ Vượt hạn mức PO (+{formatVND(limitEval.overLimitAmount)}) — Chờ Giám đốc duyệt bổ sung
+                  </p>
+                  <p className="text-[11px] text-rose-800 tabular-nums">
+                    Hạn mức PO đã duyệt: <strong>{formatVND(limitEval.approvedPoLimit)}</strong> · Lũy kế sau đợt này:{' '}
+                    <strong>{formatVND(limitEval.cumulativeTotal)}</strong>. Kế toán tạm khóa chi cho đến khi Ban Giám đốc phê duyệt bổ sung.
+                  </p>
+                </div>
+              </div>
+              {canDirectorApproveNow && onApproveDnttTier && (
+                <button
+                  type="button"
+                  disabled={saving || sigActionBusy !== null}
+                  onClick={async () => {
+                    setSigActionBusy('DIRECTOR_APPROVE');
+                    setErrorMsg(null);
+                    const res = await onApproveDnttTier(paymentRequest.id, 'DIRECTOR');
+                    setSigActionBusy(null);
+                    if (res && res.ok === false) {
+                      setErrorMsg(res.error || 'Không thể phê duyệt vượt hạn mức ĐNTT.');
+                    } else {
+                      setSuccessMsg('Ban Giám đốc đã phê duyệt vượt hạn mức ĐNTT — Kế toán có thể chi ngay.');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shadow-xs"
+                >
+                  ✅ Chấp thuận vượt hạn mức
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Thông báo Trong hạn mức PO -> Chuyển thẳng Kế toán chi không cần Giám đốc duyệt lại */}
+          {poApprovedForDntt &&
+            !limitEval.isOverPoLimit &&
+            isPurchasingSubmitted &&
+            !isPaid && (
+              <div
+                data-testid="dntt-within-po-limit-banner"
+                className="no-print rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    ✓ Trong hạn mức PO đã duyệt ({formatVND(limitEval.approvedPoLimit)}) — Chuyển thẳng Kế toán kiểm tra chứng từ &amp; chi (không cần Giám đốc duyệt lại)
+                  </span>
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-800 tabular-nums">
+                  Lũy kế sau đợt này: {formatVND(limitEval.cumulativeTotal)}
+                </span>
+              </div>
+            )}
+
+          {/* Thông báo trạng thái khóa cho Kế toán (chỉ hiện khi chưa gửi hoặc vượt hạn mức chờ GĐ) */}
           {canConfirmPaid && !isPaid && !canConfirmPaidNow && (
             <div
               data-testid="dntt-waiting-director-notice"
@@ -1809,11 +1924,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             >
               <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
-                {!isPurchasingSubmitted
-                  ? '🔒 ĐNTT đang là Bản nháp — Chờ Purchasing ký lập & gửi Kế toán kiểm tra.'
-                  : !isAccountantSigned
-                  ? '🔒 Chờ Kế toán ký xác nhận hồ sơ ĐNTT trước khi trình Giám đốc phê duyệt.'
-                  : '🔒 Chờ Giám đốc phê duyệt ĐNTT (APPROVED) mới được bấm Xác nhận đã chi.'}
+                {!poApprovedForDntt
+                  ? '🔒 Chờ Giám đốc duyệt PO gốc trước khi thực hiện chi.'
+                  : !isPurchasingSubmitted
+                  ? '🔒 ĐNTT đang là Bản nháp — Chờ Purchasing bấm Gửi yêu cầu chi sang Kế toán.'
+                  : '⚠️ ĐNTT vượt hạn mức PO đã duyệt — Chờ Giám đốc duyệt bổ sung mới được xác nhận chi.'}
               </span>
             </div>
           )}
@@ -2439,17 +2554,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 )}`}
               >
                 {canMutateDntt && !isUnsavedDraft ? (
-                  <input
-                    type="text"
+                  <AutoGrowTextarea
                     value={projectTitleHeader}
-                    onChange={(e) => {
-                      setProjectTitleHeader(e.target.value);
+                    onChange={(val) => {
+                      setProjectTitleHeader(val);
                       setInlineDirty(true);
                     }}
                     className="w-full text-center font-bold text-[14px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1.5 py-0.5 print:border-0 print:p-0"
+                    printClassName="w-full text-center font-bold text-[14px]"
                   />
                 ) : (
-                  <span>{projectTitleHeader}</span>
+                  <span className="whitespace-pre-wrap break-words">{projectTitleHeader}</span>
                 )}
                 {renderFieldPin('projectTitleHeader', 'Hạng mục & Dự án', 'dntt-audit-pin-projectTitleHeader')}
               </span>
@@ -2457,9 +2572,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
             {/* Contract / Partner Basis (Freely Editable Inline) */}
             <div className="space-y-1.5 mb-5">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className={`inline-flex flex-wrap items-center gap-1 ${fieldHighlight('contractNumber', true)}`}>
-                  <span>
+              <div className="flex flex-wrap items-start gap-1">
+                <span className={`inline-flex flex-wrap items-start gap-x-1.5 gap-y-0.5 w-full ${fieldHighlight('contractNumber', true)}`}>
+                  <span className="shrink-0 pt-0.5">
                     {isLaborContract
                       ? 'Căn cứ vào Hợp đồng giao khoán số:'
                       : basisType === 'CONTRACT'
@@ -2468,70 +2583,72 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </span>
                   {canMutateDntt && !isUnsavedDraft ? (
                     <>
-                      <input
-                        type="text"
+                      <AutoGrowTextarea
                         value={contractNumber}
-                        onChange={(e) => {
-                          setContractNumber(e.target.value);
+                        onChange={(val) => {
+                          setContractNumber(val);
                           setInlineDirty(true);
                         }}
-                        className="font-bold min-w-[160px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                        className="flex-1 min-w-[220px] font-bold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                        printClassName="font-bold"
                       />
-                      <span>— Ký ngày:</span>
-                      <input
-                        type="date"
-                        value={contractDate}
-                        onChange={(e) => {
-                          setContractDate(e.target.value);
-                          setInlineDirty(true);
-                        }}
-                        className="no-print font-bold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5"
-                      />
-                      <strong className="hidden print:inline">{formatDateVN(contractDate)}</strong>
+                      <span className="inline-flex items-center gap-1 shrink-0 pt-0.5">
+                        <span>— Ký ngày:</span>
+                        <input
+                          type="date"
+                          value={contractDate}
+                          onChange={(e) => {
+                            setContractDate(e.target.value);
+                            setInlineDirty(true);
+                          }}
+                          className="no-print font-bold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5"
+                        />
+                        <strong className="hidden print:inline">{formatDateVN(contractDate)}</strong>
+                      </span>
                     </>
                   ) : (
-                    <span>
-                      <strong>{contractNumber}</strong> — Ký ngày:{' '}
+                    <span className="whitespace-pre-wrap break-words">
+                      <strong className="whitespace-pre-wrap break-words">{contractNumber}</strong> — Ký ngày:{' '}
                       <strong>{formatDateVN(contractDate)}</strong>
                     </span>
                   )}
                   {renderFieldPin(['contractNumber', 'contractDate'], 'Số Hợp đồng / PO căn cứ', 'dntt-audit-pin-contractNumber')}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className={`inline-flex flex-wrap items-center gap-1 w-full ${fieldHighlight('partnerName', true)}`}>
-                  <span>
+              <div className="flex flex-wrap items-start gap-1">
+                <span className={`inline-flex flex-wrap items-start gap-x-1.5 gap-y-0.5 w-full ${fieldHighlight('partnerName', true)}`}>
+                  <span className="shrink-0 pt-0.5">
                     Đề nghị công ty thanh toán cho:{isLaborContract ? ' Ông/Bà' : ''}
                   </span>
                   {canMutateDntt && !isUnsavedDraft ? (
-                    <input
-                      type="text"
+                    <AutoGrowTextarea
                       value={partnerName}
-                      onChange={(e) => {
-                        setPartnerName(e.target.value);
+                      onChange={(val) => {
+                        setPartnerName(val);
                         setInlineDirty(true);
                       }}
-                      className="flex-1 min-w-[200px] font-bold uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                      className="flex-1 min-w-[240px] w-full font-bold uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                      printClassName="font-bold uppercase"
                     />
                   ) : (
-                    <strong className="uppercase">{partnerName}</strong>
+                    <strong className="uppercase whitespace-pre-wrap break-words">{partnerName}</strong>
                   )}
                   {renderFieldPin('partnerName', 'Đơn vị / Cá nhân nhận thanh toán', 'dntt-audit-pin-partnerName')}
                 </span>
               </div>
               <div>
                 {canMutateDntt && !isUnsavedDraft ? (
-                  <input
-                    type="text"
+                  <AutoGrowTextarea
                     value={dnttLabels.subtitleNote}
-                    onChange={(e) => {
-                      setDnttLabels((prev) => ({ ...prev, subtitleNote: e.target.value }));
+                    onChange={(val) => {
+                      setDnttLabels((prev) => ({ ...prev, subtitleNote: val }));
                       setInlineDirty(true);
                     }}
                     className="w-full text-slate-700 bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                    printClassName="text-slate-700"
                   />
                 ) : (
-                  <p className="text-slate-700">{dnttLabels.subtitleNote}</p>
+                  <p className="text-slate-700 whitespace-pre-wrap break-words">{dnttLabels.subtitleNote}</p>
                 )}
               </div>
             </div>
@@ -2794,22 +2911,22 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
                       <span className="inline-flex items-start w-full">
                         {canMutateDntt && !isUnsavedDraft ? (
-                          <input
-                            type="text"
+                          <AutoGrowTextarea
                             value={note}
                             placeholder={
                               isLaborContract
                                 ? 'Số tiền thực chi cho tổ thợ (Net)'
                                 : `Tỷ lệ ${installmentPercent}%`
                             }
-                            onChange={(e) => {
-                              setNote(e.target.value);
+                            onChange={(val) => {
+                              setNote(val);
                               setInlineDirty(true);
                             }}
                             className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-500 focus:border-blue-600 focus:bg-white/80 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                            printClassName="text-[11.5px]"
                           />
                         ) : (
-                          <span>
+                          <span className="whitespace-pre-wrap break-words">
                             {stripBankReceiptTag(paymentRequest.accountantAdjustmentNote) ||
                               paymentRequest.adHocReason ||
                               note ||
@@ -2970,18 +3087,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
                       <span className="inline-flex items-start w-full">
                         {canMutateDntt && !isUnsavedDraft ? (
-                          <input
-                            type="text"
+                          <AutoGrowTextarea
                             value={note}
                             placeholder="Thực trả cho thợ (Net)"
-                            onChange={(e) => {
-                              setNote(e.target.value);
+                            onChange={(val) => {
+                              setNote(val);
                               setInlineDirty(true);
                             }}
                             className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                            printClassName="text-[11.5px]"
                           />
                         ) : (
-                          <span>{note || 'Thực trả cho thợ (Net)'}</span>
+                          <span className="whitespace-pre-wrap break-words">{note || 'Thực trả cho thợ (Net)'}</span>
                         )}
                         {renderFieldPin('note', 'Ghi chú')}
                       </span>
@@ -3138,18 +3255,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
                       <span className="inline-flex items-start w-full">
                         {canMutateDntt && !isUnsavedDraft ? (
-                          <input
-                            type="text"
+                          <AutoGrowTextarea
                             value={note}
                             placeholder="Nhập lý do / ghi chú..."
-                            onChange={(e) => {
-                              setNote(e.target.value);
+                            onChange={(val) => {
+                              setNote(val);
                               setInlineDirty(true);
                             }}
                             className="w-full text-[11.5px] bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                            printClassName="text-[11.5px]"
                           />
                         ) : (
-                          <span>{note}</span>
+                          <span className="whitespace-pre-wrap break-words">{note}</span>
                         )}
                         {renderFieldPin('note', 'Ghi chú')}
                       </span>
@@ -3260,18 +3377,18 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   >
                     <span className="inline-flex items-start w-full">
                       {canMutateDntt && !isUnsavedDraft ? (
-                        <input
-                          type="text"
+                        <AutoGrowTextarea
                           value={beneficiaryName}
                           placeholder={partnerName || 'Nhập tên người/đơn vị thụ hưởng...'}
-                          onChange={(e) => {
-                            setBeneficiaryName(e.target.value);
+                          onChange={(val) => {
+                            setBeneficiaryName(val);
                             setInlineDirty(true);
                           }}
                           className="w-full font-bold uppercase bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
+                          printClassName="font-bold uppercase"
                         />
                       ) : (
-                        <span>{beneficiaryName || partnerName || '—'}</span>
+                        <span className="whitespace-pre-wrap break-words">{beneficiaryName || partnerName || '—'}</span>
                       )}
                       {renderFieldPin('beneficiaryName', 'Bên thụ hưởng')}
                     </span>
@@ -3288,18 +3405,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   >
                     <span className="inline-flex items-start w-full">
                       {canMutateDntt && !isUnsavedDraft ? (
-                        <input
-                          type="text"
+                        <AutoGrowTextarea
                           value={bankName}
                           placeholder="Nhập tên ngân hàng / chi nhánh..."
-                          onChange={(e) => {
-                            setBankName(e.target.value);
+                          onChange={(val) => {
+                            setBankName(val);
                             setInlineDirty(true);
                           }}
                           className="w-full bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
                         />
                       ) : (
-                        <span>{bankName || '—'}</span>
+                        <span className="whitespace-pre-wrap break-words">{bankName || '—'}</span>
                       )}
                       {renderFieldPin('bankName', 'Tại Ngân hàng')}
                     </span>
@@ -3375,15 +3491,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ?.signatureUrl
                     : undefined);
 
-                const isDirSigned = Boolean(paymentRequest.directorApproval);
+                const isDirSigned = Boolean(
+                  paymentRequest.directorApproval ||
+                    (showDirectorApprovedStamp && linkedPoForLock?.directorApproval)
+                );
+                const effectiveDirApproval =
+                  paymentRequest.directorApproval ||
+                  (showDirectorApprovedStamp ? linkedPoForLock?.directorApproval : undefined);
                 const dirSignedName =
-                  paymentRequest.directorApproval?.userName || dirName || '';
-                const dirSignedAt = paymentRequest.directorApproval?.signedAt || '';
+                  effectiveDirApproval?.userName || dirName || '';
+                const dirSignedAt = effectiveDirApproval?.signedAt || '';
                 const dirSigImg =
                   dirSigUrl ||
-                  paymentRequest.directorApproval?.signatureUrl ||
-                  (paymentRequest.directorApproval?.userId
-                    ? users.find((u) => u.id === paymentRequest.directorApproval?.userId)
+                  effectiveDirApproval?.signatureUrl ||
+                  (effectiveDirApproval?.userId
+                    ? users.find((u) => u.id === effectiveDirApproval?.userId)
                         ?.signatureUrl
                     : undefined);
 
@@ -3410,10 +3532,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   Boolean(onApproveDnttTier);
                 const canDirectorSignBox =
                   !isUnsavedDraft &&
-                  !isDirSigned &&
-                  currentUser.role === 'SUPER_ADMIN' &&
+                  !paymentRequest.directorApproval &&
+                  canApproveAsDirector(currentUser) &&
                   Boolean(onApproveDnttTier) &&
-                  (canDirectorApproveNow || isDirectorOriginatedDntt);
+                  (canDirectorApproveNow || isDirectorOriginatedDntt) &&
+                  (isOverPoLimitWaitingDirector || !isDirSigned);
 
                 return (
                   <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -3761,6 +3884,107 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           </div>
           </div>
         </div>
+
+        {/* Sticky Base Request 1-Touch Action Bar (.no-print) */}
+        {!isUnsavedDraft &&
+          (canSubmitDntt ||
+            canConfirmPaidNow ||
+            (isOverPoLimitWaitingDirector && canDirectorApproveNow && Boolean(onApproveDnttTier))) && (
+            <div
+              data-testid="dntt-base-sticky-bar"
+              className="no-print sticky bottom-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-[0_-4px_14px_rgba(15,23,42,0.08)]"
+            >
+              <div className="text-xs text-slate-600 min-w-0">
+                {canSubmitDntt ? (
+                  <span>
+                    <strong className="text-slate-900">ĐNTT {paymentRequest.installmentLabel}</strong> · Chuyển thẳng sang Kế toán sau khi gửi
+                  </span>
+                ) : isOverPoLimitWaitingDirector ? (
+                  <span className="font-bold text-rose-700">
+                    ⚠️ Vượt hạn mức PO (+{formatVND(limitEval.overLimitAmount)}) — Cần Ban Giám đốc duyệt bổ sung
+                  </span>
+                ) : (
+                  <span>
+                    <strong className="text-emerald-700">✓ Trong hạn mức PO</strong> · Kế toán có thể xác nhận chi &amp; gắn biên lai ngay
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {canSubmitDntt && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleComplete()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold cursor-pointer shadow-sm disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>💰 Gửi yêu cầu chi sang Kế toán</span>
+                  </button>
+                )}
+
+                {canConfirmPaidNow && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setShowPayConfirmModal(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-sm disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>💸 Xác nhận chi &amp; Gắn biên lai</span>
+                    </button>
+                    {onAccountantReturn && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setShowReturnBox((v) => !v)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>↩️ Trả lại Purchasing</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {isOverPoLimitWaitingDirector && canDirectorApproveNow && onApproveDnttTier && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving || sigActionBusy !== null}
+                      onClick={async () => {
+                        setSigActionBusy('DIRECTOR_APPROVE');
+                        setErrorMsg(null);
+                        const res = await onApproveDnttTier(paymentRequest.id, 'DIRECTOR');
+                        setSigActionBusy(null);
+                        if (res && res.ok === false) {
+                          setErrorMsg(res.error || 'Không thể phê duyệt vượt hạn mức ĐNTT.');
+                        } else {
+                          setSuccessMsg('Ban Giám đốc đã phê duyệt vượt hạn mức ĐNTT!');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-sm disabled:opacity-60"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>✅ Chấp thuận vượt hạn mức</span>
+                    </button>
+                    {onAccountantReturn && (
+                      <button
+                        type="button"
+                        disabled={saving || sigActionBusy !== null}
+                        onClick={() => setDirectorReturnOpen((v) => !v)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>↩️ Từ chối (Kèm lý do)</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
       </div>
 
       {/* Popup cảnh báo chống bấm nhầm cho Kế toán */}
