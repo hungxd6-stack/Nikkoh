@@ -1190,6 +1190,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 });
               }}
               onQuickCreatePoFromFieldProposal={props.onQuickCreatePoFromFieldProposal}
+              onUpsertPurchaseOrder={props.onUpsertPurchaseOrder}
             />
           )}
         </div>
