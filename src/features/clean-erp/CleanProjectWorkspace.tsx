@@ -1314,12 +1314,16 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 project={project}
                 currentUser={currentUser}
                 users={users}
+                acceptanceRecords={acceptanceRecords}
                 onNavigateTab={(target) => {
                   setExecTab(target);
                 }}
+                onOpenPoWorkspaceModal={onOpenPoWorkspaceModal}
                 onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
                 onRequestPoMissingInfo={props.onRequestPoMissingInfo}
                 onApproveInlineAddendumByDirector={props.onApproveInlineAddendumByDirector}
+                onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
+                onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
                 onLeaderReviewOtherExpense={props.onLeaderReviewOtherExpense}
                 onDirectorReviewTh3Dntt={props.onDirectorReviewTh3Dntt}
                 onApproveExpense={props.onApproveExpense}
