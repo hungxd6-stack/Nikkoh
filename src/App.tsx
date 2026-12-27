@@ -69,6 +69,7 @@ import {
   getEffectiveContractManagement,
 } from './utils/contractWorkflow';
 import { LaunchOrderBanner } from './components/LaunchOrderBanner';
+import { computeExecutiveProjectAlertSummary } from './features/clean-erp/ExecutiveRadarHeader';
 import { formatDateVN, formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
 import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
 import {
@@ -12580,6 +12581,19 @@ export default function App() {
                           state.users,
                           { hasScheduleChangeAlert: hasScheduleAlert }
                         ).projectGrandTotalAlerts;
+                        const isExecutiveViewer =
+                          currentUser.role === 'SUPER_ADMIN' ||
+                          currentUser.role === 'PROJECT_DIRECTOR';
+                        const execAlertSummary = isExecutiveViewer
+                          ? computeExecutiveProjectAlertSummary(
+                              p,
+                              state.users,
+                              state.acceptanceRecords
+                            )
+                          : null;
+                        const effectiveCardAlerts = execAlertSummary
+                          ? Math.max(totalCardAlerts, execAlertSummary.totalAlertItems)
+                          : totalCardAlerts;
                         const leadPmName =
                           state.users.find((u) => u.id === p.leadPmId)?.name || 'Chưa gán';
                         const tasks = p.scheduleTasks ?? [];
@@ -12613,15 +12627,17 @@ export default function App() {
                             className={`relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 rounded-2xl p-3.5 md:p-5 shadow-md hover:shadow-lg active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between space-y-2.5 ${
                               hasScheduleAlert
                                 ? 'border-rose-400 ring-2 ring-rose-300'
+                                : execAlertSummary && execAlertSummary.redGroupCount > 0
+                                ? 'border-rose-400 hover:border-rose-500'
                                 : 'border-amber-300/90 hover:border-amber-400'
                             }`}
                           >
-                            {totalCardAlerts > 0 && (
+                            {effectiveCardAlerts > 0 && (
                               <span
                                 data-testid={`mobile-project-card-badge-${p.id}`}
                                 className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
                               >
-                                {totalCardAlerts > 99 ? '99+' : totalCardAlerts}
+                                {effectiveCardAlerts > 99 ? '99+' : effectiveCardAlerts}
                               </span>
                             )}
 
@@ -12673,6 +12689,32 @@ export default function App() {
                                 <span className="font-black text-slate-950 tabular-nums">
                                   {formatVND(contractVal)}
                                 </span>
+                              </div>
+                            )}
+
+                            {/* 5. Huy hiệu Cảnh báo Điều hành tổng hợp cho Giám đốc / GĐDA */}
+                            {execAlertSummary && execAlertSummary.homeBadges.length > 0 && (
+                              <div
+                                data-testid={`exec-project-card-alerts-${p.id}`}
+                                className="flex flex-wrap gap-1.5 pt-0.5"
+                              >
+                                {execAlertSummary.homeBadges.slice(0, 4).map((badge) => (
+                                  <span
+                                    key={badge.id}
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] md:text-[11px] font-extrabold leading-tight border ${
+                                      badge.tone === 'red'
+                                        ? 'bg-rose-100 border-rose-300 text-rose-800'
+                                        : 'bg-amber-100 border-amber-300 text-amber-900'
+                                    }`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                ))}
+                                {execAlertSummary.homeBadges.length > 4 && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] md:text-[11px] font-extrabold leading-tight bg-white/80 border border-slate-300 text-slate-700">
+                                    +{execAlertSummary.homeBadges.length - 4} cảnh báo khác
+                                  </span>
+                                )}
                               </div>
                             )}
 
