@@ -28,6 +28,8 @@ import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { updateDuAnDirect } from '../../services/nikkohStore';
 import { extractCccdFromImages } from '../../services/cccdOcrService';
 
+import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
+
 export type PurchasingBoardFilter = 'MY_TASKS' | 'ALL' | 'DUE_OR_MISSING_DOCS';
 
 export interface PurchasingBoardOpenAction {
@@ -41,6 +43,8 @@ export interface PurchasingFlatBoardProps {
   project: Project;
   allProjects: Project[];
   currentUser: UserAccount;
+  isExecutiveMode?: boolean;
+  isReadOnlyBoard?: boolean;
   onOpenPoWorkspace: (action: PurchasingBoardOpenAction) => void;
   onQuickCreatePoFromFieldProposal?: (
     projectId: string,
@@ -59,6 +63,22 @@ export interface PurchasingFlatBoardProps {
       partnerTaxCode?: string;
     } & Record<string, unknown>
   ) => unknown;
+  onApprovePurchaseOrderTier?: (
+    projectId: string,
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPoMissingInfo?: (
+    projectId: string,
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveInlineAddendumByDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type DocSlotKey = 'HD' | 'PLHD' | 'NT' | 'TL';
@@ -90,6 +110,9 @@ interface SinglePoMetrics {
   daysToDelivery: number | null;
   docs: Record<DocSlotKey, StoredPoDocItem[]>;
   missingRequiredDocs: boolean;
+  isWaitingDirectorApproval: boolean;
+  pendingAddendumId?: string;
+  executiveStatusLabel: string;
   needsAction: boolean;
   nextActionLabel: string;
   nextActionBtnClass: string;
@@ -118,6 +141,10 @@ interface FlatBoardRow {
   paidNetLabor: number;
   paidTncnLabor: number;
   missingRequiredDocs: boolean;
+  isWaitingDirectorApproval: boolean;
+  pendingApprovalPo?: PurchaseOrder;
+  pendingAddendumId?: string;
+  executiveStatusLabel: string;
   needsMyAction: boolean;
   nextActionLabel: string;
   nextActionBtnClass: string;
@@ -168,15 +195,28 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
   project,
   allProjects,
   currentUser,
+  isExecutiveMode = false,
+  isReadOnlyBoard = false,
   onOpenPoWorkspace,
   onQuickCreatePoFromFieldProposal,
+  onApprovePurchaseOrderTier,
+  onRequestPoMissingInfo,
+  onApproveInlineAddendumByDirector,
 }) => {
-  const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>('MY_TASKS');
+  const isStaffPurchasingMode = !isExecutiveMode && !isReadOnlyBoard;
+  const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>(
+    isReadOnlyBoard ? 'ALL' : 'MY_TASKS'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [dragOverPoId, setDragOverPoId] = useState<string | null>(null);
   const [uploadingPoId, setUploadingPoId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Executive inline approval / return reason state
+  const [busyPoId, setBusyPoId] = useState<string | null>(null);
+  const [returningPoId, setReturningPoId] = useState<string | null>(null);
+  const [returnReason, setReturnReason] = useState('');
 
   // Settlement choice modal (Chốt Quyết toán PLHĐ / PO Phát sinh / Thanh lý)
   const [settlementTargetPo, setSettlementTargetPo] = useState<PurchaseOrder | null>(null);
@@ -341,86 +381,93 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
 
     const rows: FlatBoardRow[] = [];
 
-    // 1. Đề xuất hiện trường đã được PM duyệt -> Chờ Purchasing lập PO ngay
-    for (const prop of project.fieldPoProposals ?? []) {
-      if (prop.status !== 'PENDING_PURCHASING') continue;
-      const isLabor = prop.targetType === 'LABOR';
-      rows.push({
-        rowKey: `prop-${prop.id}`,
-        kind: 'INCOMING_PROPOSAL',
-        codeSummary: 'Y/C ĐÃ DUYỆT',
-        partnerTypeLabel: isLabor ? 'Tổ thợ / Nhân công' : 'Vật tư ngoài',
-        vendorName: prop.partnerName || 'Chưa rõ đối tác',
-        scopeSummary: prop.workScope || 'Đề xuất từ công trường (PM đã duyệt)',
-        deliveryDate: undefined,
-        deliveryStatus: 'NONE',
-        daysToDelivery: null,
-        grossTotal: prop.amount || 0,
-        netTotal: prop.amount || 0,
-        taxLabel: isLabor ? 'TNCN 10% dự kiến' : 'Chưa lập PO',
-        isLabor,
-        laborNetPortion: isLabor ? prop.amount || 0 : 0,
-        laborTncnPortion: 0,
-        paidAmount: 0,
-        remainingAmount: prop.amount || 0,
-        paidNetLabor: 0,
-        paidTncnLabor: 0,
-        missingRequiredDocs: true,
-        needsMyAction: true,
-        nextActionLabel: 'Lập PO ngay',
-        nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
-        nextActionMode: 'CREATE_FROM_PROPOSAL',
-        waitingLabel: '',
-        proposal: prop,
-        members: [],
-      });
-    }
-
-    // 2. Nhà thầu / gói thầu trong danh sách dự toán đã được duyệt chuyển Purchasing nhưng chưa có PO
-    const linkedContractorIds = new Set(
-      (project.purchaseOrders ?? [])
-        .filter((p) => p.status !== 'CANCELLED')
-        .map((p) => p.linkedContractorId)
-        .filter(Boolean)
-    );
-    for (const ctr of project.contractors ?? []) {
-      if (
-        ctr.status === 'Đã hủy bỏ' ||
-        ctr.status === 'Dự kiến' ||
-        !ctr.name.trim() ||
-        linkedContractorIds.has(ctr.id)
-      ) {
-        continue;
+    // 1 & 2: Chỉ hiển thị hàng chờ lập PO trong chế độ nhân viên Purchasing
+    if (isStaffPurchasingMode) {
+      // 1. Đề xuất hiện trường đã được PM duyệt -> Chờ Purchasing lập PO ngay
+      for (const prop of project.fieldPoProposals ?? []) {
+        if (prop.status !== 'PENDING_PURCHASING') continue;
+        const isLabor = prop.targetType === 'LABOR';
+        rows.push({
+          rowKey: `prop-${prop.id}`,
+          kind: 'INCOMING_PROPOSAL',
+          codeSummary: 'Y/C ĐÃ DUYỆT',
+          partnerTypeLabel: isLabor ? 'Tổ thợ / Nhân công' : 'Vật tư ngoài',
+          vendorName: prop.partnerName || 'Chưa rõ đối tác',
+          scopeSummary: prop.workScope || 'Đề xuất từ công trường (PM đã duyệt)',
+          deliveryDate: undefined,
+          deliveryStatus: 'NONE',
+          daysToDelivery: null,
+          grossTotal: prop.amount || 0,
+          netTotal: prop.amount || 0,
+          taxLabel: isLabor ? 'TNCN 10% dự kiến' : 'Chưa lập PO',
+          isLabor,
+          laborNetPortion: isLabor ? prop.amount || 0 : 0,
+          laborTncnPortion: 0,
+          paidAmount: 0,
+          remainingAmount: prop.amount || 0,
+          paidNetLabor: 0,
+          paidTncnLabor: 0,
+          missingRequiredDocs: true,
+          isWaitingDirectorApproval: false,
+          executiveStatusLabel: 'Chờ Purchasing lập PO',
+          needsMyAction: true,
+          nextActionLabel: 'Lập PO ngay',
+          nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
+          nextActionMode: 'CREATE_FROM_PROPOSAL',
+          waitingLabel: '',
+          proposal: prop,
+          members: [],
+        });
       }
-      rows.push({
-        rowKey: `ctr-${ctr.id}`,
-        kind: 'UNLINKED_CONTRACTOR',
-        codeSummary: 'CHƯA LẬP PO',
-        partnerTypeLabel: ctr.trade || 'Thầu phụ / Vật tư',
-        vendorName: ctr.name,
-        scopeSummary: ctr.note || ctr.trade || 'Gói thầu chờ lập PO',
-        deliveryDate: undefined,
-        deliveryStatus: 'NONE',
-        daysToDelivery: null,
-        grossTotal: ctr.quotedAmount || 0,
-        netTotal: ctr.quotedAmount || 0,
-        taxLabel: 'Chưa chốt thuế PO',
-        isLabor: false,
-        laborNetPortion: 0,
-        laborTncnPortion: 0,
-        paidAmount: 0,
-        remainingAmount: ctr.quotedAmount || 0,
-        paidNetLabor: 0,
-        paidTncnLabor: 0,
-        missingRequiredDocs: true,
-        needsMyAction: true,
-        nextActionLabel: 'Lập PO ngay',
-        nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
-        nextActionMode: 'CREATE_FROM_CONTRACTOR',
-        waitingLabel: '',
-        contractor: ctr,
-        members: [],
-      });
+
+      // 2. Nhà thầu / gói thầu trong danh sách dự toán đã được duyệt chuyển Purchasing nhưng chưa có PO
+      const linkedContractorIds = new Set(
+        (project.purchaseOrders ?? [])
+          .filter((p) => p.status !== 'CANCELLED')
+          .map((p) => p.linkedContractorId)
+          .filter(Boolean)
+      );
+      for (const ctr of project.contractors ?? []) {
+        if (
+          ctr.status === 'Đã hủy bỏ' ||
+          ctr.status === 'Dự kiến' ||
+          !ctr.name.trim() ||
+          linkedContractorIds.has(ctr.id)
+        ) {
+          continue;
+        }
+        rows.push({
+          rowKey: `ctr-${ctr.id}`,
+          kind: 'UNLINKED_CONTRACTOR',
+          codeSummary: 'CHƯA LẬP PO',
+          partnerTypeLabel: ctr.trade || 'Thầu phụ / Vật tư',
+          vendorName: ctr.name,
+          scopeSummary: ctr.note || ctr.trade || 'Gói thầu chờ lập PO',
+          deliveryDate: undefined,
+          deliveryStatus: 'NONE',
+          daysToDelivery: null,
+          grossTotal: ctr.quotedAmount || 0,
+          netTotal: ctr.quotedAmount || 0,
+          taxLabel: 'Chưa chốt thuế PO',
+          isLabor: false,
+          laborNetPortion: 0,
+          laborTncnPortion: 0,
+          paidAmount: 0,
+          remainingAmount: ctr.quotedAmount || 0,
+          paidNetLabor: 0,
+          paidTncnLabor: 0,
+          missingRequiredDocs: true,
+          isWaitingDirectorApproval: false,
+          executiveStatusLabel: 'Chưa lập PO',
+          needsMyAction: true,
+          nextActionLabel: 'Lập PO ngay',
+          nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
+          nextActionMode: 'CREATE_FROM_CONTRACTOR',
+          waitingLabel: '',
+          contractor: ctr,
+          members: [],
+        });
+      }
     }
 
     // 3. Gom nhóm các PO hiện có theo cùng Nhà cung cấp / Tổ thợ
@@ -545,6 +592,26 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         waitingLabel = 'Đã thanh toán đủ';
       }
 
+      const pendingAddendum = (po.inlineAddendums ?? []).find(
+        (a) => a.status === 'PENDING_DIRECTOR'
+      );
+      const isWaitingDirectorApproval =
+        (po.status === 'COMPLETED' &&
+          !po.directorApproval &&
+          po.proposalStatus !== 'NEEDS_SUPPLEMENT') ||
+        Boolean(pendingAddendum);
+      const executiveStatusLabel = isWaitingDirectorApproval
+        ? pendingAddendum
+          ? 'Chờ duyệt PLHĐ'
+          : 'Chờ Giám đốc duyệt'
+        : isReturned
+        ? 'Đã trả lại bổ sung'
+        : isDraft
+        ? 'Đang lập nháp'
+        : remainingAmount <= 0
+        ? 'Đã thanh toán đủ'
+        : 'Đã duyệt';
+
       const metric: SinglePoMetrics = {
         po,
         grossTotal,
@@ -567,6 +634,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         daysToDelivery: dLeft,
         docs,
         missingRequiredDocs,
+        isWaitingDirectorApproval,
+        pendingAddendumId: pendingAddendum?.id,
+        executiveStatusLabel,
         needsAction,
         nextActionLabel,
         nextActionBtnClass,
@@ -586,6 +656,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       );
       const primary = sorted[0];
       const urgentActionMember = sorted.find((m) => m.needsAction) ?? primary;
+      const waitingApprovalMember = sorted.find((m) => m.isWaitingDirectorApproval);
       const overdueMember = sorted.find((m) => m.deliveryStatus === 'OVERDUE');
       const soonMember = sorted.find((m) => m.deliveryStatus === 'SOON');
       const deliveryRef = overdueMember ?? soonMember ?? primary;
@@ -618,45 +689,67 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         paidNetLabor: sorted.reduce((s, m) => s + m.paidNetLabor, 0),
         paidTncnLabor: sorted.reduce((s, m) => s + m.paidTncnLabor, 0),
         missingRequiredDocs: sorted.some((m) => m.missingRequiredDocs),
+        isWaitingDirectorApproval: Boolean(waitingApprovalMember),
+        pendingApprovalPo: waitingApprovalMember?.po,
+        pendingAddendumId: waitingApprovalMember?.pendingAddendumId,
+        executiveStatusLabel:
+          waitingApprovalMember?.executiveStatusLabel ?? primary.executiveStatusLabel,
         needsMyAction: sorted.some((m) => m.needsAction),
         nextActionLabel: urgentActionMember.nextActionLabel,
         nextActionBtnClass: urgentActionMember.nextActionBtnClass,
         nextActionMode: urgentActionMember.nextActionMode,
         waitingLabel: urgentActionMember.waitingLabel,
-        rootPo: urgentActionMember.po,
+        rootPo: (isExecutiveMode ? waitingApprovalMember?.po : undefined) ?? urgentActionMember.po,
         members: sorted,
       });
     }
 
     return rows;
-  }, [project, docVault]);
+  }, [project, docVault, isStaffPurchasingMode, isExecutiveMode]);
 
   const filterCounts = useMemo(() => {
-    const myTasks = flatRows.filter((r) => r.needsMyAction).length;
-    const dueOrMissing = flatRows.filter(
-      (r) =>
-        r.deliveryStatus === 'OVERDUE' ||
-        r.deliveryStatus === 'SOON' ||
-        r.missingRequiredDocs
-    ).length;
+    const myTasks = isExecutiveMode
+      ? flatRows.filter((r) => r.isWaitingDirectorApproval).length
+      : flatRows.filter((r) => r.needsMyAction).length;
+    const dueOrMissing = isExecutiveMode
+      ? flatRows.filter((r) => r.missingRequiredDocs).length
+      : flatRows.filter(
+          (r) =>
+            r.deliveryStatus === 'OVERDUE' ||
+            r.deliveryStatus === 'SOON' ||
+            r.missingRequiredDocs
+        ).length;
     return {
       myTasks,
       all: flatRows.length,
       dueOrMissing,
     };
-  }, [flatRows]);
+  }, [flatRows, isExecutiveMode]);
+
+  // Nếu ở chế độ Giám đốc mà không còn PO chờ duyệt, tự động chuyển sang "Tất cả gói thầu" để thấy bảng ngay
+  useEffect(() => {
+    if (isExecutiveMode && filterMode === 'MY_TASKS' && filterCounts.myTasks === 0 && flatRows.length > 0) {
+      setFilterMode('ALL');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isExecutiveMode, project.id]);
 
   const visibleRows = useMemo(() => {
     const q = normalizeVendorGroupKey(searchQuery);
     return flatRows.filter((row) => {
-      if (filterMode === 'MY_TASKS' && !row.needsMyAction) return false;
-      if (
-        filterMode === 'DUE_OR_MISSING_DOCS' &&
-        row.deliveryStatus !== 'OVERDUE' &&
-        row.deliveryStatus !== 'SOON' &&
-        !row.missingRequiredDocs
-      ) {
-        return false;
+      if (filterMode === 'MY_TASKS') {
+        if (isExecutiveMode ? !row.isWaitingDirectorApproval : !row.needsMyAction) return false;
+      }
+      if (filterMode === 'DUE_OR_MISSING_DOCS') {
+        if (isExecutiveMode) {
+          if (!row.missingRequiredDocs) return false;
+        } else if (
+          row.deliveryStatus !== 'OVERDUE' &&
+          row.deliveryStatus !== 'SOON' &&
+          !row.missingRequiredDocs
+        ) {
+          return false;
+        }
       }
       if (q) {
         const hay = normalizeVendorGroupKey(
@@ -666,7 +759,59 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       }
       return true;
     });
-  }, [flatRows, filterMode, searchQuery]);
+  }, [flatRows, filterMode, searchQuery, isExecutiveMode]);
+
+  const handleExecutiveApprovePo = async (po: PurchaseOrder, pendingAddendumId?: string) => {
+    setBusyPoId(po.id);
+    setFeedback(null);
+    try {
+      const res =
+        pendingAddendumId && onApproveInlineAddendumByDirector
+          ? await onApproveInlineAddendumByDirector(project.id, po.id, pendingAddendumId)
+          : onApprovePurchaseOrderTier
+          ? await onApprovePurchaseOrderTier(project.id, po.id, 'DIRECTOR')
+          : { ok: false, error: 'Chưa kết nối hàm phê duyệt.' };
+      if (res?.ok) {
+        setFeedback({
+          type: 'ok',
+          text: pendingAddendumId
+            ? `Đã phê duyệt Phụ lục phát sinh thuộc ${po.poNumber}.`
+            : `Đã phê duyệt ${po.poNumber} (${po.partnerName}).`,
+        });
+      } else {
+        setFeedback({ type: 'err', text: res?.error || 'Không thể phê duyệt PO này.' });
+      }
+    } finally {
+      setBusyPoId(null);
+    }
+  };
+
+  const handleExecutiveSubmitReturn = async (po: PurchaseOrder) => {
+    const trimmed = returnReason.trim();
+    if (!trimmed) {
+      setFeedback({ type: 'err', text: 'Vui lòng nhập lý do trả lại trước khi xác nhận.' });
+      return;
+    }
+    setBusyPoId(po.id);
+    setFeedback(null);
+    try {
+      const res = onRequestPoMissingInfo
+        ? await onRequestPoMissingInfo(project.id, po.id, ['OTHER'], trimmed)
+        : { ok: false, error: 'Chưa kết nối hàm trả lại PO.' };
+      if (res?.ok) {
+        setReturningPoId(null);
+        setReturnReason('');
+        setFeedback({
+          type: 'ok',
+          text: `Đã trả lại ${po.poNumber} kèm lý do để Purchasing bổ sung.`,
+        });
+      } else {
+        setFeedback({ type: 'err', text: res?.error || 'Không thể trả lại PO.' });
+      }
+    } finally {
+      setBusyPoId(null);
+    }
+  };
 
   // Historical unit prices across allProjects
   const historicalPrices = useMemo(() => {
@@ -796,6 +941,35 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       { key: 'NT', label: 'NT', category: 'ACCEPTANCE', files: metric.docs.NT },
       { key: 'TL', label: 'TL', category: 'LIQUIDATION_OTHER', files: metric.docs.TL },
     ];
+
+    if (!isStaffPurchasingMode) {
+      return (
+        <div className="flex flex-wrap gap-1">
+          {slots.map((slot) => {
+            const hasFiles = slot.files.length > 0;
+            return hasFiles ? (
+              <a
+                key={slot.key}
+                href={slot.files[0].fileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+              >
+                <Check className="w-2.5 h-2.5 shrink-0" />
+                <span>{slot.label}</span>
+              </a>
+            ) : (
+              <span
+                key={slot.key}
+                className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-400 text-[10px] font-medium"
+              >
+                {slot.label}
+              </span>
+            );
+          })}
+        </div>
+      );
+    }
 
     return (
       <div
@@ -935,18 +1109,22 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       {/* THANH LỌC 1 CHẠM + CÔNG CỤ NHANH */}
       <div className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="purchasing-filter-my-tasks"
-            onClick={() => setFilterMode('MY_TASKS')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
-              filterMode === 'MY_TASKS'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            Việc của tôi ({filterCounts.myTasks})
-          </button>
+          {!isReadOnlyBoard && (
+            <button
+              type="button"
+              data-testid="purchasing-filter-my-tasks"
+              onClick={() => setFilterMode('MY_TASKS')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                filterMode === 'MY_TASKS'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {isExecutiveMode
+                ? `Chờ Giám đốc duyệt (${filterCounts.myTasks})`
+                : `Việc của tôi (${filterCounts.myTasks})`}
+            </button>
+          )}
           <button
             type="button"
             data-testid="purchasing-filter-all"
@@ -969,7 +1147,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Sắp đến hạn giao / Thiếu hồ sơ ({filterCounts.dueOrMissing})
+            {isExecutiveMode || isReadOnlyBoard
+              ? `Thiếu chứng từ (${filterCounts.dueOrMissing})`
+              : `Sắp đến hạn giao / Thiếu hồ sơ (${filterCounts.dueOrMissing})`}
           </button>
         </div>
 
@@ -984,44 +1164,48 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
               className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-slate-900"
             />
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setPriceHistoryQuery('');
-              setShowPriceHistoryModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>Giá cũ</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCccdTargetPo(null);
-              setCccdResult({
-                fullName: '',
-                idNumber: '',
-                dob: '',
-                address: '',
-                personalTaxCode: '',
-              });
-              setShowCccdModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
-          >
-            <IdCard className="w-3.5 h-3.5" />
-            <span>Scan CCCD / MST</span>
-          </button>
-          <button
-            type="button"
-            data-testid="purchasing-create-po-btn"
-            onClick={() => onOpenPoWorkspace({ mode: 'CREATE_PO' })}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Tạo PO mới</span>
-          </button>
+          {isStaffPurchasingMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPriceHistoryQuery('');
+                  setShowPriceHistoryModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Giá cũ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCccdTargetPo(null);
+                  setCccdResult({
+                    fullName: '',
+                    idNumber: '',
+                    dob: '',
+                    address: '',
+                    personalTaxCode: '',
+                  });
+                  setShowCccdModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                <IdCard className="w-3.5 h-3.5" />
+                <span>Scan CCCD / MST</span>
+              </button>
+              <button
+                type="button"
+                data-testid="purchasing-create-po-btn"
+                onClick={() => onOpenPoWorkspace({ mode: 'CREATE_PO' })}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tạo PO mới</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1044,7 +1228,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
             <p className="text-sm font-bold text-slate-900">
               {filterMode === 'MY_TASKS'
-                ? 'Bạn đã xử lý xong toàn bộ gói thầu chờ Purchasing.'
+                ? isExecutiveMode
+                  ? 'Không còn gói thầu PO nào chờ Giám đốc phê duyệt.'
+                  : 'Bạn đã xử lý xong toàn bộ gói thầu chờ Purchasing.'
                 : 'Không có gói thầu nào khớp bộ lọc hiện tại.'}
             </p>
             {filterMode !== 'ALL' && flatRows.length > 0 && (
@@ -1104,7 +1290,90 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       <strong>{formatVND(row.laborTncnPortion)}</strong>
                     </p>
                   )}
-                  {row.nextActionMode !== 'NONE' ? (
+                  {isExecutiveMode ? (
+                    row.isWaitingDirectorApproval && row.pendingApprovalPo ? (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={busyPoId === row.pendingApprovalPo.id}
+                            onClick={() =>
+                              void handleExecutiveApprovePo(
+                                row.pendingApprovalPo!,
+                                row.pendingAddendumId
+                              )
+                            }
+                            className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          >
+                            Phê duyệt
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyPoId === row.pendingApprovalPo.id}
+                            onClick={() => {
+                              setReturningPoId(row.pendingApprovalPo!.id);
+                              setReturnReason('');
+                            }}
+                            className="py-2 px-3 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold cursor-pointer"
+                          >
+                            Trả lại
+                          </button>
+                        </div>
+                        {returningPoId === row.pendingApprovalPo.id && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={returnReason}
+                              onChange={(e) => setReturnReason(e.target.value)}
+                              placeholder="Nhập lý do trả lại..."
+                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleExecutiveSubmitReturn(row.pendingApprovalPo!)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Gửi
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-600">
+                          {row.executiveStatusLabel}
+                        </span>
+                        {row.rootPo && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenPoWorkspace({ mode: 'EDIT_PO', poId: row.rootPo!.id })
+                            }
+                            className="font-bold text-blue-700 hover:underline cursor-pointer"
+                          >
+                            Xem PO / ĐNTT
+                          </button>
+                        )}
+                      </div>
+                    )
+                  ) : isReadOnlyBoard ? (
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-600">
+                        {row.executiveStatusLabel}
+                      </span>
+                      {row.rootPo && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenPoWorkspace({ mode: 'DNTT', poId: row.rootPo!.id })
+                          }
+                          className="font-bold text-blue-700 hover:underline cursor-pointer"
+                        >
+                          Mở PO / ĐNTT
+                        </button>
+                      )}
+                    </div>
+                  ) : row.nextActionMode !== 'NONE' ? (
                     <button
                       type="button"
                       onClick={() => void triggerRowNextAction(row)}
@@ -1139,7 +1408,13 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                     <th className="py-2.5 px-3 border-r border-slate-200 w-[16%]">
                       Hồ sơ đính kèm
                     </th>
-                    <th className="py-2.5 px-3 text-right w-[14%]">Việc tiếp theo</th>
+                    <th className="py-2.5 px-3 text-right w-[14%]">
+                      {isExecutiveMode
+                        ? 'Hành động'
+                        : isReadOnlyBoard
+                        ? 'Trạng thái / In phiếu'
+                        : 'Việc tiếp theo'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -1205,40 +1480,42 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                                 <p className="text-xs font-extrabold text-slate-900 leading-snug break-words">
                                   {row.vendorName}
                                 </p>
-                                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPriceHistoryQuery(row.vendorName);
-                                      setShowPriceHistoryModal(true);
-                                    }}
-                                    className="text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                                  >
-                                    Giá cũ
-                                  </button>
-                                  {row.isLabor && (
+                                {isStaffPurchasingMode && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        setCccdTargetPo(row.rootPo ?? null);
-                                        setCccdResult({
-                                          fullName: row.rootPo?.partnerName || row.vendorName,
-                                          idNumber: row.rootPo?.partnerIdCard || '',
-                                          dob: row.rootPo?.partnerDob || '',
-                                          address: row.rootPo?.partnerAddress || '',
-                                          personalTaxCode:
-                                            row.rootPo?.partnerTaxCode ||
-                                            row.rootPo?.partnerIdCard ||
-                                            '',
-                                        });
-                                        setShowCccdModal(true);
+                                        setPriceHistoryQuery(row.vendorName);
+                                        setShowPriceHistoryModal(true);
                                       }}
-                                      className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                                      className="text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
                                     >
-                                      Scan CCCD / MST
+                                      Giá cũ
                                     </button>
-                                  )}
-                                </div>
+                                    {row.isLabor && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCccdTargetPo(row.rootPo ?? null);
+                                          setCccdResult({
+                                            fullName: row.rootPo?.partnerName || row.vendorName,
+                                            idNumber: row.rootPo?.partnerIdCard || '',
+                                            dob: row.rootPo?.partnerDob || '',
+                                            address: row.rootPo?.partnerAddress || '',
+                                            personalTaxCode:
+                                              row.rootPo?.partnerTaxCode ||
+                                              row.rootPo?.partnerIdCard ||
+                                              '',
+                                          });
+                                          setShowCccdModal(true);
+                                        }}
+                                        className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                                      >
+                                        Scan CCCD / MST
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1312,9 +1589,69 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                             {renderDocDropCell(primaryMember)}
                           </td>
 
-                          {/* CỘT 6: DUY NHẤT 1 NÚT VIỆC TIẾP THEO */}
+                          {/* CỘT 6: HÀNH ĐỘNG THEO ĐÚNG VAI TRÒ */}
                           <td className="py-2.5 px-3 text-right">
-                            {row.nextActionMode !== 'NONE' ? (
+                            {isExecutiveMode ? (
+                              row.isWaitingDirectorApproval && row.pendingApprovalPo ? (
+                                <div className="flex flex-col gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid={`exec-po-approve-${row.pendingApprovalPo.id}`}
+                                    disabled={busyPoId === row.pendingApprovalPo.id}
+                                    onClick={() =>
+                                      void handleExecutiveApprovePo(
+                                        row.pendingApprovalPo!,
+                                        row.pendingAddendumId
+                                      )
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                                  >
+                                    Phê duyệt
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`exec-po-return-${row.pendingApprovalPo.id}`}
+                                    disabled={busyPoId === row.pendingApprovalPo.id}
+                                    onClick={() => {
+                                      setReturningPoId(row.pendingApprovalPo!.id);
+                                      setReturnReason('');
+                                    }}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Trả lại
+                                  </button>
+                                </div>
+                              ) : (
+                                <span
+                                  className={`text-[11px] font-semibold ${
+                                    row.executiveStatusLabel === 'Đã thanh toán đủ'
+                                      ? 'text-emerald-700'
+                                      : row.executiveStatusLabel === 'Đã trả lại bổ sung'
+                                      ? 'text-rose-700'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  {row.executiveStatusLabel}
+                                </span>
+                              )
+                            ) : isReadOnlyBoard ? (
+                              <div className="space-y-1">
+                                <p className="text-[11px] font-semibold text-slate-600">
+                                  {row.executiveStatusLabel}
+                                </p>
+                                {row.rootPo && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenPoWorkspace({ mode: 'DNTT', poId: row.rootPo!.id })
+                                    }
+                                    className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                                  >
+                                    Xem PO / ĐNTT
+                                  </button>
+                                )}
+                              </div>
+                            ) : row.nextActionMode !== 'NONE' ? (
                               <button
                                 type="button"
                                 data-testid={`clean-po-next-action-${row.rowKey}`}
@@ -1331,6 +1668,48 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                           </td>
                         </tr>
 
+                        {/* DÒNG NHẬP LÝ DO TRẢ LẠI NGAY TẠI CHỖ (CHẾ ĐỘ GIÁM ĐỐC) */}
+                        {isExecutiveMode &&
+                          row.pendingApprovalPo &&
+                          returningPoId === row.pendingApprovalPo.id && (
+                            <tr className="bg-rose-50/70">
+                              <td colSpan={6} className="px-4 py-2.5 border-t border-rose-200">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-rose-900">
+                                    Lý do trả lại {row.pendingApprovalPo.poNumber}:
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={returnReason}
+                                    onChange={(e) => setReturnReason(e.target.value)}
+                                    placeholder="Nhập yêu cầu chỉnh sửa hoặc bổ sung gửi Purchasing..."
+                                    className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-rose-600"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busyPoId === row.pendingApprovalPo.id}
+                                    onClick={() =>
+                                      void handleExecutiveSubmitReturn(row.pendingApprovalPo!)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Xác nhận trả lại
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReturningPoId(null);
+                                      setReturnReason('');
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 text-xs font-semibold cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+
                         {/* DÒNG CON KHI BẤM XỔ NHÓM PO PHÁT SINH CÙNG NCC */}
                         {isExpandable &&
                           isExpanded &&
@@ -1346,7 +1725,10 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    onOpenPoWorkspace({ mode: 'EDIT_PO', poId: sub.po.id })
+                                    onOpenPoWorkspace({
+                                      mode: isReadOnlyBoard ? 'DNTT' : 'EDIT_PO',
+                                      poId: sub.po.id,
+                                    })
                                   }
                                   className="font-mono text-[11px] font-bold text-blue-800 hover:underline cursor-pointer"
                                 >
@@ -1371,7 +1753,44 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                                 {renderDocDropCell(sub)}
                               </td>
                               <td className="py-2 px-3 text-right">
-                                {sub.nextActionMode !== 'NONE' ? (
+                                {isExecutiveMode ? (
+                                  sub.isWaitingDirectorApproval ? (
+                                    <div className="flex items-center justify-end gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={busyPoId === sub.po.id}
+                                        onClick={() =>
+                                          void handleExecutiveApprovePo(
+                                            sub.po,
+                                            sub.pendingAddendumId
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Duyệt
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={busyPoId === sub.po.id}
+                                        onClick={() => {
+                                          setReturningPoId(sub.po.id);
+                                          setReturnReason('');
+                                        }}
+                                        className="px-2 py-1 rounded border border-rose-300 bg-white text-rose-700 text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Trả lại
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] font-semibold text-slate-500">
+                                      {sub.executiveStatusLabel}
+                                    </span>
+                                  )
+                                ) : isReadOnlyBoard ? (
+                                  <span className="text-[10px] font-semibold text-slate-500">
+                                    {sub.executiveStatusLabel}
+                                  </span>
+                                ) : sub.nextActionMode !== 'NONE' ? (
                                   <button
                                     type="button"
                                     onClick={() => {

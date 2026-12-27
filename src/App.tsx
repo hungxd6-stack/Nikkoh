@@ -1624,10 +1624,49 @@ export default function App() {
     }
   };
 
+  const getCleanHeaderRoleTitle = (role?: string): string => {
+    switch (role) {
+      case 'SUPER_ADMIN':
+        return 'Giám đốc';
+      case 'PROJECT_DIRECTOR':
+        return 'Giám đốc Dự án';
+      case 'PM':
+        return 'PM';
+      case 'SITE_SUPERVISOR':
+        return 'Giám sát';
+      case 'PURCHASING':
+        return 'Purchasing';
+      case 'ACCOUNTANT':
+        return 'Kế toán';
+      default:
+        return role ? getRoleShortLabel(role as UserAccount['role']) : 'Giám đốc';
+    }
+  };
+
   const renderDirectorRoleSwitcher = (compact = false) => {
     if (!isDirectorRealAccount || !realUser) return null;
     const activeStaffList = state.users.filter((u) => u.status === 'ACTIVE');
     if (activeStaffList.length <= 1 && !isDirectorImpersonating) return null;
+
+    const roleOrder: UserAccount['role'][] = [
+      'SUPER_ADMIN',
+      'PROJECT_DIRECTOR',
+      'PM',
+      'SITE_SUPERVISOR',
+      'PURCHASING',
+      'ACCOUNTANT',
+    ];
+    const roleOptions = roleOrder
+      .map((r) => {
+        const match =
+          currentUser?.role === r
+            ? currentUser
+            : r === 'SUPER_ADMIN'
+            ? realUser
+            : activeStaffList.find((u) => u.role === r);
+        return match ? { user: match, label: getCleanHeaderRoleTitle(r) } : null;
+      })
+      .filter((x): x is { user: UserAccount; label: string } => Boolean(x));
 
     return (
       <div
@@ -1641,15 +1680,15 @@ export default function App() {
         <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
         <div className="relative min-w-0">
           <select
-            aria-label="Chuyển đổi tài khoản nhân sự (chỉ Giám đốc)"
+            aria-label="Chuyển đổi góc nhìn chức danh"
             data-testid="director-role-switcher-select"
             value={currentUser?.id ?? realUser.id}
             onChange={(e) => handleSelectUserId(e.target.value)}
-            className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-[11px] sm:text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[155px] sm:max-w-[235px] truncate [&>option]:text-slate-900"
+            className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-[11px] sm:text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[155px] sm:max-w-[190px] truncate [&>option]:text-slate-900"
           >
-            {activeStaffList.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.name} — {getRoleShortLabel(u.role)}
+            {roleOptions.map(({ user, label }) => (
+              <option key={user.id} value={user.id}>
+                {label}
               </option>
             ))}
           </select>
@@ -1660,7 +1699,7 @@ export default function App() {
             type="button"
             data-testid="director-switch-back-btn"
             onClick={() => handleSelectUserId(realUser.id)}
-            title="Quay về tài khoản Giám đốc gốc"
+            title="Quay về góc nhìn Giám đốc"
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
           >
             <span>↩ Giám đốc</span>
@@ -12022,8 +12061,8 @@ export default function App() {
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-bold text-amber-300 truncate">
                     {isDirectorImpersonating && currentUser
-                      ? `Đang đóng vai: ${currentUser.name} (${getRoleShortLabel(currentUser.role)})`
-                      : `Chế độ Giám đốc — Chuyển góc nhìn nhân sự:`}
+                      ? `Đang xem góc nhìn: ${getCleanHeaderRoleTitle(currentUser.role)}`
+                      : `Góc nhìn chức danh:`}
                   </span>
                 </div>
                 {renderDirectorRoleSwitcher(true)}

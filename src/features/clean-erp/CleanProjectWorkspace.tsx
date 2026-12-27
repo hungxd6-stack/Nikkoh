@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   Award,
   CheckCircle2,
   ChevronLeft,
+  FileSpreadsheet,
   Lock,
   Pencil,
   Trash2,
@@ -15,12 +15,14 @@ import {
   DepartedBonusDecision,
   DirectoryPartner,
   ExpenseItem,
+  FieldPoProposal,
   HdgktgContractData,
   HdtcContractData,
   OtherExpenseAttachment,
   OtherExpenseDnttData,
   PaymentRequest,
   Project,
+  ProjectBonusShareItem,
   ProjectContractManagement,
   ProjectContractor,
   ProjectPaymentStageForm,
@@ -69,12 +71,11 @@ import { CreateDefectPayload } from '../../utils/defectList';
 import type { Kt02ImportConfirmPayload } from '../../components/Kt02ExcelImportModal';
 import type { NotificationDeepLinkRequest } from '../../utils/notificationNavigation';
 
-import { ProjectPurchaseOrdersTab } from '../../components/tabs/ProjectPurchaseOrdersTab';
-import { ProjectExpensesTab } from '../../components/tabs/ProjectExpensesTab';
 import { ProjectScheduleTab } from '../../components/tabs/ProjectScheduleTab';
 import { ProjectHandoverTab } from '../../components/tabs/ProjectHandoverTab';
 import { ClientPaymentTrackingPanel } from '../../components/ClientPaymentTrackingPanel';
 import { ProjectProfitBreakdownCard } from '../../components/ProjectProfitBreakdownCard';
+import { PurchaseOrderFormModal } from '../../components/PurchaseOrderFormModal';
 
 import {
   CleanExecutiveTabTarget,
@@ -82,6 +83,9 @@ import {
 } from './ExecutiveRadarHeader';
 import { PurchasingFlatBoard } from './PurchasingFlatBoard';
 import { FieldTeamMobileView } from './FieldTeamMobileView';
+import { AccountantUnifiedLedger } from './AccountantUnifiedLedger';
+import { TransparentBonusSettlement } from './TransparentBonusSettlement';
+import { ClientBillingWorkbenchModal } from '../client-billing-workbench/ClientBillingWorkbenchModal';
 
 type AccountantCleanTab = 'expenses' | 'purchaseOrders' | 'clientCashflow' | 'handover';
 
@@ -108,6 +112,12 @@ export interface CleanProjectWorkspaceProps {
   onOpenClosureModal: () => void;
   onOpenDeleteConfirm: () => void;
   onOpenBonusShareEditor: () => void;
+  onUpdateBonusShares?: (
+    projectId: string,
+    shares: ProjectBonusShareItem[],
+    reservePercent: number,
+    reason: string
+  ) => void;
   onOpenBonusPopup: () => void;
   onOpenPoWorkspaceModal: (opts: {
     poId: string;
@@ -724,20 +734,19 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   const [execTab, setExecTab] = useState<CleanExecutiveTabTarget>('overview');
   // Accountant tabs (4 clean tabs)
   const [accTab, setAccTab] = useState<AccountantCleanTab>('expenses');
-  // Purchasing view state (flat board vs PO workspace drill-in vs post-settlement bonus view)
-  const [purchView, setPurchView] = useState<'board' | 'poDetail' | 'settlement'>('board');
+  // Purchasing view state (flat board vs post-settlement bonus view)
+  const [purchView, setPurchView] = useState<'board' | 'settlement'>('board');
   // Supervisor / PM post-settlement read-only toggle
   const [fieldView, setFieldView] = useState<'field' | 'settlement'>('field');
+  // 3-Step Client Billing Workbench Modal (Accountant, Super Admin, Project Director)
+  const [showBillingWorkbench, setShowBillingWorkbench] = useState(false);
 
-  // Shared PO focus / prefill triggers for ProjectPurchaseOrdersTab
-  const [focusPoId, setFocusPoId] = useState<string | null>(initialFocusPoId ?? null);
-  const [focusPaymentRequestId, setFocusPaymentRequestId] = useState<string | null>(
-    initialFocusPaymentRequestId ?? null
-  );
-  const [pendingContractorForPo, setPendingContractorForPo] = useState<ProjectContractor | null>(
-    null
-  );
-  const [quickCreatePoNonce, setQuickCreatePoNonce] = useState<number>(0);
+  // Clean PO Create Modal state for Purchasing (+ Tạo PO mới / Lập PO ngay từ Đề xuất / Nhà thầu)
+  const [poCreateModalState, setPoCreateModalState] = useState<{
+    open: boolean;
+    prefillContractor?: ProjectContractor | null;
+    prefillProposal?: FieldPoProposal | null;
+  }>({ open: false });
 
   // Sync deep-link navigation cleanly without exposing unauthorized tabs
   useEffect(() => {
@@ -752,191 +761,83 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       else if (activeDeepLink.targetTab === 'expenses') setAccTab('expenses');
       else if (activeDeepLink.targetTab === 'handover') setAccTab('handover');
     } else if (isPurchasing && activeDeepLink.targetTab === 'purchaseOrders') {
-      if (activeDeepLink.targetEntityId) setFocusPoId(activeDeepLink.targetEntityId);
-      setPurchView('poDetail');
+      if (activeDeepLink.targetEntityId) {
+        onOpenPoWorkspaceModal({ poId: activeDeepLink.targetEntityId, initialTab: 'PO' });
+      }
+      setPurchView('board');
     }
-  }, [activeDeepLink, project.id, isExecutive, isAccountant, isPurchasing]);
+    onConsumeDeepLink?.();
+  }, [
+    activeDeepLink,
+    project.id,
+    isExecutive,
+    isAccountant,
+    isPurchasing,
+    onOpenPoWorkspaceModal,
+    onConsumeDeepLink,
+  ]);
 
   useEffect(() => {
     if (initialFocusPoId) {
-      setFocusPoId(initialFocusPoId);
       if (isExecutive) setExecTab('purchaseOrders');
       else if (isAccountant) setAccTab('purchaseOrders');
-      else if (isPurchasing) setPurchView('poDetail');
+      onOpenPoWorkspaceModal({
+        poId: initialFocusPoId,
+        initialTab: initialFocusPaymentRequestId ? 'DNTT' : 'PO',
+      });
+      onClearPoDeepLink?.();
     }
-  }, [initialFocusPoId, isExecutive, isAccountant, isPurchasing]);
+  }, [
+    initialFocusPoId,
+    initialFocusPaymentRequestId,
+    isExecutive,
+    isAccountant,
+    onOpenPoWorkspaceModal,
+    onClearPoDeepLink,
+  ]);
 
   const financials = useMemo(() => calculateProjectFinancials(project), [project]);
 
-  const renderPurchaseOrdersTab = (jumpToExpenses?: () => void) => (
-    <ProjectPurchaseOrdersTab
+  const renderUnifiedLedger = (onJumpPo: (poId?: string) => void) => (
+    <AccountantUnifiedLedger
       project={project}
       allProjects={allProjects}
       currentUser={currentUser}
-      users={users}
-      partnerDirectory={partnerDirectory}
-      companyLogoUrl={companyLogoUrl}
-      initialPrefillContractor={pendingContractorForPo}
-      initialFocusPoId={focusPoId}
-      initialFocusPaymentRequestId={focusPaymentRequestId}
-      quickCreatePoNonce={quickCreatePoNonce}
-      deepLinkRequest={
-        activeDeepLink?.projectId === project.id &&
-        activeDeepLink.targetTab === 'purchaseOrders'
-          ? activeDeepLink
-          : null
-      }
-      onConsumeDeepLink={onConsumeDeepLink}
-      onClearExternalTriggers={() => {
-        setPendingContractorForPo(null);
-        setFocusPoId(null);
-        setFocusPaymentRequestId(null);
-        onClearPoDeepLink?.();
-      }}
-      onUpsertPurchaseOrder={props.onUpsertPurchaseOrder}
-      onConvertPrToPo={props.onConvertPrToPo}
-      onQuickCreatePoFromFieldProposal={props.onQuickCreatePoFromFieldProposal}
-      onRequestPoMissingInfo={props.onRequestPoMissingInfo}
-      onSubmitPoSupplement={props.onSubmitPoSupplement}
-      onCompletePurchaseOrder={props.onCompletePurchaseOrder}
-      onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
-      onDeletePurchaseOrder={props.onDeletePurchaseOrder}
-      onCancelFieldProposal={props.onCancelFieldProposal}
-      onCancelPurchaseOrder={props.onCancelPurchaseOrder}
-      onCancelContractor={props.onCancelContractor}
-      onApproveSingleContractorToPurchasing={props.onApproveSingleContractorToPurchasing}
-      onHardDeleteCancelledItem={props.onHardDeleteCancelledItem}
-      onAdjustPurchaseOrder={props.onAdjustPurchaseOrder}
-      onRequestPurchasingAudit={props.onRequestPurchasingAudit}
-      onConfirmPoAuditValid={props.onConfirmPoAuditValid}
-      onCancelDuplicatePoAudit={props.onCancelDuplicatePoAudit}
-      onDirectCancelDuplicatePo={props.onDirectCancelDuplicatePo}
-      onMergeDuplicatePoAsInlineAddendum={props.onMergeDuplicatePoAsInlineAddendum}
-      onMarkDuplicatePosIndependent={props.onMarkDuplicatePosIndependent}
-      onUpsertInlineAddendum={props.onUpsertInlineAddendum}
-      onSubmitInlineAddendumForDirector={props.onSubmitInlineAddendumForDirector}
-      onApproveInlineAddendumByDirector={props.onApproveInlineAddendumByDirector}
-      onCancelInlineAddendum={props.onCancelInlineAddendum}
-      onSuperAdminDeleteDuplicatePo={props.onSuperAdminDeleteDuplicatePo}
-      onMarkPoInstallmentPaid={props.onMarkPoInstallmentPaid}
-      onUpdateLinkedContract={props.onUpdateLinkedContract}
-      onCompleteLinkedContract={props.onCompleteLinkedContract}
-      onSkipLinkedContract={props.onSkipLinkedContract}
-      onAccountantApproveContractPrint={props.onAccountantApproveContractPrint}
-      onAccountantReturnContract={props.onAccountantReturnContract}
-      onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
-      onUpsertPaymentRequest={props.onUpsertPaymentRequest}
-      onCompletePaymentRequest={props.onCompletePaymentRequest}
-      onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
-      onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
-      onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
-      onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
-      onCreateFieldPoProposal={props.onCreateFieldPoProposal}
-      onRejectFieldPoProposal={props.onRejectFieldPoProposal}
-      onReviewFieldPoProposalAdvance={props.onReviewFieldPoProposalAdvance}
-      onReviewFieldPoProposalByPm={props.onReviewFieldPoProposalByPm}
-      onRequestFieldPoProposalSupplement={props.onRequestFieldPoProposalSupplement}
-      onResubmitFieldPoProposal={props.onResubmitFieldPoProposal}
-      onCreateThreeFlowExpense={props.onCreateThreeFlowExpense}
-      onLeaderReviewOtherExpense={props.onLeaderReviewOtherExpense}
-      onAccountantCheckTh3Docs={props.onAccountantCheckTh3Docs}
-      onResubmitTh3Docs={props.onResubmitTh3Docs}
-      onDirectorReviewTh3Dntt={props.onDirectorReviewTh3Dntt}
-      onSaveOtherExpenseDntt={props.onSaveOtherExpenseDntt}
-      onFinalizeOtherExpense={props.onFinalizeOtherExpense}
-      onJumpToExpensesTab={jumpToExpenses}
-    />
-  );
-
-  const renderExpensesTab = (onJumpPo: (poId?: string) => void) => (
-    <ProjectExpensesTab
-      project={project}
-      allProjects={allProjects}
-      currentUser={currentUser}
-      users={users}
-      companyLogoUrl={companyLogoUrl}
-      deepLinkEntityId={
-        activeDeepLink?.projectId === project.id && activeDeepLink.targetTab === 'expenses'
-          ? activeDeepLink.targetEntityId ?? null
-          : null
-      }
-      deepLinkNonce={
-        activeDeepLink?.projectId === project.id && activeDeepLink.targetTab === 'expenses'
-          ? activeDeepLink.nonce
-          : undefined
-      }
-      onConsumeDeepLink={onConsumeDeepLink}
-      onAddExpense={props.onAddExpense}
-      onApproveExpense={props.onApproveExpense}
-      onRejectExpense={props.onRejectExpense}
-      onUpdateTaxRates={props.onUpdateTaxRates}
-      onAddVariation={props.onAddVariation}
-      onAccountantConfirmPayment70={props.onAccountantConfirmPayment70}
-      onDirectorClosePayment70={props.onDirectorClosePayment70}
-      onSaveContractors={props.onSaveContractors}
-      onSendContractorsToAccountant={props.onSendContractorsToAccountant}
-      onAccountantConfirmContractor={props.onAccountantConfirmContractor}
-      onToggleAllowPmSubcontractors={props.onToggleAllowPmSubcontractors}
-      onKt02FieldRequest={props.onKt02FieldRequest}
-      onKt02AccountantUpsert={props.onKt02AccountantUpsert}
-      onKt02AccountantDelete={props.onKt02AccountantDelete}
-      onKt02AddInstallment={props.onKt02AddInstallment}
-      onKt02RemoveInstallment={props.onKt02RemoveInstallment}
-      onKt02SubmitForApproval={props.onKt02SubmitForApproval}
-      onKt02SettleEntry={props.onKt02SettleEntry}
-      onKt02LeaderApprove={props.onKt02LeaderApprove}
-      onSoftDeleteKt02Entry={props.onSoftDeleteKt02Entry}
-      onTransferKt02Entry={props.onTransferKt02Entry}
-      onSoftDeleteOtherExpense={props.onSoftDeleteOtherExpense}
-      onTransferOtherExpense={props.onTransferOtherExpense}
-      onConfirmWarrantyRecovery={props.onConfirmWarrantyRecovery}
-      onUpdateClientPaymentTerms={props.onUpdateClientPaymentTerms}
-      onConfirmClientPaymentStage={props.onConfirmClientPaymentStage}
-      onRevokeClientPaymentStage={props.onRevokeClientPaymentStage}
-      onCreateSiteAdvance={props.onCreateSiteAdvance}
-      onReviewSiteAdvance={props.onReviewSiteAdvance}
-      onDisburseSiteAdvance={props.onDisburseSiteAdvance}
-      onSaveSiteAdvanceDraft={props.onSaveSiteAdvanceDraft}
-      onSubmitSiteAdvanceSettlement={props.onSubmitSiteAdvanceSettlement}
-      onReconcileSiteAdvance={props.onReconcileSiteAdvance}
-      onCreateFieldPoProposal={props.onCreateFieldPoProposal}
-      onReviewFieldPoProposalAdvance={props.onReviewFieldPoProposalAdvance}
-      onCreateThreeFlowExpense={props.onCreateThreeFlowExpense}
-      onLeaderReviewOtherExpense={props.onLeaderReviewOtherExpense}
-      onAccountantCheckTh3Docs={props.onAccountantCheckTh3Docs}
-      onResubmitTh3Docs={props.onResubmitTh3Docs}
-      onDirectorReviewTh3Dntt={props.onDirectorReviewTh3Dntt}
-      onSaveOtherExpenseDntt={props.onSaveOtherExpenseDntt}
-      onFinalizeOtherExpense={props.onFinalizeOtherExpense}
-      onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
-      onUpsertPaymentRequest={props.onUpsertPaymentRequest}
-      onCompletePaymentRequest={props.onCompletePaymentRequest}
-      onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
-      onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
-      onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
-      onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
-      onImportKt02Excel={props.onImportKt02Excel}
-      onRequestPurchasingAudit={props.onRequestPurchasingAudit}
-      onDirectCancelDuplicatePo={props.onDirectCancelDuplicatePo}
-      onMergeDuplicatePoAsInlineAddendum={props.onMergeDuplicatePoAsInlineAddendum}
-      onMarkDuplicatePosIndependent={props.onMarkDuplicatePosIndependent}
       onOpenPoWorkspace={onOpenPoWorkspaceModal}
       onJumpToPurchaseOrdersTab={(target) => {
         if (typeof target === 'string') {
-          setFocusPoId(target);
-          onJumpPo(target);
-        } else if (target) {
-          if (target.poId) setFocusPoId(target.poId);
-          if (target.paymentRequestId) setFocusPaymentRequestId(target.paymentRequestId);
-          if (target.contractorId) {
-            const ctr = (project.contractors ?? []).find((c) => c.id === target.contractorId);
-            if (ctr) setPendingContractorForPo(ctr);
-          }
-          onJumpPo(target.poId);
+          onOpenPoWorkspaceModal({ poId: target, initialTab: 'PO' });
+        } else if (target?.poId) {
+          onOpenPoWorkspaceModal({
+            poId: target.poId,
+            initialTab: target.paymentRequestId ? 'DNTT' : 'PO',
+          });
         } else {
           onJumpPo();
         }
       }}
+      onAddExpense={props.onAddExpense}
+      onKt02AddInstallment={props.onKt02AddInstallment}
+      onKt02AccountantUpsert={props.onKt02AccountantUpsert}
+      onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
+      onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
+      onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
+      onDisburseSiteAdvance={props.onDisburseSiteAdvance}
+      onReconcileSiteAdvance={props.onReconcileSiteAdvance}
+      onAccountantCheckTh3Docs={props.onAccountantCheckTh3Docs}
+      onFinalizeOtherExpense={props.onFinalizeOtherExpense}
+    />
+  );
+
+  const renderTransparentSettlement = () => (
+    <TransparentBonusSettlement
+      project={project}
+      users={users}
+      currentUser={currentUser}
+      onUpdateBonusShares={props.onUpdateBonusShares}
+      onOpenBonusShareEditor={onOpenBonusShareEditor}
+      onCompleteProjectHandover={props.onCompleteProjectHandover}
+      onRecalculateBonusSettlement={props.onRecalculateBonusSettlement}
     />
   );
 
@@ -1037,8 +938,19 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
           </div>
         </div>
 
-        {/* Strict role-isolated header actions (max 2-3 clean buttons for authorized leaders only) */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Strict role-isolated header actions */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {(isExecutive || isAccountant) && (
+            <button
+              type="button"
+              data-testid="open-client-billing-workbench-btn"
+              onClick={() => setShowBillingWorkbench(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>HĐ &amp; Quyết Toán CĐT</span>
+            </button>
+          )}
           {canEditProjectInfo && (isExecutive || isAccountant) && (
             <button
               type="button"
@@ -1107,7 +1019,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
           )}
 
           {fieldView === 'settlement' && isProjectSettledForTeam ? (
-            renderHandoverTab('PROFIT_BONUS')
+            renderTransparentSettlement()
           ) : (
             <FieldTeamMobileView
               project={project}
@@ -1168,7 +1080,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
           )}
 
           {fieldView === 'settlement' && isProjectSettledForTeam ? (
-            renderHandoverTab('PROFIT_BONUS')
+            renderTransparentSettlement()
           ) : (
             <FieldTeamMobileView
               project={project}
@@ -1197,58 +1109,42 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       {/* ========================================================================
           ROLE 3: PURCHASING — FLAT EXCEL PROCUREMENT BOARD
           (ZERO CLIENT REVENUE / PROFIT / BONUS / BANK RECEIPTS;
-           Post-settlement bonus view opens ONLY after Director closes project)
+           NO LEGACY DARK PO GRID — OPENS CLEAN MODALS DIRECTLY)
       ======================================================================== */}
       {isPurchasing && (
         <div className="space-y-4">
-          {(purchView === 'poDetail' || isProjectSettledForTeam) && (
+          {isProjectSettledForTeam && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
               <div className="flex items-center gap-2">
-                {purchView === 'poDetail' && (
-                  <button
-                    type="button"
-                    onClick={() => setPurchView('board')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-                  >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Quay lại Bảng phẳng Purchasing</span>
-                  </button>
-                )}
-                {isProjectSettledForTeam && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setPurchView('board')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
-                        purchView === 'board'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      Bảng Mua hàng PO
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPurchView('settlement')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
-                        purchView === 'settlement'
-                          ? 'bg-emerald-700 text-white'
-                          : 'text-emerald-800 hover:bg-emerald-50'
-                      }`}
-                    >
-                      <Award className="w-3.5 h-3.5" />
-                      <span>Bảng Minh Bạch Quyết Toán & Thưởng</span>
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setPurchView('board')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                    purchView === 'board'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Bảng Mua hàng PO
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPurchView('settlement')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                    purchView === 'settlement'
+                      ? 'bg-emerald-700 text-white'
+                      : 'text-emerald-800 hover:bg-emerald-50'
+                  }`}
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span>Bảng Minh Bạch Quyết Toán & Thưởng</span>
+                </button>
               </div>
             </div>
           )}
 
           {purchView === 'settlement' && isProjectSettledForTeam ? (
-            renderHandoverTab('PROFIT_BONUS')
-          ) : purchView === 'poDetail' ? (
-            renderPurchaseOrdersTab()
+            renderTransparentSettlement()
           ) : (
             <PurchasingFlatBoard
               project={project}
@@ -1256,18 +1152,42 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               currentUser={currentUser}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
-                  setFocusPoId(action.poId);
+                  const initialTab: UnifiedPoTabId =
+                    action.mode === 'DNTT'
+                      ? 'DNTT'
+                      : action.mode === 'CONTRACT'
+                      ? 'CONTRACT'
+                      : 'PO';
+                  onOpenPoWorkspaceModal({ poId: action.poId, initialTab });
+                  return;
                 }
-                if (action.contractorId) {
+                if (action.mode === 'CREATE_FROM_CONTRACTOR' && action.contractorId) {
                   const ctr = (project.contractors ?? []).find(
                     (c) => c.id === action.contractorId
                   );
-                  if (ctr) setPendingContractorForPo(ctr);
+                  setPoCreateModalState({
+                    open: true,
+                    prefillContractor: ctr ?? null,
+                    prefillProposal: null,
+                  });
+                  return;
                 }
-                if (action.mode === 'CREATE_PO') {
-                  setQuickCreatePoNonce((n) => n + 1);
+                if (action.mode === 'CREATE_FROM_PROPOSAL' && action.proposalId) {
+                  const prop = (project.fieldPoProposals ?? []).find(
+                    (p) => p.id === action.proposalId
+                  );
+                  setPoCreateModalState({
+                    open: true,
+                    prefillContractor: null,
+                    prefillProposal: prop ?? null,
+                  });
+                  return;
                 }
-                setPurchView('poDetail');
+                setPoCreateModalState({
+                  open: true,
+                  prefillContractor: null,
+                  prefillProposal: null,
+                });
               }}
               onQuickCreatePoFromFieldProposal={props.onQuickCreatePoFromFieldProposal}
             />
@@ -1308,31 +1228,52 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
           </nav>
 
           {accTab === 'expenses' &&
-            renderExpensesTab(() => setAccTab('purchaseOrders'))}
+            renderUnifiedLedger(() => setAccTab('purchaseOrders'))}
 
-          {accTab === 'purchaseOrders' &&
-            renderPurchaseOrdersTab(() => setAccTab('expenses'))}
-
-          {accTab === 'clientCashflow' && (
-            <ClientPaymentTrackingPanel
+          {accTab === 'purchaseOrders' && (
+            <PurchasingFlatBoard
               project={project}
+              allProjects={allProjects}
               currentUser={currentUser}
-              collapsible={false}
-              defaultCollapsed={false}
-              onUpdateClientPaymentTerms={props.onUpdateClientPaymentTerms}
-              onConfirmClientPaymentStage={props.onConfirmClientPaymentStage}
-              onRevokeClientPaymentStage={props.onRevokeClientPaymentStage}
-              onConfirmWarrantyRecovery={props.onConfirmWarrantyRecovery}
+              isReadOnlyBoard={true}
+              onOpenPoWorkspace={(action) => {
+                if (action.poId) {
+                  onOpenPoWorkspaceModal({
+                    poId: action.poId,
+                    initialTab: action.mode === 'CONTRACT' ? 'CONTRACT' : 'DNTT',
+                  });
+                }
+              }}
             />
           )}
 
-          {accTab === 'handover' && renderHandoverTab('SETTLEMENT')}
+          {accTab === 'clientCashflow' && (
+            <div className="space-y-4">
+              <ClientPaymentTrackingPanel
+                project={project}
+                currentUser={currentUser}
+                collapsible={false}
+                defaultCollapsed={false}
+                onUpdateClientPaymentTerms={props.onUpdateClientPaymentTerms}
+                onConfirmClientPaymentStage={props.onConfirmClientPaymentStage}
+                onRevokeClientPaymentStage={props.onRevokeClientPaymentStage}
+                onConfirmWarrantyRecovery={props.onConfirmWarrantyRecovery}
+              />
+            </div>
+          )}
+
+          {accTab === 'handover' && (
+            <div className="space-y-4">
+              {isProjectSettledForTeam && renderTransparentSettlement()}
+              {renderHandoverTab('SETTLEMENT')}
+            </div>
+          )}
         </div>
       )}
 
       {/* ========================================================================
           ROLE 5 & 6: PROJECT_DIRECTOR & SUPER_ADMIN — EXECUTIVE FLAT COCKPIT
-          (6 CLEAN TABS; BONUS POOL CONFIG STRICTLY SUPER_ADMIN ONLY)
+          (6 CLEAN TABS; UNIFIED WHITE EXCEL TABLES ACROSS ALL TABS)
       ======================================================================== */}
       {isExecutive && (
         <div className="space-y-4">
@@ -1396,11 +1337,33 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             </div>
           )}
 
-          {execTab === 'purchaseOrders' &&
-            renderPurchaseOrdersTab(() => setExecTab('expenses'))}
+          {execTab === 'purchaseOrders' && (
+            <PurchasingFlatBoard
+              project={project}
+              allProjects={allProjects}
+              currentUser={currentUser}
+              isExecutiveMode={true}
+              onOpenPoWorkspace={(action) => {
+                if (action.poId) {
+                  onOpenPoWorkspaceModal({
+                    poId: action.poId,
+                    initialTab:
+                      action.mode === 'DNTT'
+                        ? 'DNTT'
+                        : action.mode === 'CONTRACT'
+                        ? 'CONTRACT'
+                        : 'PO',
+                  });
+                }
+              }}
+              onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
+              onRequestPoMissingInfo={props.onRequestPoMissingInfo}
+              onApproveInlineAddendumByDirector={props.onApproveInlineAddendumByDirector}
+            />
+          )}
 
           {execTab === 'expenses' &&
-            renderExpensesTab(() => setExecTab('purchaseOrders'))}
+            renderUnifiedLedger(() => setExecTab('purchaseOrders'))}
 
           {execTab === 'clientCashflow' && (
             <ClientPaymentTrackingPanel
@@ -1428,8 +1391,57 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             />
           )}
 
-          {execTab === 'handover' && renderHandoverTab('PROFIT_BONUS')}
+          {execTab === 'handover' && (
+            <div className="space-y-4">
+              {renderTransparentSettlement()}
+              {renderHandoverTab('ACCEPTANCE_DEFECT')}
+            </div>
+          )}
         </div>
+      )}
+
+      {/* TRẠM HỢP ĐỒNG & THANH QUYẾT TOÁN CĐT 3 BƯỚC */}
+      {(isExecutive || isAccountant) && (
+        <ClientBillingWorkbenchModal
+          isOpen={showBillingWorkbench}
+          onClose={() => setShowBillingWorkbench(false)}
+          project={project}
+          currentUser={currentUser}
+          onAddVariation={props.onAddVariation}
+          onUpdateClientPaymentTerms={props.onUpdateClientPaymentTerms}
+        />
+      )}
+
+      {/* FORM LẬP PO MỚI TRỰC TIẾP TỪ BẢNG PHẲNG PURCHASING */}
+      {poCreateModalState.open && props.onUpsertPurchaseOrder && (
+        <PurchaseOrderFormModal
+          project={project}
+          currentUser={currentUser}
+          partnerDirectory={partnerDirectory}
+          editingPo={null}
+          prefillContractor={poCreateModalState.prefillContractor ?? null}
+          prefillFieldProposal={poCreateModalState.prefillProposal ?? null}
+          onClose={() => setPoCreateModalState({ open: false })}
+          onSave={async (payload) => {
+            const res = await props.onUpsertPurchaseOrder!(project.id, payload);
+            if (res?.ok && res.purchaseOrder) {
+              setPoCreateModalState({ open: false });
+              onOpenPoWorkspaceModal({ poId: res.purchaseOrder.id, initialTab: 'PO' });
+            }
+            return res;
+          }}
+          onCompletePo={
+            props.onCompletePurchaseOrder
+              ? (poId) => props.onCompletePurchaseOrder!(project.id, poId)
+              : undefined
+          }
+          onMarkInstallmentPaid={
+            props.onMarkPoInstallmentPaid
+              ? (poId, instId, paidDate, voucher) =>
+                  props.onMarkPoInstallmentPaid!(project.id, poId, instId, paidDate, voucher)
+              : undefined
+          }
+        />
       )}
     </div>
   );
