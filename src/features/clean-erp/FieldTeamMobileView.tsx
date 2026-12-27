@@ -1106,18 +1106,35 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
   const pmPendingFieldProposals = useMemo(
     () =>
-      (project.fieldPoProposals ?? []).filter(
-        (p) => p.status === 'PENDING_PM_APPROVAL'
-      ),
-    [project.fieldPoProposals]
-  );
-
-  const pmPendingDraftContractors = useMemo(
-    () =>
-      (project.contractors ?? []).filter(
-        (c) => c.status === 'Dự kiến'
-      ),
-    [project.contractors]
+      (project.fieldPoProposals ?? []).filter((p) => {
+        if (p.status !== 'PENDING_PM_APPROVAL') return false;
+        const scopeStr = String(p.workScope || '');
+        const cleanedScope = scopeStr
+          .replace(/\[Ngày cần hàng:\s*[^\]]+\]/gi, '')
+          .replace(/Ghi chú chung:\s*.+$/gim, '')
+          .trim();
+        const hasDetailedMetaItems = requestDetailsList.some(
+          (m) =>
+            (m.proposalId && m.proposalId === p.id && m.items.length > 0) ||
+            (m.partnerName.trim().toLowerCase() === (p.partnerName || '').trim().toLowerCase() &&
+              m.items.length > 0 &&
+              Boolean(
+                m.matchKey ===
+                  `${(p.partnerName || '').trim().toLowerCase()}::${scopeStr.slice(0, 60)}` ||
+                  (m.createdAt &&
+                    p.createdAt &&
+                    Math.abs(new Date(m.createdAt).getTime() - new Date(p.createdAt).getTime()) <
+                      5 * 60 * 1000)
+              ))
+        );
+        const hasLaborItems = Array.isArray(p.laborWorkItems) && p.laborWorkItems.length > 0;
+        const hasMeaningfulScope =
+          cleanedScope.length > 0 &&
+          cleanedScope.toLowerCase() !== 'chưa ghi phạm vi' &&
+          cleanedScope !== '—';
+        return hasDetailedMetaItems || hasLaborItems || hasMeaningfulScope;
+      }),
+    [project.fieldPoProposals, requestDetailsList]
   );
 
   const pmPendingAcceptanceItems = useMemo(() => {
@@ -1139,12 +1156,41 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     return { pendingRecords, activePosNeedingAcceptance };
   }, [acceptanceRecords, project.id, project.purchaseOrders]);
 
+  const resolveAcceptanceVaultKeyForRecord = (rec: AcceptanceRecord): string => {
+    const titleLower = (rec.title || '').toLowerCase();
+    const matchedPo = (project.purchaseOrders ?? []).find(
+      (po) => po.poNumber && titleLower.includes(po.poNumber.toLowerCase())
+    );
+    return matchedPo ? matchedPo.id : `acc-rec-${rec.id}`;
+  };
+
   const pmTotalActionCount =
     pmPendingFieldProposals.length +
-    pmPendingDraftContractors.length +
     openSiteIssues.length +
     pmPendingAcceptanceItems.pendingRecords.length +
     pmPendingAcceptanceItems.activePosNeedingAcceptance.length;
+
+  const classifyOutsideExpenseStatus = (
+    exp: ExpenseItem
+  ): 'PAID' | 'APPROVED' | 'REJECTED' | 'PENDING' => {
+    if (exp.workflowStatus === 'COMPLETED') return 'PAID';
+    if (
+      exp.workflowStatus === 'REJECTED' ||
+      exp.workflowStatus === 'NEED_MORE_DOCS' ||
+      exp.approvalStatus === 'Từ chối'
+    ) {
+      return 'REJECTED';
+    }
+    if (
+      exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+      exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+      exp.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      (!exp.workflowStatus && exp.approvalStatus === 'Đã duyệt')
+    ) {
+      return 'APPROVED';
+    }
+    return 'PENDING';
+  };
 
   const pmSubmittedOutsideExpenses = useMemo(
     () =>
@@ -1156,6 +1202,15 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         )
         .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))),
     [project.expenses, currentUser.id]
+  );
+
+  const pmPendingOrRejectedOutsideExpenseCount = useMemo(
+    () =>
+      pmSubmittedOutsideExpenses.filter((exp) => {
+        const st = classifyOutsideExpenseStatus(exp);
+        return st === 'PENDING' || st === 'REJECTED';
+      }).length,
+    [pmSubmittedOutsideExpenses]
   );
 
   const handlePmApproveFieldProposal = async (proposalId: string) => {
@@ -1195,22 +1250,6 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         setPmFeedback({ type: 'ok', text: 'Đã gửi yêu cầu bổ sung lại cho Giám sát.' });
         setPmRevisingProposalId(null);
         setPmRevisionNote('');
-      }
-    } finally {
-      setPmBusyKey(null);
-    }
-  };
-
-  const handlePmApproveDraftContractor = async (contractorId: string) => {
-    if (!onApproveSingleContractorToPurchasing) return;
-    setPmBusyKey(`ctr-${contractorId}`);
-    setPmFeedback(null);
-    try {
-      const res = await onApproveSingleContractorToPurchasing(project.id, contractorId);
-      if (res && !res.ok) {
-        setPmFeedback({ type: 'err', text: res.error || 'Không duyệt được nhà thầu.' });
-      } else {
-        setPmFeedback({ type: 'ok', text: 'Đã chuyển nhà thầu sang bộ phận Purchasing lập PO.' });
       }
     } finally {
       setPmBusyKey(null);
@@ -2478,16 +2517,19 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
-              {pmPendingAcceptanceItems.pendingRecords.map((rec) => (
-                <div key={rec.id} className="p-4 space-y-2">
-                  <div>
-                    <p className="text-[11px] font-bold text-slate-500">{rec.category}</p>
-                    <p className="text-sm font-bold text-slate-900">{rec.title}</p>
-                    {rec.note && <p className="text-xs text-slate-600 mt-0.5">{rec.note}</p>}
+              {pmPendingAcceptanceItems.pendingRecords.map((rec) => {
+                const targetKey = resolveAcceptanceVaultKeyForRecord(rec);
+                return (
+                  <div key={rec.id} className="p-4 space-y-2">
+                    <div>
+                      <p className="text-[11px] font-bold text-slate-500">{rec.category}</p>
+                      <p className="text-sm font-bold text-slate-900">{rec.title}</p>
+                      {rec.note && <p className="text-xs text-slate-600 mt-0.5">{rec.note}</p>}
+                    </div>
+                    {renderAcceptanceAttachmentsBlock(targetKey, rec.photoUrls, rec)}
                   </div>
-                  {renderAcceptanceAttachmentsBlock(`acc-rec-${rec.id}`, rec.photoUrls, rec)}
-                </div>
-              ))}
+                );
+              })}
 
               {pmPendingAcceptanceItems.activePosNeedingAcceptance.map((po) => (
                 <div key={po.id} className="p-4 space-y-2">
@@ -2549,7 +2591,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
-          3. Đề xuất Khoản chi ngoài dự án ({pmSubmittedOutsideExpenses.length})
+          3. Đề xuất Khoản chi ngoài dự án
+          {pmPendingOrRejectedOutsideExpenseCount > 0
+            ? ` (${pmPendingOrRejectedOutsideExpenseCount})`
+            : ''}
         </button>
       </div>
 
@@ -2575,13 +2620,13 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
       {/* KHU VỰC 1: VIỆC CẦN PM XỬ LÝ NGAY */}
       {pmArea === 'actions' && (
         <div className="space-y-4">
-          {/* 1A. Yêu cầu Vật tư / Nhân công từ Giám sát & Thầu phụ dự kiến */}
+          {/* 1A. Yêu cầu Vật tư / Nhân công thực tế từ Giám sát công trường */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Wrench className="w-4 h-4 text-blue-700" />
                 <h3 className="text-sm font-bold text-slate-900">
-                  Yêu cầu Vật tư / Nhân công chờ PM duyệt ({pmPendingFieldProposals.length + pmPendingDraftContractors.length})
+                  Yêu cầu Vật tư / Nhân công chờ PM duyệt ({pmPendingFieldProposals.length})
                 </h3>
               </div>
               <span className="text-xs text-slate-500">
@@ -2589,9 +2634,9 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
               </span>
             </div>
 
-            {pmPendingFieldProposals.length === 0 && pmPendingDraftContractors.length === 0 ? (
+            {pmPendingFieldProposals.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
-                Không có yêu cầu vật tư / nhân công nào đang chờ PM duyệt.
+                Chưa có yêu cầu vật tư/nhân công nào từ công trường.
               </div>
             ) : (
               <div className="divide-y divide-slate-200">
@@ -2754,25 +2799,6 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                     </div>
                   );
                 })}
-
-                {pmPendingDraftContractors.map((ctr) => (
-                  <div key={ctr.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-500">Thầu phụ / NCC dự kiến</p>
-                      <p className="text-sm font-bold text-slate-900">{ctr.name}</p>
-                      <p className="text-xs text-slate-600">{ctr.trade || ctr.note || 'Chưa ghi phạm vi'}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={pmBusyKey === `ctr-${ctr.id}`}
-                      onClick={() => void handlePmApproveDraftContractor(ctr.id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Duyệt chuyển Purchasing</span>
-                    </button>
-                  </div>
-                ))}
               </div>
             )}
           </section>
@@ -2846,7 +2872,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
             ) : (
               <div className="divide-y divide-slate-200">
                 {pmPendingAcceptanceItems.pendingRecords.map((rec) => {
-                  const targetKey = `acc-rec-${rec.id}`;
+                  const targetKey = resolveAcceptanceVaultKeyForRecord(rec);
                   const attachedDocs = getAcceptanceDocsForTarget(targetKey, rec.photoUrls);
                   const hasSignedDoc = attachedDocs.length > 0;
                   const variationNote = pmAcceptanceNotes[targetKey] || '';
@@ -3165,10 +3191,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 <tbody className="divide-y divide-slate-200">
                   {pmSubmittedOutsideExpenses.map((exp) => {
                     const total = calculateExpenseAfterTax(exp);
-                    const isRejected =
-                      exp.workflowStatus === 'REJECTED' || exp.approvalStatus === 'Từ chối';
-                    const isApproved =
-                      exp.workflowStatus === 'COMPLETED' || exp.approvalStatus === 'Đã duyệt';
+                    const statusKind = classifyOutsideExpenseStatus(exp);
                     return (
                       <tr key={exp.id} className="hover:bg-slate-50/70">
                         <td className="px-3 py-2.5 text-slate-600 tabular-nums">
@@ -3184,16 +3207,20 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                         <td className="px-3 py-2.5 text-right font-bold">
                           <span
                             className={
-                              isRejected
+                              statusKind === 'REJECTED'
                                 ? 'text-rose-700'
-                                : isApproved
+                                : statusKind === 'PAID' || statusKind === 'APPROVED'
                                 ? 'text-emerald-700'
                                 : 'text-amber-700'
                             }
                           >
-                            {isRejected
-                              ? 'Từ chối'
-                              : isApproved
+                            {statusKind === 'REJECTED'
+                              ? exp.workflowStatus === 'NEED_MORE_DOCS'
+                                ? 'Cần bổ sung'
+                                : 'Bị trả lại'
+                              : statusKind === 'PAID'
+                              ? 'Đã chi'
+                              : statusKind === 'APPROVED'
                               ? 'Đã duyệt'
                               : 'Chờ duyệt'}
                           </span>
