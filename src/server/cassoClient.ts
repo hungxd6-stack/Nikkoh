@@ -5,4 +5,4 @@ export {
   rememberWebhookTransactions,
   verifyCassoWebhookToken,
   type CassoStatus,
-} from '../../api/_cassoClient';
+} from '../../lib/cassoClient';

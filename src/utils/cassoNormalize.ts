@@ -9,4 +9,4 @@ export {
   type BankStatementTransaction,
   type BankTxDirection,
   type BankTxSource,
-} from '../../api/_cassoNormalize';
+} from '../../lib/cassoNormalize';

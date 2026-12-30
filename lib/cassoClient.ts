@@ -1,7 +1,7 @@
 import {
   normalizeCassoPayload,
   type BankStatementTransaction,
-} from './_cassoNormalize';
+} from './cassoNormalize';
 
 export interface CassoStatus {
   configured: boolean;

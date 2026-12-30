@@ -2,7 +2,7 @@ import {
   getCassoStatus,
   getRememberedWebhookTransactions,
   pullCassoTransactions,
-} from './_cassoClient';
+} from '../lib/cassoClient';
 
 interface VercelLikeRequest {
   method?: string;

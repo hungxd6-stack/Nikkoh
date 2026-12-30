@@ -1,8 +1,8 @@
-import { normalizeCassoPayload } from './_cassoNormalize';
+import { normalizeCassoPayload } from '../lib/cassoNormalize';
 import {
   rememberWebhookTransactions,
   verifyCassoWebhookToken,
-} from './_cassoClient';
+} from '../lib/cassoClient';
 
 interface VercelLikeRequest {
   method?: string;
