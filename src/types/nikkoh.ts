@@ -2492,6 +2492,8 @@ export interface BonusSettlementMemberRow {
   grossBonus: number;
   penaltyTotal: number;
   tncnPercent?: number;
+  /** Kế toán đã kiểm tra và điền % TNCN theo thuế lũy kế / người phụ thuộc. */
+  tncnConfirmed?: boolean;
   tncnAmount: number;
   netBonus: number;
   bankAccountNumber?: string;

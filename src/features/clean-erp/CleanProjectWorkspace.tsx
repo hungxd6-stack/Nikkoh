@@ -737,7 +737,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   // Purchasing view state (flat board vs post-settlement bonus view)
   const [purchView, setPurchView] = useState<'board' | 'settlement'>('board');
   // Supervisor / PM post-settlement read-only toggle
-  const [fieldView, setFieldView] = useState<'field' | 'settlement'>('field');
+  const [fieldView, setFieldView] = useState<'field' | 'po' | 'settlement'>('field');
   // 3-Step Client Billing Workbench Modal (Accountant, Super Admin, Project Director)
   const [showBillingWorkbench, setShowBillingWorkbench] = useState(false);
 
@@ -838,6 +838,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       onOpenBonusShareEditor={onOpenBonusShareEditor}
       onCompleteProjectHandover={props.onCompleteProjectHandover}
       onRecalculateBonusSettlement={props.onRecalculateBonusSettlement}
+      onUpdateBonusMemberTncn={props.onUpdateBonusMemberTncn}
     />
   );
 
@@ -1051,19 +1052,31 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       ======================================================================== */}
       {isPm && (
         <div className="space-y-4">
-          {isProjectSettledForTeam && (
-            <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
-              <button
-                type="button"
-                onClick={() => setFieldView('field')}
-                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                  fieldView === 'field'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                Điều hành công trường PM
-              </button>
+          <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setFieldView('field')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                fieldView === 'field'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Điều hành công trường PM
+            </button>
+            <button
+              type="button"
+              data-testid="pm-po-review-tab"
+              onClick={() => setFieldView('po')}
+              className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                fieldView === 'po'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              Bảng PO đặt hàng
+            </button>
+            {isProjectSettledForTeam && (
               <button
                 type="button"
                 onClick={() => setFieldView('settlement')}
@@ -1076,11 +1089,31 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 <Award className="w-3.5 h-3.5" />
                 <span>Bảng Minh Bạch Quyết Toán & Thưởng</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {fieldView === 'settlement' && isProjectSettledForTeam ? (
             renderTransparentSettlement()
+          ) : fieldView === 'po' ? (
+            <div className="space-y-3">
+              <p className="text-sm text-slate-700 bg-white border border-slate-200 rounded-xl px-4 py-3">
+                PM đối chiếu giá trị PO đã đặt với ngân sách vật tư và thầu phụ. Giữ chi phí trong hạn mức để bảo vệ lợi nhuận dự án và quỹ thưởng team.
+              </p>
+              <PurchasingFlatBoard
+                project={project}
+                allProjects={allProjects}
+                currentUser={currentUser}
+                isReadOnlyBoard={true}
+                onOpenPoWorkspace={(action) => {
+                  if (action.poId) {
+                    onOpenPoWorkspaceModal({
+                      poId: action.poId,
+                      initialTab: action.mode === 'CONTRACT' ? 'CONTRACT' : 'PO',
+                    });
+                  }
+                }}
+              />
+            </div>
           ) : (
             <FieldTeamMobileView
               project={project}

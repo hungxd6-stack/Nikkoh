@@ -200,6 +200,7 @@ describe('bonusSettlement privacy & payout workflow', () => {
     assert.ok(snapshot.rows.length > 0);
     for (const row of snapshot.rows) {
       assert.equal(row.tncnPercent, 0);
+      assert.equal(row.tncnConfirmed, false);
       assert.equal(row.tncnAmount, 0);
       assert.equal(row.netBonus, Math.max(0, row.grossBonus - row.penaltyTotal));
     }
@@ -209,6 +210,7 @@ describe('bonusSettlement privacy & payout workflow', () => {
     const updatedRow10 = updated10.rows.find((r) => r.slotKey === target.slotKey)!;
     const expectedTax10 = Math.round(target.grossBonus * 0.1);
     assert.equal(updatedRow10.tncnPercent, 10);
+    assert.equal(updatedRow10.tncnConfirmed, true);
     assert.equal(updatedRow10.tncnAmount, expectedTax10);
     assert.equal(
       updatedRow10.netBonus,
@@ -224,6 +226,7 @@ describe('bonusSettlement privacy & payout workflow', () => {
 
     const clampedLow = applyUpdateBonusMemberTncn(updated5, target.slotKey, -5);
     assert.equal(clampedLow.rows.find((r) => r.slotKey === target.slotKey)!.tncnPercent, 0);
+    assert.equal(clampedLow.rows.find((r) => r.slotKey === target.slotKey)!.tncnConfirmed, true);
     assert.equal(clampedLow.rows.find((r) => r.slotKey === target.slotKey)!.tncnAmount, 0);
 
     const clampedHigh = applyUpdateBonusMemberTncn(updated5, target.slotKey, 150);

@@ -18,7 +18,12 @@ import {
   calculateBonusDistribution,
   calculateProjectFinancials,
 } from '../../utils/calculations';
-import { isProjectBonusSettled } from '../../utils/bonusSettlement';
+import {
+  canConfirmBonusSettlementPayout,
+  isBonusMemberTncnConfirmed,
+  isProjectBonusSettled,
+  resolveBonusSettlementForDisplay,
+} from '../../utils/bonusSettlement';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 
 export interface TransparentBonusSettlementProps {
@@ -38,6 +43,11 @@ export interface TransparentBonusSettlementProps {
   ) => void;
   onRecalculateBonusSettlement?: (
     projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberTncn?: (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
@@ -82,6 +92,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
   onOpenBonusShareEditor,
   onCompleteProjectHandover,
   onRecalculateBonusSettlement,
+  onUpdateBonusMemberTncn,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isProjectCompleted = isProjectBonusSettled(project);
@@ -91,6 +102,18 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
     () => calculateBonusDistribution(project, users),
     [project, users]
   );
+  const payoutSettlement = useMemo(
+    () => resolveBonusSettlementForDisplay(project, users),
+    [project, users]
+  );
+  const settlementBySlot = useMemo(() => {
+    const map = new Map(payoutSettlement.rows.map((row) => [row.slotKey, row]));
+    return map;
+  }, [payoutSettlement.rows]);
+  const canEditTncn =
+    canConfirmBonusSettlementPayout(currentUser) &&
+    payoutSettlement.status !== 'PAID' &&
+    Boolean(onUpdateBonusMemberTncn);
 
   const [directorLock, setDirectorLock] = useState<ApprovedLockMeta | null>(() =>
     loadDirectorLockMeta(project, bonusSummary.activeDistributablePool)
@@ -99,6 +122,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
   const [draftShareMap, setDraftShareMap] = useState<Record<string, string>>({});
   const [approving, setApproving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [tncnDrafts, setTncnDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setDirectorLock(loadDirectorLockMeta(project, bonusSummary.activeDistributablePool));
@@ -233,7 +257,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                 Bảng Minh Bạch Quyết Toán & Chia Thưởng Team Dự Án — {project.code}
               </h2>
               <p className="text-xs text-slate-500">
-                Doanh thu trước VAT · Thưởng team trừ trước TNDN {financials.corporateTaxRate}% · TNCN khấu trừ khi chi thưởng
+                Doanh thu trước VAT · Thưởng team trừ trước TNDN {financials.corporateTaxRate}% · TNCN do kế toán điền tay khi chi thưởng
               </p>
             </div>
           </div>
@@ -498,10 +522,13 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
         <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-slate-800" />
-            <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
               3. Bảng Phân Bổ Thưởng Từng Thành Viên ({bonusSummary.rows.length} vị trí)
             </h3>
           </div>
+          <p className="w-full text-sm text-slate-600">
+            Thuế TNCN tính lũy kế và còn theo người phụ thuộc. Kế toán kiểm tra rồi điền % cho từng người trước khi chi thưởng.
+          </p>
 
           {editingShares && isSuperAdmin && !isLocked && (
             <div className="flex items-center gap-2">
@@ -534,23 +561,28 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full table-fixed border-collapse text-xs">
+          <table className="w-full min-w-[760px] border-collapse text-sm">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
-                <th className="w-[28%] px-4 py-2.5 font-bold">Thành viên & Chức danh</th>
-                <th className="w-[14%] px-3 py-2.5 font-bold text-right">Tỷ lệ % chia</th>
-                <th className="w-[18%] px-3 py-2.5 font-bold text-right">Thưởng gộp</th>
-                <th className="w-[18%] px-3 py-2.5 font-bold text-right">Giảm trừ / Thuế TNCN</th>
-                <th className="w-[22%] px-4 py-2.5 font-bold text-right">Thực nhận (NET)</th>
+                <th className="w-[24%] px-4 py-2.5 font-bold">Thành viên & Chức danh</th>
+                <th className="w-[12%] px-3 py-2.5 font-bold text-right">Tỷ lệ % chia</th>
+                <th className="w-[16%] px-3 py-2.5 font-bold text-right">Thưởng gộp</th>
+                <th className="w-[14%] px-3 py-2.5 font-bold text-right">Phạt</th>
+                <th className="w-[18%] px-3 py-2.5 font-bold text-right">% TNCN kế toán điền</th>
+                <th className="w-[16%] px-4 py-2.5 font-bold text-right">Thực nhận (NET)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {bonusSummary.rows.map((row) => {
-                const penaltyAndTax =
+                const penaltyTotal =
                   (row.schedulePenalty || 0) +
                   (row.budgetPenalty || 0) +
-                  (row.settlementPenalty || 0) +
-                  (row.tncnAmount || 0);
+                  (row.settlementPenalty || 0);
+                const settlementRow = settlementBySlot.get(row.slotKey);
+                const tncnConfirmed = settlementRow
+                  ? isBonusMemberTncnConfirmed(settlementRow, payoutSettlement.status)
+                  : false;
+                const tncnPercent = tncnConfirmed ? settlementRow?.tncnPercent ?? 0 : 0;
                 const isMe = row.userId === currentUser.id;
                 const livePct = editingShares && !row.isDeparted
                   ? Number(draftShareMap[row.slotKey] ?? row.sharePercentOfPool) || 0
@@ -559,7 +591,10 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                   editingShares && !row.isDeparted
                     ? Math.round((bonusSummary.activeDistributablePool * livePct) / 100)
                     : row.grossBonus;
-                const liveNet = Math.max(0, liveGross - penaltyAndTax);
+                const liveTncn = tncnConfirmed
+                  ? Math.round(liveGross * (tncnPercent / 100))
+                  : 0;
+                const liveNet = Math.max(0, liveGross - penaltyTotal - liveTncn);
 
                 return (
                   <tr
@@ -570,12 +605,12 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                       <p className="font-bold text-slate-900">
                         {row.userName}
                         {isMe && (
-                          <span className="ml-1.5 text-[11px] font-bold text-emerald-700">
+                          <span className="ml-1.5 text-sm font-bold text-emerald-700">
                             (Bạn)
                           </span>
                         )}
                       </p>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-sm text-slate-500">
                         {row.roleLabel}
                         {row.isDeparted ? ' · Đã bàn giao rời dự án' : ''}
                       </p>
@@ -594,7 +629,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                               [row.slotKey]: e.target.value,
                             }))
                           }
-                          className="w-20 rounded-md border border-blue-400 bg-white px-2 py-1 text-right text-xs font-extrabold text-slate-900 tabular-nums"
+                          className="w-20 min-h-[40px] rounded-md border border-blue-400 bg-white px-2 py-1 text-right text-sm font-extrabold text-slate-900 tabular-nums"
                         />
                       ) : (
                         `${row.sharePercentOfPool.toFixed(1)}%`
@@ -604,7 +639,79 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                       {formatVND(liveGross)}
                     </td>
                     <td className="px-3 py-3 text-right font-semibold text-rose-700 tabular-nums">
-                      {penaltyAndTax > 0 ? `-${formatVND(penaltyAndTax)}` : '0 đ'}
+                      {penaltyTotal > 0 ? `-${formatVND(penaltyTotal)}` : '0 đ'}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums">
+                      {canEditTncn && row.slotKey !== 'RESERVE' ? (
+                        <div className="inline-flex flex-col items-end gap-1">
+                          <label className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              data-testid={`transparent-bonus-tncn-${row.slotKey}`}
+                              value={
+                                tncnDrafts[row.slotKey] !== undefined
+                                  ? tncnDrafts[row.slotKey]
+                                  : tncnConfirmed
+                                  ? String(tncnPercent)
+                                  : ''
+                              }
+                              placeholder="Điền %"
+                              onChange={(e) =>
+                                setTncnDrafts((prev) => ({
+                                  ...prev,
+                                  [row.slotKey]: e.target.value,
+                                }))
+                              }
+                              onBlur={(e) => {
+                                const raw = e.target.value.replace(',', '.').trim();
+                                setTncnDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[row.slotKey];
+                                  return next;
+                                });
+                                if (raw === '') return;
+                                const parsed = Number(raw);
+                                if (!Number.isFinite(parsed) || !onUpdateBonusMemberTncn) return;
+                                void onUpdateBonusMemberTncn(project.id, row.slotKey, parsed).then(
+                                  (res) => {
+                                    if (res && !res.ok) {
+                                      setFeedback({
+                                        type: 'err',
+                                        text: res.error || 'Không lưu được % thuế TNCN.',
+                                      });
+                                    }
+                                  }
+                                );
+                              }}
+                              className="w-20 min-h-[40px] rounded-md border border-amber-400 bg-white px-2 py-1 text-right text-sm font-extrabold text-slate-900 tabular-nums"
+                            />
+                            <span className="font-bold text-slate-700">%</span>
+                          </label>
+                          <span className={liveTncn > 0 ? 'text-rose-700 font-semibold' : 'text-slate-500'}>
+                            {tncnConfirmed
+                              ? liveTncn > 0
+                                ? `-${formatVND(liveTncn)}`
+                                : '0 đ'
+                              : 'Chờ kế toán điền'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-slate-900">
+                            {tncnConfirmed ? `${tncnPercent}%` : 'Chờ kế toán'}
+                          </p>
+                          <p className={liveTncn > 0 ? 'text-rose-700 font-semibold' : 'text-slate-500'}>
+                            {tncnConfirmed
+                              ? liveTncn > 0
+                                ? `-${formatVND(liveTncn)}`
+                                : '0 đ'
+                              : 'Chưa khấu trừ'}
+                          </p>
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-extrabold text-emerald-800 tabular-nums">
                       {formatVND(liveNet)}

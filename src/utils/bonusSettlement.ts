@@ -48,6 +48,19 @@ export function canConfirmBonusSettlementPayout(
 }
 
 /**
+ * TNCN thưởng không tự tính được: thuế lũy kế và còn phụ thuộc người phụ thuộc.
+ * Chỉ coi là đã chốt khi kế toán điền tay, hoặc khi bảng đã chi / đã có % > 0 từ lần lưu trước.
+ */
+export function isBonusMemberTncnConfirmed(
+  row: Pick<BonusSettlementMemberRow, 'tncnConfirmed' | 'tncnPercent'>,
+  settlementStatus?: ProjectBonusSettlement['status']
+): boolean {
+  if (settlementStatus === 'PAID') return true;
+  if (row.tncnConfirmed) return true;
+  return typeof row.tncnPercent === 'number' && row.tncnPercent > 0;
+}
+
+/**
  * Tổng hợp tự động Bảng Quyết Toán Chi Thưởng Dự Án dựa trên Lợi nhuận thực tế
  * sau quyết toán CĐT và Tổng chi phí thực tế dự án.
  * - Nếu dự án đã có bản quyết toán ĐÃ CHI (`status === 'PAID'`), giữ nguyên lịch sử chi.
@@ -89,11 +102,17 @@ export function buildProjectBonusSettlement(
         0,
         Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
       );
+      const tncnConfirmed = isBonusMemberTncnConfirmed(
+        prevRow ?? { tncnPercent: 0 },
+        existing?.status
+      );
       const tncnPercent =
-        typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
+        tncnConfirmed &&
+        typeof prevRow?.tncnPercent === 'number' &&
+        Number.isFinite(prevRow.tncnPercent)
           ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
           : 0;
-      const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
+      const tncnAmount = tncnConfirmed ? Math.round(grossBonus * (tncnPercent / 100)) : 0;
       const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
       return {
         slotKey: r.slotKey,
@@ -104,6 +123,7 @@ export function buildProjectBonusSettlement(
         grossBonus,
         penaltyTotal,
         tncnPercent,
+        tncnConfirmed,
         tncnAmount,
         netBonus,
         bankAccountNumber:
@@ -243,6 +263,7 @@ export function applyUpdateBonusMemberTncn(
     return {
       ...row,
       tncnPercent,
+      tncnConfirmed: true,
       tncnAmount,
       netBonus,
     };

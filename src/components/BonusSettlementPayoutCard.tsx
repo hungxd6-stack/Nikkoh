@@ -23,6 +23,7 @@ import {
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
   exportBonusSettlementToExcel,
+  isBonusMemberTncnConfirmed,
 } from '../utils/bonusSettlement';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import { calculateProjectFinancials } from '../utils/projectFinancials';
@@ -174,7 +175,8 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   const handleCommitTncn = (slotKey: string, rawValue: string) => {
     if (!onUpdateMemberTncn || isPaid) return;
     const normalized = rawValue.replace(',', '.').trim();
-    const parsed = normalized === '' ? 0 : Number(normalized);
+    if (normalized === '') return;
+    const parsed = Number(normalized);
     if (!Number.isFinite(parsed)) return;
     const clamped = Math.min(100, Math.max(0, Math.round(parsed * 100) / 100));
     void onUpdateMemberTncn(project.id, slotKey, clamped);
@@ -444,8 +446,11 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                               value={
                                 tncnDrafts[row.slotKey] !== undefined
                                   ? tncnDrafts[row.slotKey]
-                                  : String(row.tncnPercent ?? 0)
+                                  : isBonusMemberTncnConfirmed(row, settlement.status)
+                                  ? String(row.tncnPercent ?? 0)
+                                  : ''
                               }
+                              placeholder="Điền %"
                               onChange={(e) => {
                                 const val = e.target.value;
                                 setTncnDrafts((prev) => ({ ...prev, [row.slotKey]: val }));
@@ -471,18 +476,22 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                             />
                             <span className="font-semibold text-slate-600">%</span>
                           </label>
-                          <div className={row.tncnAmount > 0 ? 'text-rose-700 text-[10px]' : 'text-slate-400 text-[10px]'}>
-                            {row.tncnAmount > 0 ? `-${formatVND(row.tncnAmount)}` : '0 ₫'}
+                          <div className={row.tncnAmount > 0 ? 'text-rose-700 text-sm' : 'text-slate-500 text-sm'}>
+                            {isBonusMemberTncnConfirmed(row, settlement.status)
+                              ? row.tncnAmount > 0
+                                ? `-${formatVND(row.tncnAmount)}`
+                                : '0 ₫'
+                              : 'Chờ kế toán điền'}
                           </div>
                         </div>
-                      ) : row.tncnAmount > 0 ? (
+                      ) : isBonusMemberTncnConfirmed(row, settlement.status) ? (
                         <div className="text-slate-600">
                           TNCN{typeof row.tncnPercent === 'number' ? ` (${row.tncnPercent}%)` : ''}: -
                           {formatVND(row.tncnAmount)}
                         </div>
-                      ) : row.penaltyTotal === 0 ? (
-                        <span className="text-slate-400">TNCN 0% · 0 ₫</span>
-                      ) : null}
+                      ) : (
+                        <span className="text-slate-500">Chờ kế toán điền % TNCN</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-tabular font-bold text-amber-800 whitespace-nowrap">
                       {formatVND(row.netBonus)}
