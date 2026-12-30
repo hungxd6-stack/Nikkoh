@@ -1225,6 +1225,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               }}
               onQuickCreatePoFromFieldProposal={props.onQuickCreatePoFromFieldProposal}
               onUpsertPurchaseOrder={props.onUpsertPurchaseOrder}
+              onUpsertPaymentRequest={props.onUpsertPaymentRequest}
             />
           )}
         </div>
@@ -1271,6 +1272,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               allProjects={allProjects}
               currentUser={currentUser}
               isReadOnlyBoard={true}
+              onUpsertPaymentRequest={props.onUpsertPaymentRequest}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
                   onOpenPoWorkspaceModal({
