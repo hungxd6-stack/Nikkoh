@@ -1878,7 +1878,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   {formatVND(projectFinancials.netRevenue)}
                 </p>
                 <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
-                  Gồm VAT {projectFinancials.clientVatRatePercent}%: {formatVND(projectFinancials.effectiveContractValue)}
+                  Trước VAT · VAT đầu ra {projectFinancials.clientVatRatePercent}%: {formatVND(projectFinancials.outputVatAmount)}
                 </p>
               </div>
               <div className="p-3.5">
@@ -1886,13 +1886,14 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   2. Tổng Chi phí Dự án (Chưa VAT)
                 </p>
                 <p className="text-base font-extrabold text-slate-900 tabular-nums mt-1">
-                  {formatVND(projectFinancials.netEffectiveTotalCost)}
+                  {formatVND(projectFinancials.netEffectiveTotalCost + projectFinancials.teamBonusCost)}
                 </p>
                 <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
                   Giá vốn: {formatVND(projectFinancials.netDirectConstructionCost)} · QL&amp;TC:{' '}
                   {formatVND(
                     projectFinancials.netFinancialCost + projectFinancials.netManagementAndSalesCost
                   )}
+                  {' · '}Thưởng team: {formatVND(projectFinancials.teamBonusCost)}
                 </p>
               </div>
               <div className="p-3.5">
@@ -1903,7 +1904,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   {formatVND(projectFinancials.corporateTaxAmount)}
                 </p>
                 <p className="text-[10px] text-slate-500 tabular-nums mt-0.5">
-                  Trên LN trước thuế (EBT): {formatVND(projectFinancials.profitBeforeTax)}
+                  LN trước thưởng {formatVND(projectFinancials.profitBeforeBonus)} · EBT sau thưởng:{' '}
+                  {formatVND(projectFinancials.profitBeforeTax)}
                 </p>
               </div>
               <div className="p-3.5 bg-emerald-50/40">
@@ -1938,7 +1940,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   </p>
                 ) : (
                   <p className="text-slate-700 tabular-nums">
-                    Quỹ chuẩn ({bonusSummary.bonusPoolRate}% × LN ròng ={' '}
+                    Quỹ chuẩn ({bonusSummary.bonusPoolRate}% × LN trước thưởng ={' '}
                     <strong>{formatVND(bonusSummary.baseTeamBonusPool)}</strong>)
                     {bonusSummary.excessTeamBonusPool > 0 && (
                       <>
@@ -2148,7 +2150,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 project={project}
                 currentUser={currentUser}
                 effectiveContractValue={projectFinancials.effectiveContractValue}
-                rawNetProfit={projectFinancials.rawNetProfit}
+                profitBeforeBonus={projectFinancials.profitBeforeBonus}
                 compact
                 onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
               />

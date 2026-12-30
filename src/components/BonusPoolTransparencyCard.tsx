@@ -34,17 +34,15 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
   const bonusSummary = calculateBonusDistribution(project, users);
 
   const isRevenueOverride = bonusSummary.isRevenueBonusOverride;
-  const isPositiveProfit = financials.netProfitAfterTax > 0;
-  const combinedCostAndTax =
-    Math.max(0, financials.netEffectiveTotalCost) +
-    Math.max(0, financials.corporateTaxAmount);
+  const isPositiveProfit = financials.profitBeforeBonus > 0;
+  const operatingCost = Math.max(0, financials.netEffectiveTotalCost);
 
   // Tách bạch 2 cấu phần Quỹ thưởng: Trong ngưỡng (cơ bản) & Vượt ngưỡng (chia Team)
   const excessProfit = Math.max(0, Math.round(bonusSummary.excessProfitAmount || 0));
   const excessPool = Math.max(0, Math.round(bonusSummary.excessTeamBonusPool || 0));
   const withinThresholdProfit = Math.max(
     0,
-    Math.round(financials.netProfitAfterTax - excessProfit)
+    Math.round(financials.profitBeforeBonus - excessProfit)
   );
   const baseBonusPool = Math.max(0, Math.round(bonusSummary.bonusPoolAmount - excessPool));
 
@@ -135,11 +133,11 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
 
           <div className={`flex items-center justify-between gap-4 ${rowPad}`}>
             <span className="font-medium text-slate-700">
-              2. Chi phí thuần &amp; Thuế TNDN
+              2. Chi phí thuần chưa gồm thưởng
             </span>
             <span className="font-mono-tabular tabular-nums font-bold text-rose-700 shrink-0">
-              {combinedCostAndTax > 0
-                ? `-${formatVND(combinedCostAndTax)}`
+              {operatingCost > 0
+                ? `-${formatVND(operatingCost)}`
                 : formatVND(0)}
             </span>
           </div>
@@ -150,14 +148,14 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
             } ${rowPad}`}
           >
             <span className="font-bold text-slate-900">
-              3. Lợi nhuận Ròng Sau Thuế
+              3. Lợi nhuận trước thưởng team
             </span>
             <span
               className={`font-mono-tabular tabular-nums font-extrabold shrink-0 ${
                 isPositiveProfit ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
-              {formatVND(financials.netProfitAfterTax)}
+              {formatVND(financials.profitBeforeBonus)}
             </span>
           </div>
 
@@ -195,11 +193,11 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
           <div className={`flex items-start justify-between gap-3 ${rowPad}`}>
             <div className="min-w-0">
               <p className="font-semibold text-slate-800">
-                (1) Doanh thu thuần (Đã trừ VAT đầu ra)
+                (1) Doanh thu thuần (Giá trị HĐ / Quyết toán trước VAT)
               </p>
               <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                HĐ/QT {formatVND(financials.effectiveContractValue)} · VAT{' '}
-                {financials.clientVatRatePercent}% (-{formatVND(financials.outputVatAmount)})
+                HĐ/QT trước VAT {formatVND(financials.effectiveContractValue)} · VAT đầu ra{' '}
+                {financials.clientVatRatePercent}% ({formatVND(financials.outputVatAmount)})
               </p>
             </div>
             <span className="font-mono-tabular tabular-nums font-bold text-slate-900 shrink-0">
@@ -226,46 +224,52 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
             </span>
           </div>
 
-          {/* (3) Lợi nhuận thuần trước thuế */}
+          {/* (3) Lợi nhuận trước thưởng */}
           <div
             className={`flex items-center justify-between gap-3 bg-slate-50/70 ${rowPad}`}
           >
             <p className="font-semibold text-slate-800">
-              (3) Lợi nhuận thuần trước thuế = (1) - (2)
+              (3) Lợi nhuận trước thưởng = (1) - (2)
             </p>
             <span
               className={`font-mono-tabular tabular-nums font-bold shrink-0 ${
-                financials.profitBeforeTax >= 0 ? 'text-slate-900' : 'text-rose-700'
+                financials.profitBeforeBonus >= 0 ? 'text-slate-900' : 'text-rose-700'
               }`}
             >
-              {formatVND(financials.profitBeforeTax)}
+              {formatVND(financials.profitBeforeBonus)}
             </span>
           </div>
 
-          {/* (4) Thuế TNDN tạm tính */}
+          {/* (4) Chi phí thưởng team */}
           <div className={`flex items-center justify-between gap-3 ${rowPad}`}>
             <p className="font-semibold text-slate-800">
-              (4) Thuế TNDN tạm tính ({financials.corporateTaxRate}%)
+              (4) Chi phí thưởng team = quỹ thưởng − phạt
             </p>
             <span className="font-mono-tabular tabular-nums font-bold text-amber-800 shrink-0">
-              {financials.corporateTaxAmount > 0
-                ? `-${formatVND(financials.corporateTaxAmount)}`
+              {financials.teamBonusCost > 0
+                ? `-${formatVND(financials.teamBonusCost)}`
                 : formatVND(0)}
             </span>
           </div>
 
-          {/* (5) Lợi nhuận Ròng Sau Thuế */}
+          {/* (5) EBT, TNDN và lợi nhuận ròng */}
           <div
             className={`flex items-center justify-between gap-3 ${
-              isPositiveProfit ? 'bg-emerald-50/70' : 'bg-rose-50/70'
+              financials.netProfitAfterTax >= 0 ? 'bg-emerald-50/70' : 'bg-rose-50/70'
             } ${rowPad}`}
           >
-            <p className="font-bold text-slate-900">
-              (5) Lợi nhuận Ròng Sau Thuế = (3) - (4)
-            </p>
+            <div className="min-w-0">
+              <p className="font-bold text-slate-900">
+                (5) Lợi nhuận Ròng Sau Thuế
+              </p>
+              <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                EBT {formatVND(financials.profitBeforeTax)} − TNDN {financials.corporateTaxRate}%{' '}
+                {formatVND(financials.corporateTaxAmount)}
+              </p>
+            </div>
             <span
               className={`font-mono-tabular tabular-nums font-extrabold text-sm shrink-0 ${
-                isPositiveProfit ? 'text-emerald-800' : 'text-rose-700'
+                financials.netProfitAfterTax >= 0 ? 'text-emerald-800' : 'text-rose-700'
               }`}
             >
               {formatVND(financials.netProfitAfterTax)}
@@ -293,8 +297,12 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
                     <strong className="text-slate-700">
                       {bonusSummary.profitThresholdPercent}%
                     </strong>{' '}
-                    · Tỷ suất LN Ròng hiện tại:{' '}
-                    <strong className="text-slate-700">{financials.netProfitMargin}%</strong>
+                    · Tỷ suất LN trước thưởng:{' '}
+                    <strong className="text-slate-700">
+                      {financials.netRevenue > 0
+                        ? `${Math.round((financials.profitBeforeBonus / financials.netRevenue) * 1000) / 10}%`
+                        : '0%'}
+                    </strong>
                   </p>
                 )}
               </div>

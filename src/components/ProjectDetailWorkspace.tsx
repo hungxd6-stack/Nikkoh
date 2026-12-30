@@ -4989,7 +4989,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                     <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
                       <p className="text-slate-500">
-                        Giá trúng thầu theo hợp đồng (Đã gồm VAT)
+                        Giá trúng thầu theo hợp đồng (Chưa VAT)
                       </p>
                       <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                         {formatVND(project.contractValue)}
@@ -5194,7 +5194,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                 Lợi nhuận Ròng Sau Thuế ({projectFinancials.corporateTaxRate}% TNDN)
                               </span>
                               <InfoTooltip
-                                content={`Đã loại trừ VAT đầu ra (${projectFinancials.clientVatRatePercent}%), VAT đầu vào và Thuế TNDN (${projectFinancials.corporateTaxRate}%).`}
+                                content={`Doanh thu lấy theo giá trị HĐ / Quyết toán trước VAT. Thưởng team trừ như chi phí trước thuế TNDN (${projectFinancials.corporateTaxRate}%). VAT đầu ra ${projectFinancials.clientVatRatePercent}% không trừ vào lợi nhuận. TNCN khấu trừ khi chi thưởng.`}
                               />
                             </p>
                             {canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT' ? (
@@ -5219,7 +5219,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       </div>
                     )}
 
-                    {/* Bảng Chiết Tính 5 Dòng Minh Bạch: Doanh thu thuần -> Chi phí thuần (3 nhóm) -> EBT -> Thuế TNDN -> Lợi nhuận Ròng Sau Thuế */}
+                    {/* Bảng chiết tính: Doanh thu thuần -> Chi phí thuần -> LN trước thưởng -> Thưởng team -> EBT -> Thuế TNDN -> Lợi nhuận Ròng Sau Thuế */}
                     {showFinancialTotals &&
                       (canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT') && (
                         <div className="sm:col-span-2">
@@ -5250,7 +5250,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             project={project}
                             currentUser={currentUser}
                             effectiveContractValue={projectFinancials.effectiveContractValue}
-                            rawNetProfit={projectFinancials.rawNetProfit}
+                            profitBeforeBonus={projectFinancials.profitBeforeBonus}
                             compact
                             onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
                           />

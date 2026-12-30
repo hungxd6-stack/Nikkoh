@@ -30,7 +30,7 @@ import { CurrencyInput } from './CurrencyInput';
 
 interface ContractPaymentTermsFieldsProps {
   idPrefix: string;
-  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT) — căn cứ duy nhất tính Tạm ứng lần 1 & Thanh toán lần 2 */
+  /** (1) Giá trị Hợp đồng gốc đã ký (Chưa VAT) — căn cứ duy nhất tính Tạm ứng lần 1 & Thanh toán lần 2 */
   contractValue: number;
   terms: ClientPaymentTerms;
   warrantyDurationMonths: number;
@@ -489,7 +489,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
         </div>
       </div>
 
-      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT Cuối Cùng (4 Thành Phần — Đã gồm VAT) */}
+      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT Cuối Cùng (4 Thành Phần — Chưa VAT) */}
       {showSettlementReconciliation && (
         <div
           data-testid={`${idPrefix}-settlement-reconciliation-card`}
@@ -499,7 +499,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
             <div className="flex items-center gap-1.5">
               <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
               <p className="text-xs font-bold text-slate-900">
-                Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)
+                Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Chưa VAT)
               </p>
             </div>
             {!canEditSettlement ? (

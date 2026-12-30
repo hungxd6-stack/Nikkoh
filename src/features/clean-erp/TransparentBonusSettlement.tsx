@@ -233,7 +233,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                 Bảng Minh Bạch Quyết Toán & Chia Thưởng Team Dự Án — {project.code}
               </h2>
               <p className="text-xs text-slate-500">
-                Áp dụng công thức kế toán chuẩn (Loại trừ VAT đầu ra/đầu vào · Sau thuế TNDN {financials.corporateTaxRate}%)
+                Doanh thu trước VAT · Thưởng team trừ trước TNDN {financials.corporateTaxRate}% · TNCN khấu trừ khi chi thưởng
               </p>
             </div>
           </div>
@@ -362,6 +362,22 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                 </tr>
                 <tr>
                   <td className="px-4 py-2.5 font-semibold text-slate-800">
+                    Lợi nhuận trước thưởng team
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-bold text-slate-900 tabular-nums">
+                    {formatVND(financials.profitBeforeBonus)}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="px-4 py-2.5 text-slate-700">
+                    Chi phí thưởng team (quỹ thưởng − phạt)
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold text-amber-800 tabular-nums">
+                    -{formatVND(financials.teamBonusCost)}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="px-4 py-2.5 font-semibold text-slate-800">
                     Lợi nhuận trước thuế TNDN (EBT)
                   </td>
                   <td className="px-4 py-2.5 text-right font-bold text-slate-900 tabular-nums">
@@ -417,7 +433,7 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
                     <div>
                       <p className="font-bold text-slate-900">
-                        Quỹ thưởng cơ bản ({bonusSummary.bonusPoolRate}% Lợi nhuận ròng)
+                        Quỹ thưởng cơ bản ({bonusSummary.bonusPoolRate}% lợi nhuận trước thưởng)
                       </p>
                       <p className="text-[11px] text-slate-500">
                         Tính trên phần lợi nhuận đạt ngưỡng mục tiêu ({bonusSummary.profitThresholdPercent}%)

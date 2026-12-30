@@ -1478,7 +1478,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <label htmlFor="prj-contract" className="block text-xs font-semibold text-slate-700 mb-1">
-                      1. Giá trúng thầu theo HĐ (Đã gồm VAT) *
+                      1. Giá trúng thầu theo HĐ (Chưa VAT) *
                     </label>
                     <CurrencyInput
                       id="prj-contract"
@@ -1595,7 +1595,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                           htmlFor="prj-profit-threshold"
                           className="block text-[11px] font-semibold text-slate-700 mb-1"
                         >
-                          Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%)
+                          Ngưỡng tỷ suất lợi nhuận trước thưởng (%)
                         </label>
                         <input
                           id="prj-profit-threshold"

@@ -839,7 +839,7 @@ export interface ClientSettlementAddendum {
   description?: string;
   /** Loại điều chỉnh: Phát sinh tăng (+) hoặc Phát sinh giảm (-) */
   adjustmentType?: 'INCREASE' | 'DECREASE';
-  /** Giá trị phát sinh tăng (+) hoặc giảm (-) đã gồm VAT (VNĐ) */
+  /** Giá trị phát sinh tăng (+) hoặc giảm (-) chưa VAT (VNĐ) */
   amount: number;
   /** Ghi chú thêm (tùy chọn) */
   note?: string;
@@ -903,15 +903,15 @@ export interface ClientPaymentTerms {
     PAYMENT_2?: boolean;
     SETTLEMENT?: boolean;
   };
-  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (Đã gồm VAT). Bỏ trống = bằng (1) Giá trị HĐ gốc */
+  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (Chưa VAT). Bỏ trống = bằng (1) Giá trị HĐ gốc */
   actualOriginalContractValue?: number;
-  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) đã gồm VAT */
+  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) chưa VAT */
   settlementAddenda?: ClientSettlementAddendum[];
   /** Giảm giá / Chiết khấu quyết toán (VNĐ, số dương — sẽ được trừ khi tính Tổng Quyết toán cuối cùng) */
   settlementDiscountAmount?: number;
   /** True khi Kế toán nhập tay trực tiếp Tổng Giá trị Quyết toán cuối cùng (GRAND TOTAL) */
   manualSettlementOverride?: boolean;
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT) = (2) + tổng (3) - Giảm giá (hoặc giá trị chốt tay của Kế toán) */
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Chưa VAT) = (2) + tổng (3) - Giảm giá (hoặc giá trị chốt tay của Kế toán) */
   actualSettlementValue?: number;
   /** Số Phụ lục Hợp đồng CĐT (trường tương thích ngược) */
   settlementAddendumNumber?: string;
@@ -992,7 +992,7 @@ export interface Project {
   diplomaticCost: number;
   expectedProfitMargin: number;
   bonusPoolRate: number;
-  /** Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%) — mặc định 25% */
+  /** Ngưỡng tỷ suất lợi nhuận trước thưởng mục tiêu (%) — mặc định 25% */
   profitThresholdPercent?: number;
   /** Tỷ lệ % chia phần Lợi nhuận vượt ngưỡng cho Team (phần Công ty = 100 - team%) */
   excessProfitTeamSharePercent?: number;
@@ -2316,7 +2316,7 @@ export interface ProjectInfoBudgetUpdate {
   warrantyDurationMonths?: number;
   warrantyRetentionPercent?: number;
   clientPaymentTerms?: ClientPaymentTerms;
-  /** Giá trị Quyết toán CĐT thực tế (Đã gồm VAT). Nếu <= 0 hoặc undefined thì mặc định theo Giá trúng thầu HĐ */
+  /** Giá trị Quyết toán CĐT thực tế (Chưa VAT). Nếu <= 0 hoặc undefined thì mặc định theo Giá trúng thầu HĐ */
   actualSettlementValue?: number;
   /** Số Phụ lục Hợp đồng CĐT (nếu có) */
   settlementAddendumNumber?: string;
@@ -2474,9 +2474,9 @@ export interface ProjectRevenueBonusConfig {
   enabled: boolean;
   /** Tỷ lệ % trên doanh thu (VD: 0.5, 1, 1.5, 2...) */
   percent: number;
-  /** Căn cứ doanh thu: Sau VAT (mặc định = Doanh thu Quyết toán/HĐ CĐT) hoặc Trước VAT */
+  /** Căn cứ doanh thu: Trước VAT (= giá trị Quyết toán/HĐ CĐT đã lưu) hoặc Sau VAT (= trước VAT × (1 + VAT)) */
   basis: RevenueBonusBasis;
-  /** Thuế suất VAT (%) dùng để quy đổi ngược về Doanh thu trước VAT khi basis === 'PRE_VAT' (mặc định 10%) */
+  /** Thuế suất VAT (%) dùng để quy đổi doanh thu trước VAT sang sau VAT khi basis === 'POST_VAT' */
   vatRatePercent?: number;
   updatedById?: string;
   updatedByName?: string;

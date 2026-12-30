@@ -763,7 +763,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-indigo-950">
             <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
-            <span>Bảng Đối chiếu Giá trị Quyết toán CĐT (Đã gồm VAT)</span>
+            <span>Bảng Đối chiếu Giá trị Quyết toán CĐT (Chưa VAT)</span>
             {schedule.settlementAddendumNumber && schedule.settlementAddenda.length === 0 && (
               <span className="font-mono-tabular font-semibold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
                 {schedule.settlementAddendumNumber}
@@ -1673,7 +1673,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                       htmlFor="inline-addendum-amount"
                       className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Giá trị Phụ lục (VNĐ — đã gồm VAT) *
+                      Giá trị Phụ lục (VNĐ — chưa VAT) *
                     </label>
                     <div className="relative">
                       <span

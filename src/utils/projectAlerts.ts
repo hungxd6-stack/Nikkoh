@@ -1035,7 +1035,7 @@ export function evaluateHandoverTabAlerts(
           severity: 'danger',
           title: `Quá hạn quyết toán ${Math.abs(daysRemaining)} ngày (Hạn ${dueDate})`,
           detail:
-            'Chậm quyết toán bị khấu trừ 1%/tháng trên lợi nhuận ròng dự án.',
+            'Chậm quyết toán bị khấu trừ 1%/tháng trên lợi nhuận trước thưởng của dự án.',
           targetDomId: 'alert-target-settlement',
         });
       } else if (

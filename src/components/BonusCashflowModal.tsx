@@ -542,12 +542,16 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                   <strong className="font-mono-tabular">
                     {formatVND(summary.projectedTotalCost)}
                   </strong>{' '}
-                  ⇒ Lợi nhuận ròng:{' '}
+                  ⇒ Lợi nhuận trước thưởng:{' '}
                   <strong
                     className={`font-mono-tabular ${
-                      summary.rawNetProfit <= 0 ? 'text-rose-700' : 'text-emerald-700'
+                      summary.profitBeforeBonus <= 0 ? 'text-rose-700' : 'text-emerald-700'
                     }`}
                   >
+                    {formatVND(summary.profitBeforeBonus)}
+                  </strong>
+                  {' · '}Lợi nhuận ròng sau thưởng và TNDN:{' '}
+                  <strong className="font-mono-tabular">
                     {formatVND(summary.rawNetProfit)} ({summary.netProfitMargin}%)
                   </strong>
                 </p>

@@ -269,7 +269,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
               type="button"
               disabled={busy}
               onClick={() => void handleRecalculate()}
-              title="Tính lại và đồng bộ lên Supabase theo Lợi nhuận Ròng Sau Thuế mới nhất"
+              title="Tính lại và đồng bộ lên Supabase theo lợi nhuận trước thưởng, thưởng team và thuế TNDN mới nhất"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -372,7 +372,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                     project={project}
                     currentUser={currentUser}
                     effectiveContractValue={settlement.effectiveContractValue}
-                    rawNetProfit={settlement.actualNetProfit}
+                    profitBeforeBonus={liveFinancials.profitBeforeBonus}
                     compact
                     onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
                   />

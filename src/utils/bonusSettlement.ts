@@ -169,7 +169,7 @@ export function buildProjectBonusSettlement(
 /**
  * Lấy bản quyết toán chi thưởng để hiển thị:
  * LUÔN tính động trực tiếp từ `calculateProjectFinancials` / `calculateBonusDistribution` (Lợi nhuận Ròng Sau Thuế
- * sau loại trừ VAT đầu ra/đầu vào & Thuế TNDN mặc định 17%) cho TẤT CẢ các dự án — BAO GỒM CẢ dự án đã
+ * trên doanh thu HĐ / Quyết toán trước VAT, sau loại trừ VAT đầu vào & Thuế TNDN mặc định 17%) cho TẤT CẢ các dự án — BAO GỒM CẢ dự án đã
  * Hoàn thành (`COMPLETED`) và Đã chi thưởng (`PAID`), đồng thời giữ nguyên 100% `% Thuế TNCN`, STK ngân hàng
  * và lịch sử giải ngân (`paidDate`, `voucherNumber`, `paidByName`) đã lưu trước đó.
  */
@@ -304,7 +304,7 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       (settlement.generatedAt || '').slice(0, 10),
     ],
     [
-      'Giá trị HĐ / Quyết toán CĐT (Đã gồm VAT):',
+      'Giá trị HĐ / Quyết toán CĐT (Chưa VAT):',
       settlement.effectiveContractValue,
       'Tổng chi phí thực tế (Đã gồm VAT):',
       settlement.actualTotalCost,
@@ -318,10 +318,21 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
             settlement.netTotalCost ?? settlement.actualTotalCost,
           ],
           [
+            'Lợi nhuận trước thưởng team:',
+            (settlement.netRevenue ?? 0) - (settlement.netTotalCost ?? settlement.actualTotalCost),
             'Lợi nhuận thuần trước thuế (EBT):',
             settlement.profitBeforeTax ?? settlement.actualNetProfit,
+          ],
+          [
             `Thuế TNDN tạm tính (${settlement.corporateTaxRate ?? 17}%):`,
             settlement.corporateTaxAmount ?? 0,
+            'Chi phí thưởng team đã trừ trước TNDN:',
+            Math.max(
+              0,
+              (settlement.netRevenue ?? 0) -
+                (settlement.netTotalCost ?? settlement.actualTotalCost) -
+                (settlement.profitBeforeTax ?? settlement.actualNetProfit)
+            ),
           ],
         ]
       : []),

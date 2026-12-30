@@ -564,7 +564,7 @@ ${clauseInstruction}
 7. partnerLegal, nikkohLegal, signatories: thông tin pháp nhân SONG NGỮ & nhân sự ký phía Bên A.
 8. Trích xuất Điều khoản thanh toán & Danh mục giấy tờ theo ĐÚNG Điều khoản Thanh toán (VD: Điều 3.2):
    - paymentScenario: "SETTLEMENT_100_ONLY" (nếu chỉ thanh toán 1 lần 100% sau hoàn thành), "EXPLICIT_DOCS" (nếu hợp đồng có chia đợt hoặc nhắc tới giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán), hoặc "UNSPECIFIED_DOCS".
-   - contractNumber, signedDate (YYYY-MM-DD), contractValue (VNĐ), vatPercent, advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent, expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate.
+   - contractNumber, signedDate (YYYY-MM-DD), contractValue (VNĐ, giá trị TRƯỚC VAT), vatPercent, advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent, expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate.
    - requiredStage2Forms: Liệt kê ĐẦY ĐỦ VÀ TÁCH RIÊNG TỪNG GIẤY TỜ ở Đợt 1 (stageKey: "ADVANCE_1") và Đợt giữa kỳ (stageKey: "PAYMENT_2"). VD nếu Đợt 2 ghi "Công văn đề nghị thanh toán, Biên bản nghiệm thu thực tế đạt 70% Tổng Giá Trị Hợp Đồng, Hóa đơn GTGT đến 70% Tổng Giá Trị Hợp Đồng" -> BẮT BUỘC tách thành 3 phần tử riêng trong mảng, giữ nguyên tên gọi & % trên hợp đồng!
    - requiredStage3Forms: Liệt kê ĐẦY ĐỦ VÀ TÁCH RIÊNG TỪNG GIẤY TỜ ở Đợt cuối / Quyết toán (VD: "Công văn đề nghị thanh toán (Đợt 3)", "Hồ sơ nghiệm thu khối lượng công trình", "Bản quyết toán công trình", "Biên bản thanh lý hợp đồng", "Hóa đơn GTGT 100% Giá Trị Quyết Toán", "Phụ lục hợp đồng phát sinh" nếu có nhắc tới phát sinh).
 9. summary: tóm tắt ngắn gọn kết quả rà soát (2-3 câu).
@@ -693,7 +693,7 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 - contractNumber, signedDate (YYYY-MM-DD, ưu tiên ngày ký viết tay hoặc đóng dấu trên bản ký nếu có), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory
 - clientName, clientNameEn, clientTaxCode, clientAddress, clientAddressEn, clientRepresentative, clientRepTitle, clientRepTitleEn, clientBankAccount, clientBankName, clientPhone, clientEmail
 - nikkohLegal, signatories
-- contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
+- contractValue (số nguyên VNĐ, BẮT BUỘC là giá trị hợp đồng TRƯỚC VAT / chưa VAT; nếu văn bản chỉ có số sau VAT thì lấy số trước VAT), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu Hợp đồng ghi rõ ngày cụ thể, không có để "")
 - paymentScheduleDates: Trích xuất CHÍNH XÁC điều khoản thời hạn thanh toán của từng đợt (advance1 = Đợt 1 Tạm ứng, payment2 = Đợt 2 Thanh toán giữa kỳ ~70%, settlement = Đợt cuối Quyết toán):
@@ -1156,7 +1156,7 @@ QUY TẮC BẮT BUỘC:
 1. Nhận diện chính xác 3 dòng tổng kết của bảng tổng hợp:
    - TOTAL (Tổng trước giảm giá): VD 373,552,400.
    - DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU: VD 3,552,400 hoặc -3,552,400 hoặc (3,552,400) -> BẮT BUỘC chuyển thành số DƯƠNG VNĐ lưu vào discountAmount (VD: 3552400). Nếu không có dòng giảm giá mới trả về 0.
-   - GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN (sau giảm giá): VD 370,000,000 -> lưu vào grandTotalSettlement và finalSettlementValue = 370000000 (TUYỆT ĐỐI KHÔNG lấy số TOTAL trước giảm giá 373552400).
+   - GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN (sau giảm giá, TRƯỚC VAT): VD 370,000,000 -> lưu vào grandTotalSettlement và finalSettlementValue = 370000000 (TUYỆT ĐỐI KHÔNG lấy số TOTAL trước giảm giá 373552400, và KHÔNG lấy số đã cộng VAT).
 2. CHỐNG CỘNG ĐÚP BREAKDOWN (CỰC KỲ QUAN TRỌNG):
    - TUYỆT ĐỐI KHÔNG bóc tách các nhóm breakdown ("A. XÂY DỰNG NỘI THẤT", "B. THIẾT BỊ ĐIỆN", "C. QUẢN LÝ CÔNG TRÌNH", "D. CÁC CÔNG VIỆC PHÁT SINH") hay các dòng chi tiết bên dưới bảng tổng hợp thành các Phụ lục phát sinh (addenda) riêng lẻ gây cộng đúp doanh thu.
    - Nếu TOTAL khác Giá trị Hợp đồng gốc (originalContractValue trong dữ liệu chuẩn dự án), chỉ tạo TỐI ĐA 1 mục chênh lệch quyết toán duy nhất trong addenda với amount = |TOTAL - originalContractValue| (INCREASE nếu TOTAL > originalContractValue, DECREASE nếu TOTAL < originalContractValue) sao cho: originalContractValue + totalAddendaAmount - discountAmount === finalSettlementValue (VD: 370,000,000). Nếu TOTAL bằng Giá trị HĐ gốc thì addenda = [] và totalVariationsAmount = 0.
@@ -1164,7 +1164,7 @@ QUY TẮC BẮT BUỘC:
 4. variations: Để mảng rỗng [] hoặc tối đa 1 mục chênh lệch quyết toán duy nhất khớp với addenda để không cộng đúp breakdown.
 5. totalVariationsAmount: Tổng chênh lệch quyết toán (= TOTAL - actualOriginalContractValue, bằng 0 nếu không có chênh lệch).
 6. discountAmount (BẮT BUỘC): Số dương VNĐ của dòng DISCOUNT / GIẢM GIÁ / CHIẾT KHẤU (VD: 3552400).
-7. grandTotalSettlement & finalSettlementValue (BẮT BUỘC SAU GIẢM GIÁ): Phải đúng bằng dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN sau khi trừ discountAmount (VD: 370000000). Công thức bắt buộc: actualOriginalContractValue + totalVariationsAmount - discountAmount === finalSettlementValue.
+7. grandTotalSettlement & finalSettlementValue (BẮT BUỘC SAU GIẢM GIÁ và TRƯỚC VAT): Phải đúng bằng dòng GRAND TOTAL / TỔNG GIÁ TRỊ QUYẾT TOÁN trước VAT sau khi trừ discountAmount (VD: 370000000). Công thức bắt buộc: actualOriginalContractValue + totalVariationsAmount - discountAmount === finalSettlementValue. Nếu bảng chỉ có tổng sau VAT thì quy đổi về trước VAT rồi mới lưu.
 8. retainedWarrantyAmount, alreadyPaidByClient, remainingPayable: các số liệu bảo hành giữ lại, đã thanh toán, còn phải thu nếu có trong bảng (mặc định 0).
 9. extractedText: toàn văn nội dung bảng quyết toán trình bày rõ dạng bảng (dùng "|" phân tách cột).
 10. discrepancies: các điểm sai lệch công thức từng dòng (SL × Đơn giá ≠ Thành tiền, VD: "Frosted decan: SL 1 × 350,000 = 3,850,000"), lệch so với HĐ gốc / BOQ, đối chiếu tổng 3 sheet ("New quotation" ↔ cột ACTUAL/Thực tế trên "Balance Sheet" ↔ cột DIFFERENCE/Chênh lệch vs sheet "Phát sinh"), VÀ kiểm tra chéo đồng nhất ĐƠN GIÁ trong CÙNG 1 SHEET (SL > 0, cùng ĐVT chuẩn hóa pcs/cái, set/bộ, m2/sqm, md/lm, REMARKS trống hoặc giống nhau; không bắt dòng SL = 0, khác màu/vật liệu hay khác sheet): báo khi trùng EN+VI+REMARKS mà khác giá, VÀ BẮT BUỘC báo HIGH khi 2 dòng cùng gốc tên thiết bị/vật tư chính (kể cả có bổ ngữ phía sau như "Switch" vs "Switch, control", "Socket outlet", "LAN outlet", "MCB"...) lệch đơn giá từ 5 lần trở lên (đặc biệt 10 lần như 410,000 vs 41,000). Nếu đầu vào có "[ROW:N]" dưới "--- Sheet: Tên Sheet ---", ghi location đúng dạng: Sheet "[Tên Sheet]" — Hàng [N] ([Mã/Mục]) của cả 2 dòng.

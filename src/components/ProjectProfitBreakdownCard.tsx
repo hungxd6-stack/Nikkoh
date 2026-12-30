@@ -123,7 +123,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
     }
     setFeedback({
       type: 'ok',
-      text: `Đã cập nhật VAT đầu ra HĐ CĐT sang ${rate}% và tính lại Doanh thu thuần & Lợi nhuận Ròng.`,
+      text: `Đã cập nhật VAT đầu ra HĐ CĐT sang ${rate}%. Doanh thu thuần giữ nguyên vì giá trị HĐ / Quyết toán đã là số trước VAT.`,
     });
   };
 
@@ -237,9 +237,9 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
             {!compact && (
               <p className="text-[11px] text-slate-300 mt-0.5">
                 {financials.isProfitFinalized
-                  ? 'Đã tất toán 100% công nợ PO & hoàn ứng công trường · Loại trừ toàn bộ VAT đầu ra/đầu vào'
+                  ? 'Đã tất toán 100% công nợ PO & hoàn ứng công trường · Doanh thu trước VAT · Thưởng team trừ trước TNDN'
                   : [
-                      'Đang tính đủ 100% chi phí cam kết (Thực chi + Công nợ PO + Tạm ứng CT)',
+                      'Đang tính đủ 100% chi phí cam kết (Thực chi + Công nợ PO + Tạm ứng CT) · Thưởng team trừ trước TNDN',
                       financials.hasPendingPoPayables
                         ? `Còn công nợ PO: ${formatVND(financials.group1PoProjectedPayable)}`
                         : null,
@@ -255,13 +255,13 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
           <span className="text-slate-300 font-mono-tabular">
-            HĐ / QT CĐT (gồm VAT):{' '}
+            HĐ / QT CĐT (chưa VAT):{' '}
             <strong className="text-white">{formatVND(financials.effectiveContractValue)}</strong>
           </span>
         </div>
       </div>
 
-      {/* 5-row transparent accounting breakdown */}
+      {/* Transparent accounting breakdown: revenue, cost, bonus, EBT, TNDN, net profit */}
       <div className="divide-y divide-slate-100 text-xs">
         {/* ROW 1: Doanh thu thuần (Chưa VAT đầu ra) */}
         <div
@@ -311,9 +311,9 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
               )}
             </div>
             <p className="text-[11px] text-slate-500 pl-7 font-mono-tabular">
-              = {formatVND(financials.effectiveContractValue)} ÷ (1 + {financials.clientVatRatePercent}%) · Loại trừ VAT đầu ra:{' '}
+              = Giá trị HĐ / Quyết toán CĐT đã lưu, trước VAT · VAT đầu ra {financials.clientVatRatePercent}%:{' '}
               <span className="text-slate-700 font-semibold">
-                -{formatVND(financials.outputVatAmount)}
+                {formatVND(financials.outputVatAmount)}
               </span>
             </p>
           </div>
@@ -511,9 +511,9 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
           )}
         </div>
 
-        {/* ROW 3: Lợi nhuận thuần trước thuế (EBT) */}
+        {/* ROW 3: Lợi nhuận trước thưởng team */}
         <div
-          data-testid={`${testIdPrefix}-row-ebt`}
+          data-testid={`${testIdPrefix}-row-profit-before-bonus`}
           className={`flex items-start justify-between gap-3 bg-slate-50/70 ${
             compact ? 'px-4 py-2.5' : 'px-4 py-3'
           }`}
@@ -524,10 +524,74 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
             </span>
             <div className="min-w-0">
               <p className="font-bold text-slate-900">
+                Lợi nhuận trước thưởng team
+              </p>
+              <p className="text-[11px] text-slate-500">
+                = Doanh thu thuần − Chi phí dự án chưa gồm thưởng. Căn cứ tính quỹ thưởng.
+              </p>
+            </div>
+          </div>
+          <p
+            data-testid={`${testIdPrefix}-profit-before-bonus`}
+            className={`text-sm font-extrabold font-mono-tabular shrink-0 whitespace-nowrap text-right ${
+              financials.profitBeforeBonus >= 0 ? 'text-slate-900' : 'text-rose-700'
+            }`}
+          >
+            {formatVND(financials.profitBeforeBonus)}
+          </p>
+        </div>
+
+        {/* ROW 4: Chi phí thưởng team */}
+        <div
+          data-testid={`${testIdPrefix}-row-team-bonus-cost`}
+          className={`flex items-start justify-between gap-3 ${
+            compact ? 'px-4 py-2.5' : 'px-4 py-3'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] shrink-0 mt-0.5">
+              4
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-slate-900">
+                Chi phí thưởng team
+              </p>
+              <p className="text-[11px] text-slate-500">
+                = Quỹ thưởng {formatVND(financials.teamBonusPoolAmount)}
+                {financials.teamBonusPenaltyAmount > 0
+                  ? ` − phạt ${formatVND(financials.teamBonusPenaltyAmount)}`
+                  : ''}
+                . TNCN khấu trừ khi chi, không thay thuế TNDN.
+              </p>
+            </div>
+          </div>
+          <p
+            data-testid={`${testIdPrefix}-team-bonus-cost`}
+            className="text-sm font-extrabold font-mono-tabular shrink-0 whitespace-nowrap text-right text-amber-800"
+          >
+            {financials.teamBonusCost > 0
+              ? `-${formatVND(financials.teamBonusCost)}`
+              : '0 ₫'}
+          </p>
+        </div>
+
+        {/* ROW 5: Lợi nhuận thuần trước thuế (EBT) */}
+        <div
+          data-testid={`${testIdPrefix}-row-ebt`}
+          className={`flex items-start justify-between gap-3 bg-slate-50/70 ${
+            compact ? 'px-4 py-2.5' : 'px-4 py-3'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200 text-slate-800 font-bold text-[10px] shrink-0 mt-0.5">
+              5
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-slate-900">
                 Lợi nhuận thuần trước thuế (EBT)
               </p>
               <p className="text-[11px] text-slate-500">
-                = Lợi nhuận gộp − Chi phí tài chính − Chi phí quản lý &amp; bán hàng
+                = Lợi nhuận trước thưởng − Chi phí thưởng team
               </p>
             </div>
           </div>
@@ -551,7 +615,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px] shrink-0">
-                4
+                6
               </span>
               <span className="font-bold text-slate-900">
                 Thuế TNDN tạm tính
@@ -661,7 +725,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
                   : 'bg-rose-600 text-white'
               }`}
             >
-              5
+              7
             </span>
             <div>
               <div className="flex flex-wrap items-center gap-2">

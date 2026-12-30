@@ -262,7 +262,7 @@ export function getUnifiedSettlementAddenda(
 }
 
 export interface ClientSettlementBreakdown {
-  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT + contractVariations nếu có) */
+  /** (1) Giá trị Hợp đồng gốc đã ký (Chưa VAT + contractVariations nếu có) */
   originalContractValue: number;
   /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (VNĐ) */
   actualOriginalContractValue: number;
@@ -557,9 +557,9 @@ export interface ProjectFinancialsSummary {
   // --- Lợi nhuận ròng chuẩn kế toán (Loại trừ VAT đầu ra/đầu vào & Sau thuế TNDN) ---
   /** Thuế suất VAT đầu ra của HĐ CĐT (%, mặc định 8%) */
   clientVatRatePercent: number;
-  /** Doanh thu thuần chưa VAT đầu ra = Math.round(effectiveContractValue / (1 + clientVatRatePercent/100)) */
+  /** Doanh thu thuần chưa VAT đầu ra = giá trị HĐ / Quyết toán CĐT đã lưu (số này vốn đã trước VAT) */
   netRevenue: number;
-  /** Thuế VAT đầu ra đã loại trừ = effectiveContractValue - netRevenue */
+  /** Thuế VAT đầu ra = Math.round(netRevenue * clientVatRatePercent / 100) */
   outputVatAmount: number;
 
   /** (1) Giá vốn thi công trực tiếp (Chưa VAT đầu vào) */
@@ -583,7 +583,18 @@ export interface ProjectFinancialsSummary {
 
   /** Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp (Chưa VAT) */
   grossProfit: number;
-  /** Lợi nhuận thuần trước thuế (EBT) = Lợi nhuận gộp - Chi phí tài chính - Chi phí quản lý & bán hàng */
+  /** Lợi nhuận trước thưởng team = Doanh thu thuần - chi phí dự án chưa gồm thưởng */
+  profitBeforeBonus: number;
+  /** Quỹ thưởng team trước phạt, tính trên lợi nhuận trước thưởng */
+  teamBonusPoolAmount: number;
+  teamBonusSchedulePenalty: number;
+  teamBonusBudgetPenalty: number;
+  teamBonusSettlementPenalty: number;
+  /** Tổng phạt trừ vào quỹ thưởng */
+  teamBonusPenaltyAmount: number;
+  /** Chi phí thưởng team được trừ trước TNDN = quỹ thưởng - phạt */
+  teamBonusCost: number;
+  /** Lợi nhuận thuần trước thuế (EBT) = lợi nhuận trước thưởng - chi phí thưởng team */
   profitBeforeTax: number;
   /** Tỷ lệ Thuế TNDN áp dụng (%, mặc định 17%) */
   corporateTaxRate: number;
@@ -596,7 +607,7 @@ export interface ProjectFinancialsSummary {
   effectiveTotalCost: number;
   /** Lợi nhuận ròng sau thuế có dấu (= netProfitAfterTax) */
   rawNetProfit: number;
-  /** Lợi nhuận ròng sau thuế không âm dùng để tính Quỹ thưởng (= Math.max(0, netProfitAfterTax)) */
+  /** Lợi nhuận ròng sau thuế không âm (= Math.max(0, netProfitAfterTax)) */
   netProfit: number;
   /** Tỷ suất lợi nhuận ròng sau thuế (%) = netProfitAfterTax / netRevenue * 100 */
   netProfitMargin: number;
@@ -615,13 +626,15 @@ const SYSTEM_SYNC_ACTOR = {
  * - Quỹ thưởng & Bảng Quyết Toán Chi Thưởng (`BonusFundsView.tsx`, `BonusSettlementPayoutCard.tsx`, `ProjectHandoverTab.tsx`)
  * - Tổng quan điều hành (`OverviewDashboard.tsx`, `kpi.ts`)
  *
- * Công thức Lợi nhuận Ròng chuẩn kế toán (Sau loại trừ VAT đầu ra/đầu vào & Sau Thuế TNDN):
- * 1. Doanh thu thuần (Chưa VAT) = Math.round(effectiveContractValue / (1 + clientVatRatePercent / 100))
+ * Công thức Lợi nhuận Ròng chuẩn kế toán (Doanh thu trước VAT, thưởng team là chi phí, sau Thuế TNDN):
+ * 1. Doanh thu thuần (Chưa VAT) = effectiveContractValue — giá trị HĐ / Quyết toán CĐT đã lưu là số trước VAT
  * 2. Chi phí thuần (Chưa VAT đầu vào) tách 3 nhóm: Giá vốn thi công trực tiếp, Chi phí tài chính, Chi phí quản lý & bán hàng
- * 3. Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp
- * 4. Lợi nhuận thuần trước thuế (EBT) = Lợi nhuận gộp - Chi phí tài chính - Chi phí quản lý & bán hàng
- * 5. Thuế TNDN tạm tính = EBT > 0 ? Math.round(EBT * corporateTaxRate / 100) : 0 (mặc định 17%)
- * 6. Lợi nhuận Ròng Sau Thuế = EBT - Thuế TNDN tạm tính
+ * 3. Lợi nhuận trước thưởng = Doanh thu thuần - chi phí dự án chưa gồm thưởng
+ * 4. Quỹ thưởng team tính trên lợi nhuận trước thưởng; chi phí thưởng = quỹ thưởng - phạt
+ * 5. Lợi nhuận thuần trước thuế (EBT) = Lợi nhuận trước thưởng - chi phí thưởng team
+ * 6. Thuế TNDN tạm tính = EBT > 0 ? Math.round(EBT * corporateTaxRate / 100) : 0 (mặc định 17%)
+ * 7. Lợi nhuận Ròng Sau Thuế = EBT - Thuế TNDN tạm tính
+ * TNCN của từng người được khấu trừ khi chi thưởng, không thay cho TNDN.
  */
 export function calculateProjectFinancials(
   project: Project,
@@ -637,11 +650,12 @@ export function calculateProjectFinancials(
   const clientVatRatePercent = getProjectClientVatRatePercent(project);
   const corporateTaxRate = getProjectCorporateTaxRatePercent(project);
 
-  const netRevenue =
+  // Giá trị HĐ / Quyết toán CĐT đã lưu là doanh thu trước VAT. Không chia lại cho (1 + VAT).
+  const netRevenue = effectiveContractValue;
+  const outputVatAmount =
     clientVatRatePercent > 0
-      ? Math.round(effectiveContractValue / (1 + clientVatRatePercent / 100))
-      : effectiveContractValue;
-  const outputVatAmount = Math.max(0, effectiveContractValue - netRevenue);
+      ? Math.max(0, Math.round(netRevenue * (clientVatRatePercent / 100)))
+      : 0;
 
   // --------------------------------------------------------------------------
   // BƯỚC 1: Đồng bộ toàn bộ Tạm ứng công trường (Nhóm 2) & lập danh sách loại trừ chống cộng đúp
@@ -908,12 +922,22 @@ export function calculateProjectFinancials(
 
   // 1. Lợi nhuận gộp = Doanh thu thuần (Chưa VAT) - Giá vốn thi công trực tiếp (Chưa VAT)
   const grossProfit = netRevenue - netDirectConstructionCost;
-  // 2. Lợi nhuận thuần trước thuế (EBT) = Lợi nhuận gộp - Chi phí tài chính - Chi phí quản lý & bán hàng
-  const profitBeforeTax = grossProfit - netFinancialCost - netManagementAndSalesCost;
-  // 3. Thuế TNDN tạm tính = EBT > 0 ? Math.round(EBT * corporateTaxRate / 100) : 0
+  // 2. Lợi nhuận trước thưởng = Lợi nhuận gộp - Chi phí tài chính - Chi phí quản lý & bán hàng
+  const profitBeforeBonus = grossProfit - netFinancialCost - netManagementAndSalesCost;
+  const bonusAccrual = computeTeamBonusAccrual(project, {
+    netRevenue,
+    profitBeforeBonus,
+    effectiveContractValue,
+    initialBudget,
+    actualCost: totalActualSpent,
+    isCompleted,
+  });
+  // 3. Thưởng team là chi phí dự án, trừ trước khi tính TNDN
+  const profitBeforeTax = profitBeforeBonus - bonusAccrual.teamBonusCost;
+  // 4. Thuế TNDN tạm tính = EBT > 0 ? Math.round(EBT * corporateTaxRate / 100) : 0
   const corporateTaxAmount =
     profitBeforeTax > 0 ? Math.round(profitBeforeTax * (corporateTaxRate / 100)) : 0;
-  // 4. Lợi nhuận Ròng Sau Thuế (Net Profit) = EBT - Thuế TNDN tạm tính
+  // 5. Lợi nhuận Ròng Sau Thuế (Net Profit) = EBT - Thuế TNDN tạm tính
   const netProfitAfterTax = profitBeforeTax - corporateTaxAmount;
 
   const rawNetProfit = netProfitAfterTax;
@@ -959,6 +983,13 @@ export function calculateProjectFinancials(
     inputVatDeducted,
     costBreakdownItems,
     grossProfit,
+    profitBeforeBonus,
+    teamBonusPoolAmount: bonusAccrual.teamBonusPoolAmount,
+    teamBonusSchedulePenalty: bonusAccrual.teamBonusSchedulePenalty,
+    teamBonusBudgetPenalty: bonusAccrual.teamBonusBudgetPenalty,
+    teamBonusSettlementPenalty: bonusAccrual.teamBonusSettlementPenalty,
+    teamBonusPenaltyAmount: bonusAccrual.teamBonusPenaltyAmount,
+    teamBonusCost: bonusAccrual.teamBonusCost,
     profitBeforeTax,
     corporateTaxRate,
     corporateTaxAmount,
@@ -983,12 +1014,15 @@ export interface RevenueBonusPoolResult {
  * Tính Quỹ thưởng khuyến khích theo % Doanh thu (quyền riêng của Giám đốc SUPER_ADMIN).
  * - Mặc định (enabled = false): bonusPoolAmount = 0 (không ghi đè cơ chế thưởng theo lợi nhuận).
  * - Khi enabled = true:
- *   + Căn cứ POST_VAT (mặc định): Doanh thu Quyết toán / Hợp đồng CĐT (Đã gồm VAT).
- *   + Căn cứ PRE_VAT: Quy đổi ngược Doanh thu trước VAT = Math.round(effectiveContractValue / (1 + vatRatePercent / 100)).
+ *   + Căn cứ PRE_VAT: Doanh thu Quyết toán / Hợp đồng CĐT đã lưu (số này vốn đã trước VAT).
+ *   + Căn cứ POST_VAT (mặc định): Doanh thu sau VAT = Math.round(effectiveContractValue * (1 + vatRatePercent / 100)).
  *   + Tổng Quỹ Thưởng Team = Math.round(revenueBaseAmount * (percent / 100)).
  */
 export function computeRevenueBonusPool(
-  project: Pick<Project, 'revenueBonusConfig' | 'contractValue' | 'contractVariations' | 'clientPaymentTerms'>,
+  project: Pick<
+    Project,
+    'revenueBonusConfig' | 'contractValue' | 'contractVariations' | 'clientPaymentTerms' | 'clientVatRatePercent'
+  >,
   effectiveContractValueOverride?: number
 ): RevenueBonusPoolResult {
   const effectiveContractValue =
@@ -1001,16 +1035,16 @@ export function computeRevenueBonusPool(
   const vatRatePercent =
     typeof cfg?.vatRatePercent === 'number' && Number.isFinite(cfg.vatRatePercent) && cfg.vatRatePercent >= 0
       ? Math.min(100, Math.round(cfg.vatRatePercent * 10) / 10)
-      : 10;
+      : getProjectClientVatRatePercent(project);
   const percent =
     typeof cfg?.percent === 'number' && Number.isFinite(cfg.percent) && cfg.percent >= 0
       ? Math.min(100, Math.round(cfg.percent * 100) / 100)
       : 0;
 
   const revenueBaseAmount =
-    basis === 'PRE_VAT'
-      ? Math.round(effectiveContractValue / (1 + vatRatePercent / 100))
-      : effectiveContractValue;
+    basis === 'PRE_VAT' || vatRatePercent <= 0
+      ? effectiveContractValue
+      : Math.round(effectiveContractValue * (1 + vatRatePercent / 100));
 
   if (!cfg?.enabled) {
     return {
@@ -1071,10 +1105,158 @@ export interface ProfitBasedBonusPoolResult {
   bonusPoolAmount: number;
 }
 
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function diffIsoDays(dateA: string, dateB: string): number {
+  const a = new Date(`${dateA}T00:00:00`).getTime();
+  const b = new Date(`${dateB}T00:00:00`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((a - b) / (1000 * 3600 * 24));
+}
+
+export interface TeamBonusAccrualResult {
+  teamBonusPoolAmount: number;
+  teamBonusSchedulePenalty: number;
+  teamBonusBudgetPenalty: number;
+  teamBonusSettlementPenalty: number;
+  teamBonusPenaltyAmount: number;
+  teamBonusCost: number;
+}
+
+/**
+ * Quỹ thưởng team tính trên lợi nhuận trước thưởng.
+ * Chi phí thưởng trừ trước TNDN = quỹ thưởng sau khi trừ phạt.
+ */
+export function computeTeamBonusAccrual(
+  project: Project,
+  input: {
+    netRevenue: number;
+    profitBeforeBonus: number;
+    effectiveContractValue: number;
+    initialBudget: number;
+    actualCost: number;
+    isCompleted: boolean;
+  }
+): TeamBonusAccrualResult {
+  const revenueBonus = computeRevenueBonusPool(project, input.effectiveContractValue);
+  const profitPool = computeProfitBasedBonusPool(
+    project,
+    input.netRevenue,
+    input.profitBeforeBonus
+  );
+  const teamBonusPoolAmount = revenueBonus.enabled
+    ? revenueBonus.bonusPoolAmount
+    : profitPool.bonusPoolAmount;
+
+  const taskEnds = (project.scheduleTasks ?? [])
+    .map((task) => task.actualEnd || task.plannedEnd)
+    .filter(Boolean)
+    .sort();
+  const maxTaskEnd = taskEnds.length > 0 ? taskEnds[taskEnds.length - 1] : '';
+  const currentExpectedEndDate =
+    project.completedDate ||
+    project.expectedCompletionDate ||
+    (maxTaskEnd && maxTaskEnd > project.endDate ? maxTaskEnd : project.endDate);
+
+  const scheduleDelayDays =
+    currentExpectedEndDate && project.endDate
+      ? Math.max(0, diffIsoDays(currentExpectedEndDate, project.endDate))
+      : 0;
+  const autoSchedulePenalty =
+    scheduleDelayDays > 0
+      ? Math.round(scheduleDelayDays * 0.001 * input.effectiveContractValue)
+      : 0;
+  const overBudgetAmount = Math.max(0, input.actualCost - input.initialBudget);
+  const autoBudgetPenalty = Math.round(overBudgetAmount);
+
+  const settlementDueDays = project.settlementDueDays ?? 30;
+  const settlementBaseDate =
+    project.completedDate || currentExpectedEndDate || project.endDate;
+  const settlementDueDate = addDaysToIsoDate(settlementBaseDate, settlementDueDays);
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const settlementRefDate =
+    project.settlementCompletedDate || (input.isCompleted ? todayStr : '');
+  const settlementDelayDays =
+    settlementRefDate && settlementDueDate
+      ? Math.max(0, diffIsoDays(settlementRefDate, settlementDueDate))
+      : 0;
+  const settlementDelayMonths =
+    settlementDelayDays > 0 ? Math.round((settlementDelayDays / 30) * 100) / 100 : 0;
+  const autoSettlementPenalty =
+    settlementDelayMonths > 0
+      ? Math.round(settlementDelayMonths * 0.01 * Math.max(0, input.profitBeforeBonus))
+      : 0;
+  const autoTotalPenalty = autoSchedulePenalty + autoBudgetPenalty + autoSettlementPenalty;
+
+  const overrideValue = project.penaltyAdjustment?.approvedAmount;
+  const isPenaltyOverridden =
+    typeof overrideValue === 'number' && Number.isFinite(overrideValue);
+  const effectiveTotalPenalty = isPenaltyOverridden
+    ? Math.max(0, Math.round(overrideValue))
+    : revenueBonus.enabled
+      ? 0
+      : autoTotalPenalty;
+
+  let teamBonusSchedulePenalty =
+    revenueBonus.enabled && !isPenaltyOverridden ? 0 : autoSchedulePenalty;
+  let teamBonusBudgetPenalty =
+    revenueBonus.enabled && !isPenaltyOverridden ? 0 : autoBudgetPenalty;
+  let teamBonusSettlementPenalty =
+    revenueBonus.enabled && !isPenaltyOverridden ? 0 : autoSettlementPenalty;
+
+  if (isPenaltyOverridden) {
+    if (effectiveTotalPenalty === 0) {
+      teamBonusSchedulePenalty = 0;
+      teamBonusBudgetPenalty = 0;
+      teamBonusSettlementPenalty = 0;
+    } else if (autoTotalPenalty === 0) {
+      teamBonusSchedulePenalty = effectiveTotalPenalty;
+      teamBonusBudgetPenalty = 0;
+      teamBonusSettlementPenalty = 0;
+    } else {
+      const ratio = effectiveTotalPenalty / autoTotalPenalty;
+      teamBonusSchedulePenalty = Math.min(
+        effectiveTotalPenalty,
+        Math.round(autoSchedulePenalty * ratio)
+      );
+      teamBonusBudgetPenalty = Math.min(
+        effectiveTotalPenalty - teamBonusSchedulePenalty,
+        Math.round(autoBudgetPenalty * ratio)
+      );
+      teamBonusSettlementPenalty = Math.max(
+        0,
+        effectiveTotalPenalty - teamBonusSchedulePenalty - teamBonusBudgetPenalty
+      );
+    }
+  }
+
+  const teamBonusPenaltyAmount = Math.min(
+    teamBonusPoolAmount,
+    Math.max(0, teamBonusSchedulePenalty + teamBonusBudgetPenalty + teamBonusSettlementPenalty)
+  );
+  const teamBonusCost = Math.max(0, teamBonusPoolAmount - teamBonusPenaltyAmount);
+
+  return {
+    teamBonusPoolAmount,
+    teamBonusSchedulePenalty,
+    teamBonusBudgetPenalty,
+    teamBonusSettlementPenalty,
+    teamBonusPenaltyAmount,
+    teamBonusCost,
+  };
+}
+
 /**
  * Tính Quỹ thưởng Team theo cấu hình động của Giám đốc (SUPER_ADMIN):
- * - Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%): mặc định 25% (có thể điều chỉnh).
- * - Khi Lợi nhuận Ròng > Ngưỡng mục tiêu: phần vượt ngưỡng chia theo tỷ lệ Team % / Công ty (100 - Team %) do Giám đốc đặt.
+ * - Căn cứ là lợi nhuận trước thưởng, chưa trừ TNDN.
+ * - Ngưỡng tỷ suất mục tiêu (%): mặc định 25% (có thể điều chỉnh).
+ * - Khi lợi nhuận trước thưởng > ngưỡng mục tiêu: phần vượt ngưỡng chia theo tỷ lệ Team % / Công ty do Giám đốc đặt.
  */
 export function computeProfitBasedBonusPool(
   project: Pick<

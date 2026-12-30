@@ -582,7 +582,7 @@ export interface ProjectBonusSummary {
   clientVatRatePercent: number;
   /** Doanh thu thuần chưa VAT đầu ra */
   netRevenue: number;
-  /** VAT đầu ra đã loại trừ */
+  /** VAT đầu ra tính trên doanh thu trước VAT */
   outputVatAmount: number;
   /** (1) Giá vốn thi công trực tiếp (Chưa VAT đầu vào) */
   netDirectConstructionCost: number;
@@ -596,7 +596,11 @@ export interface ProjectBonusSummary {
   inputVatDeducted: number;
   /** Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp */
   grossProfit: number;
-  /** Lợi nhuận thuần trước thuế (EBT) */
+  /** Lợi nhuận trước thưởng team, căn cứ tính quỹ thưởng */
+  profitBeforeBonus: number;
+  /** Chi phí thưởng team trừ trước TNDN = quỹ thưởng - phạt */
+  teamBonusCost: number;
+  /** Lợi nhuận thuần trước thuế (EBT) = lợi nhuận trước thưởng - chi phí thưởng */
   profitBeforeTax: number;
   /** Thuế suất TNDN (%, mặc định 17%) */
   corporateTaxRate: number;
@@ -693,6 +697,7 @@ export function calculateBonusDistribution(
   const rawNetProfit = financials.rawNetProfit;
   const netProfit = financials.netProfit;
   const netProfitMargin = financials.netProfitMargin;
+  const profitBeforeBonus = financials.profitBeforeBonus;
 
   const revenueBonus = computeRevenueBonusPool(project, effectiveContractValue);
   const isRevenueBonusOverride = revenueBonus.enabled;
@@ -700,7 +705,7 @@ export function calculateBonusDistribution(
   const dynamicProfitPool = computeProfitBasedBonusPool(
     project,
     financials.netRevenue,
-    rawNetProfit
+    profitBeforeBonus
   );
 
   const profitThresholdPercent = dynamicProfitPool.profitThresholdPercent;
@@ -723,12 +728,12 @@ export function calculateBonusDistribution(
     baseTeamBonusPool = revenueBonus.bonusPoolAmount;
     excessTeamBonusPool = 0;
     companyExcessShare = 0;
-    bonusPoolAmount = revenueBonus.bonusPoolAmount;
+    bonusPoolAmount = financials.teamBonusPoolAmount;
   } else {
     baseTeamBonusPool = dynamicProfitPool.baseTeamBonusPool;
     excessTeamBonusPool = dynamicProfitPool.excessTeamBonusPool;
     companyExcessShare = dynamicProfitPool.companyExcessShare;
-    bonusPoolAmount = dynamicProfitPool.bonusPoolAmount;
+    bonusPoolAmount = financials.teamBonusPoolAmount;
   }
 
   // Step 2 metrics
@@ -765,7 +770,9 @@ export function calculateBonusDistribution(
   const settlementDelayMonths =
     settlementDelayDays > 0 ? Math.round((settlementDelayDays / 30) * 100) / 100 : 0;
   const autoSettlementPenalty =
-    settlementDelayMonths > 0 ? Math.round(settlementDelayMonths * 0.01 * netProfit) : 0;
+    settlementDelayMonths > 0
+      ? Math.round(settlementDelayMonths * 0.01 * Math.max(0, profitBeforeBonus))
+      : 0;
 
   const autoTotalPenalty =
     autoSchedulePenalty + autoBudgetPenalty + autoSettlementPenalty;
@@ -773,43 +780,12 @@ export function calculateBonusDistribution(
   const overrideValue = project.penaltyAdjustment?.approvedAmount;
   const isPenaltyOverridden =
     typeof overrideValue === 'number' && Number.isFinite(overrideValue);
-  // Khi Giám đốc bật cơ chế thưởng khuyến khích theo % Doanh thu (dành cho dự án LN <= 0 / vượt dự toán),
-  // mặc định không áp dụng phạt vượt dự toán tự động để tránh trừ về 0 đ (trừ khi Giám đốc chủ động chốt phạt tay).
-  const effectiveTotalPenalty = isPenaltyOverridden
-    ? normalizeNonNegativeVnd(overrideValue)
-    : isRevenueBonusOverride
-    ? 0
-    : autoTotalPenalty;
-
-  let totalSchedulePenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSchedulePenalty;
-  let totalBudgetPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoBudgetPenalty;
-  let totalSettlementPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSettlementPenalty;
-
-  if (isPenaltyOverridden) {
-    if (effectiveTotalPenalty === 0) {
-      totalSchedulePenalty = 0;
-      totalBudgetPenalty = 0;
-      totalSettlementPenalty = 0;
-    } else if (autoTotalPenalty === 0) {
-      totalSchedulePenalty = effectiveTotalPenalty;
-      totalBudgetPenalty = 0;
-      totalSettlementPenalty = 0;
-    } else {
-      const ratio = effectiveTotalPenalty / autoTotalPenalty;
-      totalSchedulePenalty = Math.min(
-        effectiveTotalPenalty,
-        Math.round(autoSchedulePenalty * ratio)
-      );
-      totalBudgetPenalty = Math.min(
-        effectiveTotalPenalty - totalSchedulePenalty,
-        Math.round(autoBudgetPenalty * ratio)
-      );
-      totalSettlementPenalty = Math.max(
-        0,
-        effectiveTotalPenalty - totalSchedulePenalty - totalBudgetPenalty
-      );
-    }
-  }
+  // Dùng đúng số phạt đã trừ vào chi phí thưởng trên báo cáo lợi nhuận.
+  const totalSchedulePenalty = financials.teamBonusSchedulePenalty;
+  const totalBudgetPenalty = financials.teamBonusBudgetPenalty;
+  const totalSettlementPenalty = financials.teamBonusSettlementPenalty;
+  const effectiveTotalPenalty =
+    totalSchedulePenalty + totalBudgetPenalty + totalSettlementPenalty;
 
   const activeUserMap = getActiveUserMap(users);
   const verifiedTeamIds = getVerifiedProjectMemberIds(project, users);
@@ -1210,6 +1186,8 @@ export function calculateBonusDistribution(
     netEffectiveTotalCost: financials.netEffectiveTotalCost,
     inputVatDeducted: financials.inputVatDeducted,
     grossProfit: financials.grossProfit,
+    profitBeforeBonus: financials.profitBeforeBonus,
+    teamBonusCost: financials.teamBonusCost,
     profitBeforeTax: financials.profitBeforeTax,
     corporateTaxRate: financials.corporateTaxRate,
     corporateTaxAmount: financials.corporateTaxAmount,

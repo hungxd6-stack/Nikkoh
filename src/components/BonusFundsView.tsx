@@ -699,7 +699,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                               project={project}
                               currentUser={currentUser}
                               effectiveContractValue={financials.effectiveContractValue}
-                              rawNetProfit={financials.rawNetProfit}
+                              profitBeforeBonus={financials.profitBeforeBonus}
                               compact
                               onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
                             />

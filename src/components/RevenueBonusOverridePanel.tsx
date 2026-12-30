@@ -15,7 +15,7 @@ export interface RevenueBonusOverridePanelProps {
   project: Project;
   currentUser: UserAccount;
   effectiveContractValue: number;
-  rawNetProfit: number;
+  profitBeforeBonus: number;
   compact?: boolean;
   onUpdateRevenueBonusConfig?: (
     projectId: string,
@@ -26,14 +26,14 @@ export interface RevenueBonusOverridePanelProps {
 /**
  * Khung tùy chọn Cơ chế Thưởng Khuyến Khích Theo % Doanh Thu dành RIÊNG cho Giám đốc (SUPER_ADMIN).
  * - Tuyệt đối ẩn hoàn toàn với PM, GĐDA, Kế toán, Giám sát, Purchasing, QS và Đối tác.
- * - Tự động mở sẵn khi Lợi nhuận ròng thực tế <= 0 hoặc khi đã bật cơ chế thưởng theo % Doanh thu.
+ * - Tự động mở sẵn khi Lợi nhuận trước thưởng <= 0 hoặc khi đã bật cơ chế thưởng theo % Doanh thu.
  * - Khi dự án có lãi (LN > 0) và chưa bật, hiển thị gọn dạng thanh thu gọn để Giám đốc mở khi cần áp dụng đặc biệt.
  */
 export const RevenueBonusOverridePanel: React.FC<RevenueBonusOverridePanelProps> = ({
   project,
   currentUser,
   effectiveContractValue,
-  rawNetProfit,
+  profitBeforeBonus,
   compact = false,
   onUpdateRevenueBonusConfig,
 }) => {
@@ -44,7 +44,7 @@ export const RevenueBonusOverridePanel: React.FC<RevenueBonusOverridePanelProps>
 
   const isPaid = project.bonusSettlement?.status === 'PAID';
   const stored = project.revenueBonusConfig;
-  const isLossOrBreakEven = rawNetProfit <= 0;
+  const isLossOrBreakEven = profitBeforeBonus <= 0;
 
   const [enabled, setEnabled] = useState<boolean>(Boolean(stored?.enabled));
   const [percentText, setPercentText] = useState<string>(
@@ -249,7 +249,7 @@ export const RevenueBonusOverridePanel: React.FC<RevenueBonusOverridePanelProps>
             <p className="text-[11px] text-rose-800 flex items-center gap-1">
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Lợi nhuận ròng thực tế ≤ 0 đ ({formatVND(rawNetProfit)}) — Quỹ thưởng mặc định ={' '}
+                Lợi nhuận trước thưởng ≤ 0 đ ({formatVND(profitBeforeBonus)}) — Quỹ thưởng mặc định ={' '}
                 <strong>0 ₫</strong>. Giám đốc có thể bật thưởng theo % Doanh thu cho team bên dưới.
               </span>
             </p>
@@ -379,8 +379,8 @@ export const RevenueBonusOverridePanel: React.FC<RevenueBonusOverridePanelProps>
                   <option value="POST_VAT">Doanh thu Quyết toán CĐT (Sau VAT)</option>
                   <option value="PRE_VAT">Doanh thu trước VAT</option>
                 </select>
-                {basis === 'PRE_VAT' && (
-                  <div className="relative w-20 shrink-0" title="Thuế suất VAT quy đổi ngược">
+                {basis === 'POST_VAT' && (
+                  <div className="relative w-20 shrink-0" title="Thuế suất VAT để quy đổi doanh thu trước VAT sang sau VAT">
                     <input
                       data-testid={`revenue-bonus-vat-input-${project.id}`}
                       type="number"
@@ -426,8 +426,8 @@ export const RevenueBonusOverridePanel: React.FC<RevenueBonusOverridePanelProps>
             <span>
               = {formatVND(preview.revenueBaseAmount)} (
               {basis === 'PRE_VAT'
-                ? `Doanh thu trước VAT ${parsedVat}%`
-                : 'Doanh thu Quyết toán CĐT sau VAT'}
+                ? 'Doanh thu Quyết toán CĐT trước VAT'
+                : `Doanh thu sau VAT ${parsedVat}%`}
               ) × <strong>{parsedPercent}%</strong> ={' '}
               <strong className="text-amber-900">{formatVND(preview.bonusPoolAmount)}</strong>
             </span>

@@ -720,7 +720,7 @@ export function resolveClientPaymentExpectedDates(
 }
 
 export interface ClientPaymentScheduleSummary {
-  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT) — căn cứ duy nhất tính Tạm ứng lần 1 & Thanh toán lần 2 */
+  /** (1) Giá trị Hợp đồng gốc đã ký (Chưa VAT) — căn cứ duy nhất tính Tạm ứng lần 1 & Thanh toán lần 2 */
   originalContractValue: number;
   /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (VNĐ) */
   actualOriginalContractValue: number;
