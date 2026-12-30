@@ -581,7 +581,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               <NikkohLogo variant="dark" size="sm" customLogoUrl={companyLogoUrl} />
               <div className="text-[10.5px] leading-snug">
                 <p className="font-extrabold text-slate-900 uppercase">
-                  CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
+                  CÔNG TY CỔ PHẦN XÂY DỰNG & THƯƠNG MẠI NIKKOH
                 </p>
                 <p className="text-slate-700">
                   Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội

@@ -67,6 +67,10 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
 
   const summary = calculateBonusDistribution(project, users);
   const personal = getPersonalBonusForUser(summary, project, currentUser);
+  const profitBeforeBonusMargin =
+    summary.netRevenue > 0
+      ? Math.round((summary.profitBeforeBonus / summary.netRevenue) * 1000) / 10
+      : 0;
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isBonusUnlocked = isProjectBonusSettled(project);
   const roleDisplay = getRoleLabel(currentUser.role);
@@ -241,16 +245,16 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
               className={`px-3 py-2 rounded-lg border text-xs ${
                 summary.isExceedingStandard
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : summary.netProfitMargin >= 15
+                  : profitBeforeBonusMargin >= summary.profitThresholdPercent
                   ? 'bg-amber-50 border-amber-200 text-amber-900'
                   : 'bg-red-50 border-red-200 text-red-800'
               }`}
             >
-              <p className="text-[11px] opacity-80">Lợi nhuận</p>
+              <p className="text-[11px] opacity-80">LN trước thưởng</p>
               <p className="font-bold mt-0.5 font-mono-tabular">
                 {summary.isExceedingStandard
-                  ? `Đạt ${summary.netProfitMargin}% - Vượt chuẩn ${summary.excessProfitPercent}%`
-                  : `Đạt ${summary.netProfitMargin}%`}
+                  ? `Đạt ${profitBeforeBonusMargin}% - Vượt chuẩn ${summary.excessProfitPercent}%`
+                  : `Đạt ${profitBeforeBonusMargin}% / ${summary.profitThresholdPercent}%`}
               </p>
             </div>
           </div>

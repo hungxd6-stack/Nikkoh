@@ -74,6 +74,7 @@ import {
   type BankReceiptLedgerRecord,
 } from '../../features/bank-receipt-import/receiptReconciler';
 import { calculateProjectFinancials } from '../../utils/calculations';
+import { COMPANY_LEGAL_NAME } from '../../utils/companyInfo';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canApproveSiteAdvance,
@@ -2770,7 +2771,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       `Số: ${liquidationNo}`,
       `Hôm nay, ngày ${formatDateVN(liquidationDate)}, tại ${liquidationLocation}, chúng tôi gồm có:`,
       '',
-      'BÊN A (BÊN GIAO THẦU / BÊN MUA): CÔNG TY TNHH NIKKOH VIỆT NAM',
+      `BÊN A (BÊN GIAO THẦU / BÊN MUA): ${COMPANY_LEGAL_NAME}`,
       `Dự án: ${project.name} (${project.code})`,
       '',
       `BÊN B (BÊN NHẬN THẦU / NHÀ CUNG CẤP): ${targetPo.partnerName}`,

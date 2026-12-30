@@ -13,6 +13,7 @@ import {
   suggestContractNumber,
 } from '../../utils/purchaseOrders';
 import { NikkohLogo } from '../NikkohLogo';
+import { COMPANY_LEGAL_NAME } from '../../utils/companyInfo';
 
 interface HdgktgContractTemplateProps {
   project: Project;
@@ -184,7 +185,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5 w-[28%]">Tên đơn vị</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">
-                CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
+                {COMPANY_LEGAL_NAME}
               </td>
             </tr>
             <tr>

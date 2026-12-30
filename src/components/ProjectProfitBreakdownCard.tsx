@@ -215,7 +215,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
           <Calculator className="w-4 h-4 text-emerald-400 shrink-0" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h5 className="text-xs font-bold uppercase tracking-wider text-white">
+              <h5 className="text-sm font-bold text-white leading-snug">
                 Chiết tính Lợi nhuận Ròng (Chưa VAT &amp; Sau Thuế TNDN)
               </h5>
               {financials.isProfitFinalized ? (
@@ -332,7 +332,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
           data-testid={`${testIdPrefix}-row-net-cost`}
           className={`space-y-2.5 ${compact ? 'px-4 py-2.5' : 'px-4 py-3'}`}
         >
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px] shrink-0">
@@ -544,7 +544,7 @@ export const ProjectProfitBreakdownCard: React.FC<ProjectProfitBreakdownCardProp
         {/* ROW 4: Chi phí thưởng team */}
         <div
           data-testid={`${testIdPrefix}-row-team-bonus-cost`}
-          className={`flex items-start justify-between gap-3 ${
+          className={`flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
             compact ? 'px-4 py-2.5' : 'px-4 py-3'
           }`}
         >

@@ -28,6 +28,7 @@ import { resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { updateDuAnDirect } from '../../services/nikkohStore';
 import { extractCccdFromImages } from '../../services/cccdOcrService';
+import { listPoVaultDocs } from '../../utils/projectProgress';
 
 import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
 
@@ -275,6 +276,14 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       }
     } catch {
       // ignore storage error
+    }
+    for (const po of project.purchaseOrders ?? []) {
+      const unified = listPoVaultDocs(project, po.id) as StoredPoDocItem[];
+      if (unified.length === 0) continue;
+      const existing = merged[po.id] ?? [];
+      const seen = new Set(existing.map((d) => `${d.category}|${d.fileName}|${d.fileUrl}`));
+      const extra = unified.filter((d) => !seen.has(`${d.category}|${d.fileName}|${d.fileUrl}`));
+      if (extra.length > 0) merged[po.id] = [...existing, ...extra];
     }
     return merged;
   };
@@ -566,7 +575,8 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         TL: poDocs.filter((d) => d.category === 'LIQUIDATION_OTHER'),
       };
       const missingRequiredDocs =
-        grossTotal > 5_000_000 && docs.HD.length === 0 && !po.skipContract;
+        (grossTotal > 5_000_000 && docs.HD.length === 0 && !po.skipContract) ||
+        (paidAmount > 0 && docs.NT.length === 0);
 
       // Duy nhất 1 nút việc tiếp theo
       const unpaidInstIdx = (po.installments ?? []).findIndex((i) => !i.isPaid);
@@ -591,6 +601,11 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         needsAction = true;
         nextActionLabel = '🚀 Gửi duyệt PO';
         nextActionBtnClass = 'bg-slate-900 hover:bg-slate-800 text-white';
+        nextActionMode = 'EDIT_PO';
+      } else if (remainingAmount <= 0 && docs.NT.length === 0) {
+        needsAction = true;
+        nextActionLabel = 'Tải biên bản NT';
+        nextActionBtnClass = 'bg-amber-600 hover:bg-amber-700 text-white';
         nextActionMode = 'EDIT_PO';
       } else if (remainingAmount <= 0 && docs.TL.length === 0) {
         needsAction = true;
@@ -1185,7 +1200,15 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 );
               })}
             </div>
-            <p className="text-[10px] text-slate-400 truncate">Kéo thả file vào ô</p>
+            <p className="text-[10px] text-slate-500 truncate">
+              {metric.docs.HD.length > 0 ? 'HĐ đủ' : 'Thiếu HĐ'}
+              {' · '}
+              {metric.docs.PLHD.length > 0 ? 'PL đủ' : 'PL —'}
+              {' · '}
+              {metric.docs.NT.length > 0 ? 'NT đủ' : 'Thiếu NT'}
+              {' · '}
+              {metric.docs.TL.length > 0 ? 'TL đủ' : 'Thiếu TL'}
+            </p>
           </div>
         )}
       </div>
@@ -1572,7 +1595,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       Đã chi / Còn lại
                     </th>
                     <th className="py-2.5 px-3 border-r border-slate-200 w-[16%]">
-                      Hồ sơ đính kèm
+                      Hồ sơ đủ / thiếu
                     </th>
                     <th className="py-2.5 px-3 text-right w-[14%]">
                       {isExecutiveMode

@@ -6,15 +6,64 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
+  html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
   }
 
   h1, h2, h3, h4 {
     text-wrap: balance;
+  }
+
+  img,
+  video,
+  canvas,
+  svg {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .nikkoh-phone-rail {
+    left: 0.5rem;
+    right: 0.5rem;
+    top: auto;
+    bottom: calc(0.5rem + env(safe-area-inset-bottom));
+    transform: none;
+    flex-direction: row;
+    justify-content: flex-start;
+    overflow-x: auto;
+    max-width: calc(100vw - 1rem);
+  }
+
+  .nikkoh-phone-rail button {
+    min-width: 64px;
+    min-height: 52px;
+  }
+
+  .nikkoh-phone-rail button span {
+    max-width: 72px;
+    font-size: 10px;
+    white-space: normal;
+    line-height: 1.15;
+    text-align: center;
   }
 }
 

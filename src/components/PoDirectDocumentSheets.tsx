@@ -41,6 +41,7 @@ import {
   isPoSubmittedForApproval,
   resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
+import { COMPANY_LEGAL_NAME } from '../utils/companyInfo';
 import {
   calculateLockedPoTaxBreakdown,
   normalizePoTaxRatePercent,
@@ -879,7 +880,7 @@ export const EditablePoA4Sheet: React.FC<EditablePoA4SheetProps> = ({
               <NikkohLogo variant="dark" size="sm" layout="inline" customLogoUrl={companyLogoUrl} />
               <div className="text-[11px] leading-snug">
                 <p className="font-bold text-[13px] tracking-wide uppercase">
-                  CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
+                  {COMPANY_LEGAL_NAME}
                 </p>
                 <p>Tầng 1, Tòa nhà Newtech, Số 125 Hoàng Văn Thái, Phường Phương Liệt, Hà Nội</p>
                 <p>MST: 0107745076 · ĐT: 0936056339 · Email: nikkohvn@gmail.com</p>

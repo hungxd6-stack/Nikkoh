@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { DailyProgressReport, Project, RoleId, ScheduleTask, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, getRoleShortLabel } from '../../utils/formatters';
+import { isProjectExecutionLocked } from '../../utils/projectProgress';
 import {
   addDaysToDateStr,
   evaluateScheduleTaskProgress,
@@ -805,8 +806,10 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   });
 
   const isPartner = isExternalPartner(currentUser);
+  const isProjectClosed = isProjectExecutionLocked(project);
   const canUpdateProgress =
     !isPartner &&
+    !isProjectClosed &&
     (currentUser.role === 'SUPER_ADMIN' ||
       currentUser.role === 'PROJECT_DIRECTOR' ||
       currentUser.role === 'PM' ||

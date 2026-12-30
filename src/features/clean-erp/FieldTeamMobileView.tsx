@@ -56,6 +56,10 @@ import { CreateThreeFlowExpensePayload } from '../../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { updateDuAnDirect } from '../../services/nikkohStore';
 import { ProjectScheduleTab } from '../../components/tabs/ProjectScheduleTab';
+import {
+  isProjectExecutionLocked,
+  resolveProjectProgressPercent,
+} from '../../utils/projectProgress';
 import type { SiteIssueCardShared } from './ExecutiveRadarHeader';
 
 type SiteIssueCategoryKey =
@@ -517,6 +521,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   onAddExpense,
 }) => {
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
+  const isProjectClosed = isProjectExecutionLocked(project);
   const todayStr = getLocalDateStr();
 
   // Shared site issues state (live synced with ExecutiveRadarHeader & ProjectScheduleTab)
@@ -551,17 +556,14 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         plannedPct = Math.max(0, Math.min(100, Math.round(((n - s) / (e - s)) * 100)));
       }
     }
-    const defaultActual =
-      variance.avgActualProgress > 0
-        ? variance.avgActualProgress
-        : Math.max(0, Math.min(100, plannedPct));
+    const defaultActual = resolveProjectProgressPercent(project);
     return {
       plannedPct: Math.round(plannedPct),
       actualPct: Math.round(defaultActual),
       latestReport,
       recentReports: reports.slice(0, 4),
     };
-  }, [project.scheduleTasks, project.dailyReports, project.startDate, project.endDate, todayStr]);
+  }, [project, todayStr]);
 
   // ============================================================================
   // SUPERVISOR STATE (3 VERTICAL TOUCH CARDS — ZERO FINANCIAL FIGURES)
@@ -804,6 +806,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
   const handleSubmitSupervisorReport = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isProjectClosed) {
+      setSupReportMsg({ type: 'err', text: 'Dự án đã hoàn thành nên không gửi thêm báo cáo ngày.' });
+      return;
+    }
     if (!supTodayWork.trim()) {
       setSupReportMsg({ type: 'err', text: 'Vui lòng nhập nội dung công việc hôm nay đã làm.' });
       return;
@@ -863,6 +869,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   };
 
   const handleSubmitQuickIssue = async () => {
+    if (isProjectClosed) {
+      setSupReportMsg({ type: 'err', text: 'Dự án đã hoàn thành nên không báo thêm vướng mắc thi công.' });
+      return;
+    }
     if (!selectedIssueCat) return;
     const catObj = SITE_ISSUE_CATEGORIES.find((c) => c.key === selectedIssueCat);
     if (!catObj) return;
@@ -911,6 +921,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
   const handleSubmitFieldRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isProjectClosed) {
+      setReqMsg({ type: 'err', text: 'Dự án đã hoàn thành nên không gửi thêm yêu cầu vật tư / tổ thợ.' });
+      return;
+    }
     const validItems = reqLineItems.filter((it) => it.name.trim());
     if (!reqPartnerName.trim() || validItems.length === 0) {
       setReqMsg({
@@ -989,6 +1003,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
   const handleCreateAdvanceRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isProjectClosed) {
+      setAdvMsg({ type: 'err', text: 'Dự án đã hoàn thành nên không xin thêm tạm ứng công trường.' });
+      return;
+    }
     const amountNum = Number(advAmount.replace(/[^\d]/g, '')) || 0;
     if (!advDesc.trim() || amountNum <= 0) {
       setAdvMsg({ type: 'err', text: 'Vui lòng nhập nội dung chi và số tiền tạm ứng hợp lệ.' });
@@ -1214,6 +1232,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   );
 
   const handlePmApproveFieldProposal = async (proposalId: string) => {
+    if (isProjectClosed) {
+      setPmFeedback({ type: 'err', text: 'Dự án đã hoàn thành nên không duyệt thêm đề xuất hiện trường.' });
+      return;
+    }
     if (!onReviewFieldPoProposalByPm) return;
     setPmBusyKey(`prop-${proposalId}`);
     setPmFeedback(null);
@@ -1359,6 +1381,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
   const handlePmSubmitOutsideExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isProjectClosed) {
+      setPmFeedback({ type: 'err', text: 'Dự án đã hoàn thành nên không gửi thêm đề xuất chi ngoài.' });
+      return;
+    }
     const amountNum = Number(pmExpAmount.replace(/[^\d]/g, '')) || 0;
     if (!pmExpDesc.trim() || amountNum <= 0) {
       setPmFeedback({ type: 'err', text: 'Vui lòng nhập nội dung và số tiền khoản chi ngoài.' });
@@ -1503,7 +1529,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     return (
       <div className="space-y-2.5 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-dashed border-blue-500 bg-blue-50/70 hover:bg-blue-100 text-blue-800 text-xs font-bold cursor-pointer transition-colors">
+          <label className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-lg border border-dashed border-blue-500 bg-blue-50/70 hover:bg-blue-100 text-blue-800 text-sm font-bold cursor-pointer transition-colors text-center">
             {isUploading ? (
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             ) : (
@@ -1680,21 +1706,27 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
     return (
       <div
         data-testid="clean-supervisor-mobile-view"
-        className="max-w-2xl mx-auto space-y-4 pb-8"
+        className="w-full max-w-2xl mx-auto space-y-4 pb-28 md:pb-8"
       >
+        {isProjectClosed && (
+          <div className="rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+            Dự án đã hoàn thành / bàn giao. Báo cáo ngày, đề xuất vật tư và tạm ứng đã khóa.
+            Chỉ còn tải biên bản nghiệm thu nếu hồ sơ còn thiếu.
+          </div>
+        )}
         {/* KHỐI 1: BÁO CÁO CÔNG TRƯỜNG CUỐI NGÀY (30 GIÂY) */}
         <section
           data-testid="supervisor-card-daily-report"
           className="rounded-xl border border-slate-200 bg-white overflow-hidden"
         >
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
             <div className="flex items-center gap-2 min-w-0">
               <Calendar className="w-5 h-5 text-blue-700 shrink-0" />
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-slate-900">
+                <h2 className="text-base font-bold text-slate-900 leading-snug">
                   1. Báo cáo Công trường Cuối ngày (30 giây)
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-sm text-slate-500">
                   Hôm nay {formatDateVN(todayStr)} · Kế hoạch {scheduleSummary.plannedPct}%
                 </p>
               </div>
@@ -1708,7 +1740,17 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
             </span>
           </div>
 
-          <form onSubmit={handleSubmitSupervisorReport} className="p-4 space-y-4">
+          <form
+            onSubmit={(e) => {
+              if (isProjectClosed) {
+                e.preventDefault();
+                return;
+              }
+              void handleSubmitSupervisorReport(e);
+            }}
+            className="p-4 space-y-4"
+          >
+            <fieldset disabled={isProjectClosed} className="space-y-4 disabled:opacity-70">
             {/* Thanh kéo % tiến độ thực tế */}
             <div
               className={`rounded-lg border p-3.5 space-y-2 ${
@@ -1717,7 +1759,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   : 'border-slate-200 bg-slate-50/60'
               }`}
             >
-              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-bold">
                 <span className="text-slate-800">Tiến độ thực tế hiện trường</span>
                 <span
                   className={`tabular-nums ${
@@ -1750,7 +1792,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
             {/* Hôm nay đã làm gì */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-800">
+              <label className="block text-sm font-bold text-slate-800">
                 Hôm nay đã làm được gì?
               </label>
               <textarea
@@ -1758,7 +1800,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 value={supTodayWork}
                 onChange={(e) => setSupTodayWork(e.target.value)}
                 placeholder="Ghi ngắn gọn hạng mục đã thi công xong hôm nay..."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                className="w-full min-h-[96px] rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
 
@@ -1889,7 +1931,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   />
                   <button
                     type="button"
-                    disabled={issueBusy}
+                    disabled={issueBusy || isProjectClosed}
                     onClick={() => void handleSubmitQuickIssue()}
                     className="w-full min-h-[44px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
@@ -1914,12 +1956,13 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
             <button
               type="submit"
-              disabled={supReportBusy}
+              disabled={supReportBusy || isProjectClosed}
               className="w-full min-h-[48px] rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
             >
               {supReportBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               <span>Gửi Báo cáo Công trường</span>
             </button>
+            </fieldset>
           </form>
 
           {openSiteIssues.length > 0 && (
@@ -1962,6 +2005,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
           </div>
 
           <form onSubmit={handleSubmitFieldRequest} className="p-4 space-y-3">
+            <fieldset disabled={isProjectClosed} className="space-y-3 disabled:opacity-70">
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -2019,8 +2063,8 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
             {/* Danh sách chi tiết từng vật tư / hạng mục */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-xs font-bold text-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="block text-sm font-bold text-slate-800">
                   Danh sách chi tiết vật tư / hạng mục ({reqLineItems.length})
                 </label>
                 <button
@@ -2038,7 +2082,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                       },
                     ])
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-600 bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1 min-h-[40px] px-2.5 py-1.5 rounded-md border border-blue-600 bg-blue-50 hover:bg-blue-100 text-blue-800 text-sm font-bold cursor-pointer shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Thêm dòng vật tư</span>
@@ -2096,7 +2140,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                         className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-blue-600"
                       />
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         type="text"
                         value={row.quantity}
@@ -2229,12 +2273,13 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
             <button
               type="submit"
-              disabled={reqBusy}
+              disabled={reqBusy || isProjectClosed}
               className="w-full min-h-[48px] rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
             >
               {reqBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
               <span>Gửi yêu cầu lên PM duyệt</span>
             </button>
+            </fieldset>
           </form>
 
           {myFieldRequests.length > 0 && (
@@ -2288,6 +2333,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
           </div>
 
           <form onSubmit={handleCreateAdvanceRequest} className="p-4 space-y-3">
+            <fieldset disabled={isProjectClosed} className="space-y-3 disabled:opacity-70">
             <div className="space-y-1.5">
               <label className="block text-xs font-bold text-slate-800">
                 Nội dung cần tạm ứng công trường
@@ -2342,12 +2388,13 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
             <button
               type="submit"
-              disabled={advBusy}
+              disabled={advBusy || isProjectClosed}
               className="w-full min-h-[48px] rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
             >
               {advBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wallet className="w-4 h-4" />}
               <span>Gửi đề nghị tạm ứng</span>
             </button>
+            </fieldset>
           </form>
 
           {/* Danh sách tạm ứng của Giám sát + nút chụp ảnh hóa đơn hoàn ứng */}
@@ -2479,7 +2526,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
           data-testid="supervisor-card-acceptance-upload"
           className="rounded-xl border border-slate-200 bg-white overflow-hidden"
         >
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
             <div className="flex items-center gap-2 min-w-0">
               <ClipboardCheck className="w-5 h-5 text-emerald-700 shrink-0" />
               <div className="min-w-0">
@@ -2557,13 +2604,18 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
   // (STRICTLY HIDES PROFIT, BONUS, CLIENT CASHFLOW, ACCOUNTING LEDGER, PURCHASING DOC ALERTS)
   // ============================================================================
   return (
-    <div data-testid="clean-pm-workspace" className="space-y-4">
+    <div data-testid="clean-pm-workspace" className="space-y-4 pb-28 md:pb-4">
+      {isProjectClosed && (
+        <div className="rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+          Dự án đã hoàn thành / bàn giao. PM chỉ còn xác nhận biên bản nghiệm thu còn thiếu và theo dõi hồ sơ đóng gói.
+        </div>
+      )}
       {/* 3-Area Flat Navigation Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex items-center gap-2 overflow-x-auto">
+      <div className="bg-white rounded-xl border border-slate-200 p-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
         <button
           type="button"
           onClick={() => setPmArea('actions')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
             pmArea === 'actions'
               ? 'bg-slate-900 text-white'
               : 'text-slate-700 hover:bg-slate-100'
@@ -2574,7 +2626,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         <button
           type="button"
           onClick={() => setPmArea('schedule')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
             pmArea === 'schedule'
               ? 'bg-slate-900 text-white'
               : 'text-slate-700 hover:bg-slate-100'
@@ -2585,7 +2637,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         <button
           type="button"
           onClick={() => setPmArea('outsideExpenses')}
-          className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+          className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
             pmArea === 'outsideExpenses'
               ? 'bg-slate-900 text-white'
               : 'text-slate-700 hover:bg-slate-100'
@@ -2622,7 +2674,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         <div className="space-y-4">
           {/* 1A. Yêu cầu Vật tư / Nhân công thực tế từ Giám sát công trường */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <div className="flex items-center gap-2">
                 <Wrench className="w-4 h-4 text-blue-700" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -2677,7 +2729,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || isProjectClosed}
                             onClick={() => void handlePmApproveFieldProposal(prop.id)}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
                           >
@@ -2699,9 +2751,22 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Bảng danh sách chi tiết từng vật tư / hạng mục */}
-                      <div className="rounded-lg border border-slate-200 overflow-x-auto">
-                        <table className="w-full min-w-[560px] border-collapse text-xs">
+                      <div className="md:hidden rounded-lg border border-slate-200 divide-y divide-slate-200">
+                        {details.items.map((item) => (
+                          <div key={`m-${item.id}`} className="p-3 space-y-1">
+                            <p className="text-sm font-bold text-slate-900 break-words">{item.name}</p>
+                            <p className="text-sm text-slate-700 break-words">
+                              {item.quantity || '—'} {item.unit || ''}
+                              {item.spec ? ` · ${item.spec}` : ''}
+                            </p>
+                            {item.note ? (
+                              <p className="text-sm text-slate-600 break-words">{item.note}</p>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="hidden md:block rounded-lg border border-slate-200 overflow-x-auto">
+                        <table className="w-full min-w-[560px] border-collapse text-sm">
                           <thead>
                             <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
                               <th className="w-[30%] px-3 py-2 font-bold">Tên vật tư / Hạng mục</th>
@@ -2805,7 +2870,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
           {/* 1B. Vướng mắc hiện trường đang treo */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-rose-600" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -2852,7 +2917,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
           {/* 1C. Xác nhận Nghiệm thu Khối lượng */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <div className="flex items-center gap-2">
                 <ClipboardCheck className="w-4 h-4 text-emerald-700" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -3049,12 +3114,18 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
               </h3>
             </div>
             <div className="p-4 space-y-3">
+              {isProjectClosed && (
+                <p className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  Dự án đã hoàn thành / bàn giao. Không lập thêm đề xuất chi ngoài.
+                </p>
+              )}
               <div className="space-y-1">
                 <label className="block text-xs font-bold text-slate-800">Nhóm chi phí</label>
                 <select
                   value={pmExpCat}
+                  disabled={isProjectClosed}
                   onChange={(e) => setPmExpCat(e.target.value as ExpenseCategory)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 disabled:bg-slate-100"
                 >
                   {PM_EXPENSE_CATEGORIES.map((c) => (
                     <option key={c} value={c}>
@@ -3069,9 +3140,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 <textarea
                   rows={2}
                   value={pmExpDesc}
+                  disabled={isProjectClosed}
                   onChange={(e) => setPmExpDesc(e.target.value)}
                   placeholder="VD: Phí gửi xe / thang hàng BQL tòa nhà, tiếp khách BQL..."
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
                 />
               </div>
 
@@ -3082,9 +3154,10 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                     type="text"
                     inputMode="numeric"
                     value={pmExpAmount}
+                    disabled={isProjectClosed}
                     onChange={(e) => setPmExpAmount(e.target.value)}
                     placeholder="VD: 1500000"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 tabular-nums"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 tabular-nums disabled:bg-slate-100"
                   />
                 </div>
                 <div className="space-y-1">
@@ -3092,8 +3165,9 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   <input
                     type="date"
                     value={pmExpDate}
+                    disabled={isProjectClosed}
                     onChange={(e) => setPmExpDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
                   />
                 </div>
               </div>
@@ -3103,8 +3177,9 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   <label className="block text-xs font-bold text-slate-800">Hình thức</label>
                   <select
                     value={pmExpFlow}
+                    disabled={isProjectClosed}
                     onChange={(e) => setPmExpFlow(e.target.value as OtherExpenseFlowType)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 disabled:bg-slate-100"
                   >
                     <option value="PERSONAL_REIMBURSEMENT">Cá nhân đã ứng · Hoàn lại</option>
                     <option value="NEW_ADVANCE">Xin tạm ứng mới</option>
@@ -3116,8 +3191,9 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   <input
                     type="text"
                     value={pmExpRecipient}
+                    disabled={isProjectClosed}
                     onChange={(e) => setPmExpRecipient(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
                   />
                 </div>
               </div>
@@ -3126,7 +3202,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 <label className="block text-xs font-bold text-slate-800">
                   Ảnh hóa đơn / Chứng từ đính kèm ({pmExpAttachments.length})
                 </label>
-                <label className="w-full rounded-lg border border-dashed border-slate-300 hover:border-blue-400 bg-slate-50 px-3 py-2.5 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <label className={`w-full rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 flex items-center justify-center gap-2 text-xs font-semibold text-slate-700 ${isProjectClosed ? 'opacity-60 cursor-not-allowed' : 'hover:border-blue-400 cursor-pointer'}`}>
                   {pmExpUploading ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
@@ -3137,6 +3213,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                     type="file"
                     accept="image/*,.pdf"
                     multiple
+                    disabled={isProjectClosed}
                     className="hidden"
                     onChange={(e) => void handlePmUploadExpenseReceipt(e.target.files)}
                   />
@@ -3146,14 +3223,15 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
               <input
                 type="text"
                 value={pmExpNote}
+                disabled={isProjectClosed}
                 onChange={(e) => setPmExpNote(e.target.value)}
                 placeholder="Ghi chú gửi Giám đốc / GĐDA..."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
               />
 
               <button
                 type="submit"
-                disabled={pmExpBusy}
+                disabled={pmExpBusy || isProjectClosed}
                 className="w-full py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {pmExpBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -3164,7 +3242,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
           {/* Danh sách đề xuất chi ngoài của PM */}
           <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <div className="flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-slate-700" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -3179,7 +3257,33 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                 Bạn chưa gửi đề xuất khoản chi ngoài nào cho dự án này.
               </div>
             ) : (
-              <table className="w-full table-fixed border-collapse text-xs">
+              <>
+              <div className="md:hidden divide-y divide-slate-200">
+                {pmSubmittedOutsideExpenses.map((exp) => {
+                  const total = calculateExpenseAfterTax(exp);
+                  const statusKind = classifyOutsideExpenseStatus(exp);
+                  const statusLabel =
+                    statusKind === 'REJECTED'
+                      ? exp.workflowStatus === 'NEED_MORE_DOCS'
+                        ? 'Cần bổ sung'
+                        : 'Bị trả lại'
+                      : statusKind === 'PAID'
+                      ? 'Đã chi'
+                      : statusKind === 'APPROVED'
+                      ? 'Đã duyệt'
+                      : 'Chờ duyệt';
+                  return (
+                    <div key={`m-${exp.id}`} className="p-3 space-y-1">
+                      <p className="text-sm text-slate-500 tabular-nums">{formatDateVN(exp.date)}</p>
+                      <p className="text-sm font-bold text-slate-900 break-words">{exp.category}</p>
+                      <p className="text-sm text-slate-600 break-words">{exp.description}</p>
+                      <p className="text-sm font-bold text-slate-900 tabular-nums">{formatVND(total)}</p>
+                      <p className="text-sm font-bold text-slate-700">{statusLabel}</p>
+                    </div>
+                  );
+                })}
+              </div>
+              <table className="hidden md:table w-full table-fixed border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
                     <th className="w-[16%] px-3 py-2.5 font-bold">Ngày</th>
@@ -3198,8 +3302,8 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                           {formatDateVN(exp.date)}
                         </td>
                         <td className="px-3 py-2.5">
-                          <p className="font-bold text-slate-900 truncate">{exp.category}</p>
-                          <p className="text-slate-600 truncate">{exp.description}</p>
+                          <p className="font-bold text-slate-900 break-words">{exp.category}</p>
+                          <p className="text-slate-600 break-words">{exp.description}</p>
                         </td>
                         <td className="px-3 py-2.5 text-right font-bold text-slate-900 tabular-nums">
                           {formatVND(total)}
@@ -3230,6 +3334,7 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
                   })}
                 </tbody>
               </table>
+              </>
             )}
           </div>
         </div>

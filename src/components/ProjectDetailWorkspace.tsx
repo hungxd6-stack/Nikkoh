@@ -221,6 +221,7 @@ import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
 import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
 import { PROJECT_BONUS_LOCKED_NOTICE } from '../utils/projectClosureAudit';
+import { resolveProjectProgressPercent } from '../utils/projectProgress';
 import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { PoAdjustModal } from './PoAdjustModal';
 import { PoAuditRequestModal } from './PoAuditRequestModal';
@@ -2127,13 +2128,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const supervisorOverviewStats = useMemo(() => {
     const scheduleTasks = project.scheduleTasks ?? [];
-    const avgProgress =
-      scheduleTasks.length > 0
-        ? Math.round(
-            scheduleTasks.reduce((s, t) => s + (t.actualProgress || 0), 0) /
-              scheduleTasks.length
-          )
-        : 0;
+    const avgProgress = resolveProjectProgressPercent(project);
     const delayedTasksCount = scheduleTasks.filter(
       (t) => t.actualProgress < t.plannedProgress
     ).length;
@@ -2276,7 +2271,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       projectFinancials.initialBudget > 0 &&
       projectFinancials.totalCommittedSpend > projectFinancials.initialBudget;
     const targetMargin = bonusSummary.profitThresholdPercent || project.profitThresholdPercent || 25;
-    const actualMargin = Number(projectFinancials.netProfitMargin || 0);
+    const profitBeforeBonus = Number(projectFinancials.profitBeforeBonus || 0);
+    const actualMargin =
+      projectFinancials.netRevenue > 0
+        ? Math.round((profitBeforeBonus / projectFinancials.netRevenue) * 1000) / 10
+        : 0;
     const marginShortfallPct = Math.max(0, Math.round((targetMargin - actualMargin) * 10) / 10);
     const isBelowMargin = projectFinancials.netRevenue > 0 && actualMargin < targetMargin;
     const hasBudgetProfitAlert = isOverBudget || isBelowMargin;
@@ -3538,7 +3537,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           data-testid="mobile-project-sticky-header"
           className="sticky top-0 z-40 h-14 md:h-16 bg-slate-900 text-white px-2 md:px-6 flex items-center border-b border-slate-700/80 shadow-md no-print"
         >
-          <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4">
+          <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4 min-w-0">
             <button
               type="button"
               data-testid="mobile-project-back-btn"
@@ -3556,7 +3555,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </button>
 
             <div className="min-w-0 flex-1">
-              <h1 className="text-sm md:text-lg font-extrabold text-white truncate leading-tight">
+              <h1 className="text-sm md:text-lg font-extrabold text-white leading-tight break-words line-clamp-2">
                 {isProjectOpenCanvas
                   ? project.name
                   : isPoDirectScreen
@@ -3589,7 +3588,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   className="relative inline-flex items-center gap-1 md:gap-2 h-10 md:h-11 px-2.5 md:px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] md:text-sm font-extrabold md:font-bold shadow-sm active:scale-95 transition-transform cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <ShoppingCart className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
-                  <span>MUA HÀNG PO</span>
+                  <span className="hidden sm:inline">MUA HÀNG PO</span>
+                  <span className="sm:hidden">PO</span>
                   {projectAlertCounts.poTotalAlerts > 0 && (
                     <span
                       data-testid="mobile-header-po-badge"
@@ -3610,7 +3610,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <div
           className={`w-full max-w-5xl mx-auto no-print ${
             mobileStageHubRailItems.length > 0
-              ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+              ? 'px-3 pb-2 md:pl-6 md:pr-24'
               : 'px-3 md:px-6'
           }`}
         >
@@ -3772,7 +3772,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         {executiveCockpitData.hasBudgetProfitAlert ? 'Cảnh báo đỏ' : 'Trong ngưỡng'}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm tabular-nums">
                       <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5">
                         <p className="text-slate-500">Cam kết chi / Dự toán</p>
                         <p className="font-bold text-slate-900 mt-0.5">
@@ -4071,7 +4071,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <div
           className={`w-full max-w-5xl mx-auto ${
             shouldShowRightHubRail
-              ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+              ? 'px-3 pb-2 md:pl-6 md:pr-24'
               : 'px-3 md:px-6'
           }`}
         >
@@ -4090,7 +4090,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
             : `w-full max-w-5xl mx-auto space-y-4 ${
                 shouldShowRightHubRail
-                  ? 'pl-3 pr-16 md:pl-6 md:pr-24'
+                  ? 'px-3 pb-28 md:pl-6 md:pr-24 md:pb-6'
                   : 'px-2.5 md:px-6'
               }`
         }
@@ -4403,7 +4403,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             <aside
               aria-label="Lối tắt nhanh dự án"
               data-testid="mobile-project-hub-right-rail"
-              className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+              className="nikkoh-phone-rail no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/95 backdrop-blur-md border border-slate-600/70 shadow-2xl"
             >
               {mobileStageHubRailItems.map((item) => {
                 const ItemIcon = item.icon;

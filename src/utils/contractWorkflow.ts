@@ -594,7 +594,7 @@ export function buildDefaultProjectTemplates(): ProjectDocumentTemplate[] {
       owner: 'NIKKOH',
       phase: 'STAGE_2',
       title: 'Đề nghị Tạm ứng / Thanh toán theo đợt (Mẫu Nikkoh)',
-      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nGIẤY ĐỀ NGHỊ THANH TOÁN ({{Ten_Dot}})\nNgày lập: {{Ngay_Hom_Nay}}\n\nKính gửi: {{Ten_CDT}}\nMã số thuế: {{MST_CDT}} — Địa chỉ: {{Dia_Chi_CDT}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} về việc thi công dự án {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\nGiá trị Hợp đồng gốc: {{Gia_Tri_HD}}.\n\nCông ty Cổ phần Nikkoh Việt Nam kính đề nghị Quý Chủ đầu tư thanh toán {{Ten_Dot}} tương ứng {{Ty_Le_Dot}} giá trị Hợp đồng:\n- Số tiền đề nghị thanh toán: {{Gia_Tri_Dot}}\n- Bằng chữ: {{Bang_Chu}}\n\nĐề nghị Quý Công ty kiểm tra và chuyển khoản theo đúng điều khoản Hợp đồng đã ký.\nTrân trọng cảm ơn!`,
+      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nGIẤY ĐỀ NGHỊ THANH TOÁN ({{Ten_Dot}})\nNgày lập: {{Ngay_Hom_Nay}}\n\nKính gửi: {{Ten_CDT}}\nMã số thuế: {{MST_CDT}} — Địa chỉ: {{Dia_Chi_CDT}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} về việc thi công dự án {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\nGiá trị Hợp đồng gốc: {{Gia_Tri_HD}}.\n\n${COMPANY_LEGAL_NAME} kính đề nghị Quý Chủ đầu tư thanh toán {{Ten_Dot}} tương ứng {{Ty_Le_Dot}} giá trị Hợp đồng:\n- Số tiền đề nghị thanh toán: {{Gia_Tri_Dot}}\n- Bằng chữ: {{Bang_Chu}}\n\nĐề nghị Quý Công ty kiểm tra và chuyển khoản theo đúng điều khoản Hợp đồng đã ký.\nTrân trọng cảm ơn!`,
       placeholders: extractTemplatePlaceholders(
         '{{Ten_Dot}}{{Ngay_Hom_Nay}}{{Ten_CDT}}{{MST_CDT}}{{Dia_Chi_CDT}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_Du_An}}{{Ma_Du_An}}{{Dia_Diem}}{{Gia_Tri_HD}}{{Ty_Le_Dot}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
       ),
@@ -618,7 +618,7 @@ export function buildDefaultProjectTemplates(): ProjectDocumentTemplate[] {
       owner: 'NIKKOH',
       phase: 'STAGE_3',
       title: 'Biên bản Quyết toán & Thanh lý Hợp đồng (Mẫu Nikkoh)',
-      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nBIÊN BẢN QUYẾT TOÁN & THANH LÝ HỢP ĐỒNG\nNgày lập: {{Ngay_Hom_Nay}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} giữa:\n- Bên A (Chủ đầu tư): {{Ten_CDT}} (MST: {{MST_CDT}})\n- Bên B (Nhà thầu): Công ty Cổ phần Nikkoh Việt Nam\nDự án: {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\n\n1. Giá trị Hợp đồng gốc: {{Gia_Tri_HD}}\n2. Tổng giá trị Quyết toán cuối cùng (bao gồm Phụ lục tăng/giảm): {{Gia_Tri_Quyet_Toan}}\n3. Giá trị đề nghị thanh toán đợt Quyết toán: {{Gia_Tri_Dot}}\n   Bằng chữ: {{Bang_Chu}}\n\nHai bên thống nhất xác nhận khối lượng, giá trị quyết toán và thực hiện thanh toán theo đúng điều khoản Hợp đồng.`,
+      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nBIÊN BẢN QUYẾT TOÁN & THANH LÝ HỢP ĐỒNG\nNgày lập: {{Ngay_Hom_Nay}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} giữa:\n- Bên A (Chủ đầu tư): {{Ten_CDT}} (MST: {{MST_CDT}})\n- Bên B (Nhà thầu): ${COMPANY_LEGAL_NAME}\nDự án: {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\n\n1. Giá trị Hợp đồng gốc: {{Gia_Tri_HD}}\n2. Tổng giá trị Quyết toán cuối cùng (bao gồm Phụ lục tăng/giảm): {{Gia_Tri_Quyet_Toan}}\n3. Giá trị đề nghị thanh toán đợt Quyết toán: {{Gia_Tri_Dot}}\n   Bằng chữ: {{Bang_Chu}}\n\nHai bên thống nhất xác nhận khối lượng, giá trị quyết toán và thực hiện thanh toán theo đúng điều khoản Hợp đồng.`,
       placeholders: extractTemplatePlaceholders(
         '{{Ngay_Hom_Nay}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_CDT}}{{MST_CDT}}{{Ten_Du_An}}{{Ma_Du_An}}{{Dia_Diem}}{{Gia_Tri_HD}}{{Gia_Tri_Quyet_Toan}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
       ),
@@ -1998,7 +1998,7 @@ export function exportStandardDocumentToPdfPrint(params: {
           ? ''
           : `<div class="sig sig-keep">
         <div>ĐẠI DIỆN CHỦ ĐẦU TƯ<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
-        <div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
+        <div>ĐẠI DIỆN ${COMPANY_LEGAL_NAME}<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
       </div>`
       }
       ${appendicesHtml}

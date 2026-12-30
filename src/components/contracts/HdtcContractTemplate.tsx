@@ -9,6 +9,7 @@ import {
 import { formatDateVN } from '../../utils/formatters';
 import { computePoFinancials, getWarrantyModeLabel } from '../../utils/purchaseOrders';
 import { NikkohLogo } from '../NikkohLogo';
+import { COMPANY_LEGAL_NAME } from '../../utils/companyInfo';
 
 interface HdtcContractTemplateProps {
   project: Project;
@@ -162,7 +163,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
           <tbody>
             <tr>
               <td colSpan={3} className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">
-                CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM
+                {COMPANY_LEGAL_NAME}
               </td>
             </tr>
             <tr>

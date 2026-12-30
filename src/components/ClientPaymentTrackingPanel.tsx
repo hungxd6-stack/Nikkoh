@@ -595,7 +595,10 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               Dòng tiền Thanh toán &amp; Tạm ứng từ Chủ đầu tư (CĐT)
             </h3>
             <span className="text-xs font-mono-tabular font-semibold text-emerald-700">
-              Đã thu {formatVND(schedule.totalReceivedFromClient)} ({receivedPercent}%)
+              Đã thu trước VAT {formatVND(schedule.totalReceivedFromClient)} ({receivedPercent}%)
+              {schedule.totalReceivedGrossFromClient !== schedule.totalReceivedFromClient
+                ? ` · Tổng CK thực nhận ${formatVND(schedule.totalReceivedGrossFromClient)}`
+                : ''}
             </span>
             <span className="text-xs text-slate-400">·</span>
             <span className="text-xs font-mono-tabular text-slate-600">
@@ -968,10 +971,10 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <th className="py-2.5 px-3 font-semibold">Đợt thanh toán</th>
               <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Tỷ lệ</th>
               <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
-                Giá trị dự kiến (VNĐ)
+                Dự kiến trước VAT
               </th>
               <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
-                Thực nhận (VNĐ)
+                Thực nhận trước VAT
               </th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Ngày nhận / Chứng từ</th>
               <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Trạng thái</th>
@@ -1056,16 +1059,22 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                         title="Bấm để chỉnh sửa số tiền thực nhận & ngày nhận"
                         className="group inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-900 underline decoration-dashed decoration-emerald-400 underline-offset-4 cursor-pointer"
                       >
-                        <span>{formatVND(row.actualAmount)}</span>
+                        <span>{formatVND(row.receivedPreVatAmount ?? row.actualAmount)}</span>
                         <Pencil className="w-3 h-3 text-emerald-600/70 group-hover:text-emerald-900 shrink-0" />
                       </button>
                     ) : (
                       <span className="font-bold text-emerald-700">
-                        {formatVND(row.actualAmount)}
+                        {formatVND(row.receivedPreVatAmount ?? row.actualAmount)}
                       </span>
                     )
                   ) : (
                     <span className="text-slate-400">0 ₫</span>
+                  )}
+                  {row.received && (
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      VAT đầu ra {formatVND(row.receivedVatAmount ?? 0)} · Tổng CK {formatVND(row.receivedGrossAmount ?? row.actualAmount)}
+                      {row.receiptIncludesVat ? ' · UNC gồm VAT' : ' · UNC ghi trước VAT'}
+                    </p>
                   )}
                 </td>
                 <td className="py-3 px-3 text-slate-700">
@@ -1337,20 +1346,20 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
               <div>
-                <span className="text-[11px] text-slate-500">Dự kiến</span>
+                <span className="text-[11px] text-slate-500">Dự kiến trước VAT</span>
                 <p className="font-mono-tabular font-semibold text-slate-900">
                   {formatVND(row.expectedAmount)}
                 </p>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500">Thực nhận</span>
+                <span className="text-[11px] text-slate-500">Thực nhận trước VAT</span>
                 {row.received && canConfirm && onConfirmClientPaymentStage ? (
                   <button
                     type="button"
                     onClick={() => openEditConfirmedModal(row)}
                     className="flex items-center gap-1 font-mono-tabular font-bold text-emerald-700 underline decoration-dashed decoration-emerald-400 underline-offset-4 cursor-pointer"
                   >
-                    <span>{formatVND(row.actualAmount)}</span>
+                    <span>{formatVND(row.receivedPreVatAmount ?? row.actualAmount)}</span>
                     <Pencil className="w-3 h-3 shrink-0" />
                   </button>
                 ) : (
@@ -1359,7 +1368,13 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                       row.received ? 'text-emerald-700' : 'text-slate-400'
                     }`}
                   >
-                    {formatVND(row.actualAmount)}
+                    {formatVND(row.receivedPreVatAmount ?? row.actualAmount)}
+                  </p>
+                )}
+                {row.received && (
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    VAT đầu ra {formatVND(row.receivedVatAmount ?? 0)} · Tổng CK {formatVND(row.receivedGrossAmount ?? row.actualAmount)}
+                    {row.receiptIncludesVat ? ' · UNC gồm VAT' : ' · UNC ghi trước VAT'}
                   </p>
                 )}
               </div>
@@ -1776,13 +1791,18 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
 
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
-          <p className="text-[11px] font-medium text-emerald-800">CĐT đã thanh toán thực tế</p>
+          <p className="text-[11px] font-medium text-emerald-800">CĐT đã thanh toán trước VAT</p>
           <p
             data-testid="summary-client-received"
             className="text-sm font-bold font-mono-tabular text-emerald-800 mt-0.5"
           >
             {formatVND(schedule.totalReceivedFromClient)}
           </p>
+          {schedule.totalReceivedGrossFromClient !== schedule.totalReceivedFromClient && (
+            <p className="text-[11px] font-mono-tabular text-emerald-700 mt-0.5">
+              Tổng chuyển khoản thực nhận: {formatVND(schedule.totalReceivedGrossFromClient)}
+            </p>
+          )}
         </div>
 
         <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
@@ -1903,7 +1923,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 <p className="leading-relaxed font-medium">
                   {isEditingConfirmedStage
                     ? 'Số tiền thực nhận & ngày nhận mới sẽ được lưu trực tiếp lên Supabase và tự động tính lại "CĐT đã thanh toán thực tế" & "CĐT còn phải thanh toán" (không làm lệch cột Giá trị dự kiến).'
-                    : 'Vui lòng kiểm tra kỹ sao kê ngân hàng trước khi xác nhận. Số liệu này sẽ ghi nhận trực tiếp vào dòng tiền thực thu của dự án.'}
+                    : 'Nhập đúng số trên UNC. Nếu số này gồm VAT, hệ thống tự tách về trước VAT để khớp giá trị HĐ / quyết toán.'}
                 </p>
               </div>
 
@@ -1912,7 +1932,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                   htmlFor="cp-confirm-amount"
                   className="block font-semibold text-slate-700 mb-1"
                 >
-                  Số tiền thực nhận (VNĐ) *
+                  Số tiền trên UNC / thực nhận (VNĐ) *
                 </label>
                 <CurrencyInput
                   id="cp-confirm-amount"

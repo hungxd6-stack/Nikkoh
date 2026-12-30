@@ -11,6 +11,7 @@ import { formatVND } from '../utils/formatters';
 import { computePoFinancials, formatPoDisplayNumber } from '../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
+import { COMPANY_LEGAL_NAME } from '../utils/companyInfo';
 
 interface PoInlineAddendumPdfModalProps {
   project: Project;
@@ -127,7 +128,7 @@ export const PoInlineAddendumPdfModal: React.FC<PoInlineAddendumPdfModalProps> =
               )}
               <div>
                 <div className="text-sm font-black uppercase tracking-tight text-slate-900">
-                  CÔNG TY TNHH NIKKOH VIỆT NAM
+                  {COMPANY_LEGAL_NAME}
                 </div>
                 <div className="text-[11px] text-slate-600">
                   Dự án: <strong>{project.code} — {project.name}</strong>

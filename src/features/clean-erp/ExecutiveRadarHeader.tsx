@@ -38,6 +38,7 @@ import {
   formatIsoDateVn,
 } from '../../utils/clientPayments';
 import { calculateLockedPoTaxBreakdown } from '../../utils/poTaxFormula';
+import { resolveProjectProgressPercent } from '../../utils/projectProgress';
 import { resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
 import { evaluateDnttPoLimit } from '../../utils/documentApprovals';
 import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
@@ -498,7 +499,9 @@ export function computeExecutiveProjectAlertSummary(
   const overBudgetVnd = Math.max(0, Math.round(totalCommittedSpend - initialBudget));
   const targetMargin =
     bonusSummary.profitThresholdPercent || project.profitThresholdPercent || 25;
-  const actualMargin = Number(projectFinancials.netProfitMargin || 0);
+  const profitBeforeBonus = Number(projectFinancials.profitBeforeBonus || 0);
+  const actualMargin =
+    netRevenue > 0 ? Math.round((profitBeforeBonus / netRevenue) * 1000) / 10 : 0;
   const marginShortfallPct = Math.max(0, Math.round((targetMargin - actualMargin) * 10) / 10);
   const isBelowMargin = netRevenue > 0 && actualMargin < targetMargin;
   const budgetProfitSeverity: RadarSeverity =
@@ -672,6 +675,12 @@ export function computeExecutiveProjectAlertSummary(
   // ============================================================================
   // 6. TIẾN ĐỘ THI CÔNG & VƯỚNG MẮC HIỆN TRƯỜNG
   // ============================================================================
+  const displayedProgressPct = resolveProjectProgressPercent(project);
+  const projectPastEnd =
+    Boolean(project.endDate) &&
+    String(project.endDate).slice(0, 10) < todayStr &&
+    project.stage !== 'COMPLETED' &&
+    !project.handoverAccepted;
   const delayedTasks: DelayedTaskAlertItem[] = (project.scheduleTasks ?? [])
     .map((t) => {
       const ev = evaluateScheduleTaskProgress(t, todayStr);
@@ -699,9 +708,11 @@ export function computeExecutiveProjectAlertSummary(
   }));
 
   const scheduleIssuesSeverity: RadarSeverity =
-    openIssues.length > 0 || delayedTasks.some((t) => t.lagPct >= 10 || t.endLateDays > 0)
+    openIssues.length > 0 ||
+    delayedTasks.some((t) => t.lagPct >= 10 || t.endLateDays > 0) ||
+    (projectPastEnd && displayedProgressPct < 100)
       ? 'red'
-      : delayedTasks.length > 0
+      : delayedTasks.length > 0 || (displayedProgressPct <= 0 && project.stage !== 'COMPLETED')
       ? 'amber'
       : 'green';
 
@@ -757,6 +768,7 @@ export function computeExecutiveProjectAlertSummary(
     vendorPayables.length +
     delayedTasks.length +
     openIssues.length +
+    (projectPastEnd && displayedProgressPct < 100 ? 1 : 0) +
     (settlementBonusSeverity !== 'green' ? 1 : 0);
 
   // ============================================================================
@@ -788,7 +800,7 @@ export function computeExecutiveProjectAlertSummary(
   if (isBelowMargin) {
     homeBadges.push({
       id: 'low-margin',
-      label: `⚠️ Lợi nhuận ${Math.round(actualMargin)}% < ${targetMargin}%`,
+      label: `⚠️ LN trước thưởng ${Math.round(actualMargin)}% < ${targetMargin}%`,
       tone: 'red',
     });
   } else if (isOverBudget) {
@@ -805,14 +817,18 @@ export function computeExecutiveProjectAlertSummary(
       tone: 'red',
     });
   }
-  if (openIssues.length > 0 || delayedTasks.length > 0) {
+  if (openIssues.length > 0 || delayedTasks.length > 0 || (projectPastEnd && displayedProgressPct < 100)) {
     homeBadges.push({
       id: 'site-delay',
       label:
-        openIssues.length > 0
+        projectPastEnd && displayedProgressPct <= 0
+          ? '🔴 Quá hạn · tiến độ chưa cập nhật'
+          : projectPastEnd
+          ? '🔴 Quá hạn · cần đóng hoặc gia hạn'
+          : openIssues.length > 0
           ? `🟠 ${openIssues.length} vướng mắc hiện trường`
           : `🟠 ${delayedTasks.length} hạng mục chậm tiến độ`,
-      tone: openIssues.length > 0 ? 'red' : 'amber',
+      tone: openIssues.length > 0 || projectPastEnd ? 'red' : 'amber',
     });
   }
   if (settlementBonusSeverity !== 'green') {
@@ -1090,7 +1106,7 @@ export const ExecutiveRadarHeader: React.FC<ExecutiveRadarHeaderProps> = ({
     {
       id: 'budgetProfit',
       num: '2',
-      title: 'Ngân sách & Lợi nhuận',
+      title: 'Ngân sách & LN trước thưởng',
       icon: <TrendingDown className="w-4 h-4 shrink-0" />,
       severity: summary.budgetProfitSeverity,
       headline: `${summary.actualMargin.toFixed(1)}% / ${summary.targetMargin}%`,
@@ -1348,11 +1364,11 @@ export const ExecutiveRadarHeader: React.FC<ExecutiveRadarHeaderProps> = ({
                   : 'text-emerald-600'
               }`}
             />
-            <h2 className="text-xs sm:text-sm font-extrabold text-slate-900">
-              Ra-đa Điều hành 7 Nhóm Cảnh Báo Sống Còn
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              Việc cần xem trên dự án
             </h2>
             <span className="text-xs text-slate-500 hidden lg:inline">
-              · Bấm vào từng thẻ để xổ chi tiết từng dòng &amp; xử lý ngay
+              · Bấm từng dòng để mở chi tiết và xử lý
             </span>
           </div>
           <div className="flex items-center gap-2 text-xs font-bold tabular-nums">
@@ -1374,8 +1390,7 @@ export const ExecutiveRadarHeader: React.FC<ExecutiveRadarHeaderProps> = ({
           </div>
         </div>
 
-        {/* 7-CARD COMPACT FLAT GRID */}
-        <div className="p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="divide-y divide-slate-200">
           {radarCards.map((card) => {
             const isOpen = expandedGroup === card.id;
             return (
@@ -1384,40 +1399,38 @@ export const ExecutiveRadarHeader: React.FC<ExecutiveRadarHeaderProps> = ({
                 type="button"
                 data-testid={`clean-radar-${card.id}`}
                 onClick={() => toggleGroup(card.id)}
-                className={`text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col justify-between gap-2 ${severityCardStyle(
-                  card.severity,
-                  isOpen
-                )}`}
+                className={`w-full text-left px-3.5 py-3 min-h-[56px] cursor-pointer ${
+                  isOpen ? 'bg-slate-50' : 'bg-white hover:bg-slate-50'
+                }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${severityDotClass(card.severity)}`}
-                    />
-                    <span className="text-[11px] font-extrabold text-slate-800 truncate">
-                      {card.num}. {card.title}
-                    </span>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${severityDotClass(card.severity)}`}
+                      />
+                      <span className="text-sm font-extrabold text-slate-900 break-words">
+                        {card.num}. {card.title}
+                      </span>
+                    </div>
+                    <p
+                      className={`mt-1 text-base font-extrabold tabular-nums leading-snug break-words ${severityTextClass(
+                        card.severity
+                      )}`}
+                    >
+                      {card.headline}
+                    </p>
+                    <p className="mt-0.5 text-sm text-slate-600 leading-snug break-words">
+                      {card.subline}
+                    </p>
                   </div>
-                  <span className={`shrink-0 ${severityTextClass(card.severity)}`}>
+                  <span className={`shrink-0 mt-1 ${severityTextClass(card.severity)}`}>
                     {isOpen ? (
-                      <ChevronUp className="w-4 h-4" />
+                      <ChevronUp className="w-5 h-5" />
                     ) : (
-                      <ChevronDown className="w-4 h-4" />
+                      <ChevronDown className="w-5 h-5" />
                     )}
                   </span>
-                </div>
-
-                <div className="space-y-0.5">
-                  <p
-                    className={`text-sm font-black tabular-nums leading-tight ${severityTextClass(
-                      card.severity
-                    )}`}
-                  >
-                    {card.headline}
-                  </p>
-                  <p className="text-[11px] font-medium text-slate-600 line-clamp-1 tabular-nums">
-                    {card.subline}
-                  </p>
                 </div>
               </button>
             );
@@ -1489,7 +1502,7 @@ export const ExecutiveRadarHeader: React.FC<ExecutiveRadarHeaderProps> = ({
                     )}
                   </div>
                   <div className="rounded-lg border border-slate-200 p-3 bg-slate-50">
-                    <p className="text-slate-500 font-semibold">Tỷ suất lợi nhuận sau thuế</p>
+                    <p className="text-slate-500 font-semibold">Tỷ suất LN trước thưởng</p>
                     <p
                       className={`text-sm font-extrabold mt-1 ${
                         summary.isBelowMargin ? 'text-rose-700' : 'text-emerald-700'

@@ -40,7 +40,8 @@ import {
   isExpenseActiveRecord,
 } from '../../utils/calculations';
 import { calculateLockedPoTaxBreakdown } from '../../utils/poTaxFormula';
-import { resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
+import { computePoFinancials, resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
+import { listPoVaultDocs } from '../../utils/projectProgress';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ConfirmPaymentRequestPaidPayload } from '../../utils/paymentRequests';
 import {
@@ -119,29 +120,7 @@ function getPoVaultDocs(project: Project, poId: string): Array<{
   fileName: string;
   fileUrl: string;
 }> {
-  const fromHeader = (
-    (project.sampleHeader as unknown as Record<string, unknown> | undefined)?._contractDocVault as
-      | Record<string, Array<{ category: string; fileName: string; fileUrl: string }>>
-      | undefined
-  )?.[poId];
-  let fromStorage: Array<{ category: string; fileName: string; fileUrl: string }> = [];
-  try {
-    const raw = window.localStorage.getItem(`nikkoh_po_docs_${project.id}_${poId}`);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) fromStorage = parsed;
-    }
-  } catch {
-    // ignore storage read error
-  }
-  const combined = [...(Array.isArray(fromHeader) ? fromHeader : []), ...fromStorage];
-  const seen = new Set<string>();
-  return combined.filter((d) => {
-    const k = `${d.category}|${d.fileName}|${d.fileUrl}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
+  return listPoVaultDocs(project, poId);
 }
 
 export interface AccountantUnifiedLedgerProps {
@@ -248,6 +227,7 @@ type PendingQueueItem =
       attachments: Array<{ name: string; url: string }>;
       limitEval: DnttPoLimitEvaluation;
       requiresDirectorOverride: boolean;
+      missingRequiredContract: boolean;
     }
   | {
       kind: 'SITE_ADVANCE';
@@ -355,8 +335,19 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
           });
         }
         const limitEval = evaluateDnttPoLimit(project, req);
+        const poGross = linkedPo ? computePoFinancials(linkedPo).totalAmount : 0;
+        const hasSignedContract = vaultDocs.some(
+          (d) => d.category === 'SIGNED_CONTRACT' && !d.fileName.startsWith('[PLHĐ]')
+        );
+        const missingRequiredContract =
+          Boolean(linkedPo) &&
+          poGross > 5_000_000 &&
+          !linkedPo?.skipContract &&
+          !hasSignedContract;
         const requiresDirectorOverride =
-          !limitEval.poApproved || (limitEval.isOverPoLimit && !req.directorApproval);
+          !limitEval.poApproved ||
+          (limitEval.isOverPoLimit && !req.directorApproval) ||
+          missingRequiredContract;
         list.push({
           kind: 'DNTT',
           id: `dntt-${req.id}`,
@@ -370,6 +361,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
           attachments,
           limitEval,
           requiresDirectorOverride,
+          missingRequiredContract,
         });
       }
     }
@@ -738,6 +730,15 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
     try {
       let res: { ok: boolean; error?: string } | void = undefined;
       if (item.kind === 'DNTT') {
+        if (item.requiresDirectorOverride) {
+          setFeedback({
+            type: 'err',
+            text: item.missingRequiredContract
+              ? 'Khóa chi — PO trên 5 triệu chưa có HĐ đã ký.'
+              : 'Khóa chi — hồ sơ chưa đủ điều kiện hoặc đang chờ Giám đốc duyệt.',
+          });
+          return;
+        }
         if (!onConfirmPaymentRequestPaid) {
           setFeedback({ type: 'err', text: 'Chưa kết nối hàm xác nhận thanh toán ĐNTT.' });
           return;
@@ -1085,7 +1086,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full table-fixed border-collapse text-xs">
+                <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
                       <th className="w-[12%] px-3 py-2.5 font-bold">Phân loại / Ngày</th>
@@ -1152,6 +1153,11 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                                       <Lock className="w-3 h-3 shrink-0" />
                                       <span>Chờ Giám đốc duyệt PO gốc</span>
                                     </span>
+                                  ) : item.missingRequiredContract ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10.5px] font-bold">
+                                      <Lock className="w-3 h-3 shrink-0" />
+                                      <span>Khóa chi — Thiếu HĐ đã ký</span>
+                                    </span>
                                   ) : item.limitEval.isOverPoLimit && !item.request.directorApproval ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300 text-[10.5px] font-bold">
                                       <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -1215,6 +1221,8 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                                     <span>
                                       {!item.limitEval.poApproved
                                         ? 'Khóa chi — Chờ duyệt PO'
+                                        : item.missingRequiredContract
+                                        ? 'Khóa chi — Thiếu HĐ đã ký'
                                         : 'Khóa chi — Chờ GĐ duyệt vượt'}
                                     </span>
                                   </span>
@@ -1426,7 +1434,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                 Chưa có đơn hàng PO thầu phụ / tổ thợ nào trong dự án.
               </div>
             ) : (
-              <table className="w-full table-fixed border-collapse text-xs">
+              <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
                     <th className="w-[26%] px-3 py-2.5 font-bold">Nhà thầu / Tổ thợ & Mã PO</th>
@@ -2035,7 +2043,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full table-fixed border-collapse text-xs">
+                <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 text-left">
                       <th className="w-[12%] px-3 py-2.5 font-bold">Ngày</th>

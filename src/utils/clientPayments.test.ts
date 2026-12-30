@@ -11,6 +11,7 @@ import {
   applyRevokeClientPaymentStage,
   applyUpdateClientPaymentTerms,
   calculateClientPaymentSchedule,
+  splitClientReceiptAmount,
   canConfirmClientPayment,
   canEditClientPaymentTerms,
   canRevokeClientPayment,
@@ -914,6 +915,22 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     const reminderAfter = evaluateClientSettlementHandoverReminder(settled.project);
     assert.equal(reminderAfter.shouldShowReminder, false);
     assert.equal(reminderAfter.shouldDispatchNotification, false);
+  });
+
+  it('splits VAT-inclusive client UNC back to pre-VAT receipt', () => {
+    const split = splitClientReceiptAmount(115_820_280, 107_241_000, 8);
+    assert.equal(split.includesVat, true);
+    assert.equal(split.preVat, 107_241_000);
+    assert.equal(split.vat, 8_579_280);
+    assert.equal(split.gross, 115_820_280);
+  });
+
+  it('keeps pre-VAT client UNC as pre-VAT and adds output VAT on top', () => {
+    const split = splitClientReceiptAmount(178_735_000, 178_735_000, 8);
+    assert.equal(split.includesVat, false);
+    assert.equal(split.preVat, 178_735_000);
+    assert.equal(split.vat, 14_298_800);
+    assert.equal(split.gross, 178_735_000);
   });
 });
 

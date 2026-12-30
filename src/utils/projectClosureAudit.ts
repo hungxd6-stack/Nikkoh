@@ -9,6 +9,7 @@ import {
 } from './kt02';
 import { isPoSettledOrCancelled } from './poAddendumWorkflow';
 import { computePoFinancials } from './purchaseOrders';
+import { listPaidPosMissingAcceptance } from './projectProgress';
 import {
   computeAdvanceReconciliation,
   isConstructionAdvanceKt02Entry,
@@ -130,6 +131,8 @@ export function evaluateProjectClosureReadiness(
       `Nhà thầu "${c.name}" (${formatVND(Number(c.quotedAmount) || 0)}) chưa lập PO / quyết toán`
     );
   }
+
+  poUnfinished.push(...listPaidPosMissingAcceptance(project));
 
   const cond1: ClosureConditionResult = {
     id: 'PO_SETTLEMENT',

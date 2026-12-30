@@ -899,7 +899,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   return (
     <div
       data-testid="clean-erp-project-workspace"
-      className="max-w-[1600px] w-full mx-auto px-4 md:px-6 py-4 space-y-4"
+      className="max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-8"
     >
       {/* SINGLE-ROW CLEAN BASE.VN HEADER BAR */}
       <header className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -908,15 +908,15 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             type="button"
             data-testid="clean-workspace-back-btn"
             onClick={onBack}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+            className="inline-flex items-center gap-1 min-h-[44px] px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
           >
             <ChevronLeft className="w-4 h-4" />
             <span>Quay lại</span>
           </button>
 
           <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-snug break-words">
                 {project.name}
               </h1>
               {project.stage === 'COMPLETED' && (
@@ -926,7 +926,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 truncate tabular-nums">
+            <p className="text-sm text-slate-500 break-words tabular-nums">
               <span className="font-bold text-slate-700">{project.code}</span>
               {' · '}
               {project.client}
@@ -1203,7 +1203,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
         <div className="space-y-4">
           <nav
             aria-label="Phân khu Kế toán"
-            className="no-print bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center gap-1.5 overflow-x-auto"
+            className="no-print bg-white border border-slate-200 rounded-xl p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
           >
             {(
               [
@@ -1217,7 +1217,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 key={tab.id}
                 type="button"
                 onClick={() => setAccTab(tab.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
                   accTab === tab.id
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -1280,7 +1280,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
         <div className="space-y-4">
           <nav
             aria-label="Phân khu Điều hành dự án"
-            className="no-print bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center gap-1.5 overflow-x-auto"
+            className="no-print bg-white border border-slate-200 rounded-xl p-2 grid grid-cols-2 lg:grid-cols-3 gap-1.5"
           >
             {(
               [
@@ -1297,7 +1297,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 type="button"
                 data-testid={`clean-exec-tab-${tab.id}`}
                 onClick={() => setExecTab(tab.id)}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
                   execTab === tab.id
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'

@@ -72,6 +72,7 @@ import { LaunchOrderBanner } from './components/LaunchOrderBanner';
 import { computeExecutiveProjectAlertSummary } from './features/clean-erp/ExecutiveRadarHeader';
 import { formatDateVN, formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
 import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
+import { resolveProjectProgressPercent } from './utils/projectProgress';
 import {
   applyAccountantConfirmContractorContract,
   applyAccountantConfirmPayment70,
@@ -1685,7 +1686,7 @@ export default function App() {
             data-testid="director-role-switcher-select"
             value={currentUser?.id ?? realUser.id}
             onChange={(e) => handleSelectUserId(e.target.value)}
-            className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-[11px] sm:text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[155px] sm:max-w-[190px] truncate [&>option]:text-slate-900"
+            className="appearance-none bg-transparent pr-5 pl-0.5 py-1 text-sm sm:text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[140px] sm:max-w-[190px] truncate [&>option]:text-slate-900"
           >
             {roleOptions.map(({ user, label }) => (
               <option key={user.id} value={user.id}>
@@ -11749,7 +11750,7 @@ export default function App() {
             onChange={(e) => void handleHeaderAvatarFileChange(e)}
             className="hidden"
           />
-          <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2 md:gap-4">
+          <div className="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 md:gap-4">
             <div className="relative min-w-0 flex-1 flex items-center gap-2.5 md:gap-3.5">
               {/* Khung Avatar hình vuông bo góc lớn (bấm trực tiếp để tải ảnh đại diện mới lên Supabase) */}
               <button
@@ -11867,7 +11868,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 md:gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 md:gap-2.5 w-full sm:w-auto">
               {renderDirectorRoleSwitcher(false)}
               {canOpenClientContractHubAction && (
                 <button
@@ -12398,20 +12399,78 @@ export default function App() {
                 },
               ];
               const hasMobileRightRail = mobileHomeRailItems.length > 0;
+              const todayHome = new Date().toISOString().slice(0, 10);
+              const overdueRunning = mobileActiveList.filter(
+                (p) => Boolean(p.endDate) && String(p.endDate).slice(0, 10) < todayHome
+              );
+              const homeAlertCount = mobileActiveList.reduce((acc, p) => {
+                const hasScheduleAlert = shouldUserAcknowledgeScheduleChangeAlert(currentUser, p);
+                const totalCardAlerts = computeProjectRollupAlerts(
+                  p,
+                  currentUser,
+                  state.acceptanceRecords,
+                  state.users,
+                  { hasScheduleChangeAlert: hasScheduleAlert }
+                ).projectGrandTotalAlerts;
+                const isExecutiveViewer =
+                  currentUser.role === 'SUPER_ADMIN' ||
+                  currentUser.role === 'PROJECT_DIRECTOR';
+                const execAlertSummary = isExecutiveViewer
+                  ? computeExecutiveProjectAlertSummary(
+                      p,
+                      state.users,
+                      state.acceptanceRecords
+                    )
+                  : null;
+                return (
+                  acc +
+                  (execAlertSummary
+                    ? Math.max(totalCardAlerts, execAlertSummary.totalAlertItems)
+                    : totalCardAlerts)
+                );
+              }, 0);
 
               return (
                 <div
                   data-testid="mobile-home-view"
-                  className={`px-3 pt-3 pb-6 md:px-6 md:pt-5 md:pb-10 space-y-3 md:space-y-4 ${
-                    hasMobileRightRail ? 'pr-16 md:pr-24' : 'pr-3 md:pr-6'
+                  className={`px-3 pt-3 md:px-6 md:pt-5 space-y-3 md:space-y-4 ${
+                    hasMobileRightRail ? 'pb-28 md:pb-10 md:pr-24' : 'pb-6 md:pb-10'
                   }`}
                 >
+                  <div className="space-y-1">
+                    <h1 className="text-xl md:text-2xl font-extrabold text-slate-950 leading-tight">
+                      Dự án
+                    </h1>
+                    <p className="text-sm text-slate-600">
+                      {getHeaderRoleDisplayTitle(currentUser.role)} · xem việc cần làm trước, rồi mở dự án.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
+                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Đang chạy</p>
+                      <p className="text-lg md:text-2xl font-extrabold text-slate-950 tabular-nums mt-0.5">
+                        {mobileActiveList.length}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
+                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Quá hạn</p>
+                      <p className={`text-lg md:text-2xl font-extrabold tabular-nums mt-0.5 ${overdueRunning.length > 0 ? 'text-rose-700' : 'text-slate-950'}`}>
+                        {overdueRunning.length}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
+                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Cảnh báo</p>
+                      <p className={`text-lg md:text-2xl font-extrabold tabular-nums mt-0.5 ${homeAlertCount > 0 ? 'text-amber-700' : 'text-slate-950'}`}>
+                        {homeAlertCount}
+                      </p>
+                    </div>
+                  </div>
                   {/* 3-Tab Horizontal Filter Bar + Quick Create (+) */}
                   <div className="flex items-center gap-2 md:gap-3">
                     <div
                       role="tablist"
                       aria-label="Lọc dự án theo trạng thái"
-                      className="flex-1 grid grid-cols-3 gap-1.5 md:gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-700/80 shadow-inner"
+                      className="flex-1 grid grid-cols-3 gap-1 bg-white p-1 rounded-xl border border-slate-200"
                     >
                       {mobileTabs.map((t) => {
                         const isSelected = mobileProjectTab === t.id;
@@ -12501,31 +12560,17 @@ export default function App() {
                             aria-selected={isSelected}
                             data-testid={`mobile-home-tab-${t.id}`}
                             onClick={() => setMobileProjectTab(t.id)}
-                            className={`relative py-2 md:py-2.5 px-1.5 md:px-3 rounded-xl text-[11px] md:text-sm transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 whitespace-nowrap ${
+                            className={`relative min-h-[44px] py-2 px-1.5 md:px-3 rounded-lg text-xs md:text-sm transition-all cursor-pointer flex items-center justify-center gap-1 ${
                               isSelected
-                                ? 'bg-gradient-to-b from-white via-amber-50 to-amber-100 border-2 border-white text-slate-950 font-black shadow-[0_4px_15px_rgba(251,191,36,0.35)] scale-[1.02] z-10'
-                                : 'bg-slate-800/85 hover:bg-slate-800 border border-slate-700/70 text-slate-300 font-bold opacity-80'
+                                ? 'bg-slate-900 text-white font-extrabold'
+                                : 'bg-transparent text-slate-700 font-semibold'
                             }`}
                           >
-                            {renderTabLogo()}
-                            <span className="flex items-center gap-1 leading-tight">
-                              <span>{t.label}</span>
-                              <span
-                                className={`text-[10px] md:text-xs font-extrabold tabular-nums ${
-                                  isSelected ? 'text-amber-800' : 'text-slate-400'
-                                }`}
-                              >
-                                ({t.count})
-                              </span>
+                            <span className="leading-tight text-center">
+                              {t.label} ({t.count})
                             </span>
-                            {isSelected && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute -bottom-[7px] left-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-amber-100 border-r-2 border-b-2 border-white shadow-xs"
-                              />
-                            )}
                             {t.alertCount > 0 && (
-                              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] md:min-w-[20px] md:h-[20px] px-1 rounded-full bg-rose-600 text-white text-[9px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-slate-900 tabular-nums shadow-sm">
+                              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums">
                                 {t.alertCount > 99 ? '99+' : t.alertCount}
                               </span>
                             )}
@@ -12557,6 +12602,61 @@ export default function App() {
                     }}
                   />
 
+                  {(() => {
+                    const isDirectorHome =
+                      currentUser.role === 'SUPER_ADMIN' ||
+                      currentUser.role === 'PROJECT_DIRECTOR';
+                    const directorWork = isDirectorHome
+                      ? [...mobileActiveList, ...mobileCompletedList].flatMap((p) => {
+                          const summary = computeExecutiveProjectAlertSummary(
+                            p,
+                            state.users,
+                            state.acceptanceRecords
+                          );
+                          return summary.quickApprovalItems.slice(0, 4).map((item) => ({
+                            projectId: p.id,
+                            projectName: p.name,
+                            title: item.title,
+                          }));
+                        })
+                      : [];
+                    if (overdueRunning.length === 0 && directorWork.length === 0) return null;
+                    return (
+                      <div className="space-y-2">
+                        {overdueRunning.length > 0 && (
+                          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-950">
+                            <p className="font-extrabold leading-snug">
+                              {overdueRunning.length} dự án đã quá ngày kết thúc nhưng vẫn đang chạy
+                            </p>
+                            <p className="mt-1 leading-relaxed break-words">
+                              {overdueRunning.map((p) => p.name).join(' · ')}. Cần đóng dự án hoặc gia hạn lịch.
+                            </p>
+                          </div>
+                        )}
+                        {directorWork.length > 0 && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-950">
+                            <p className="font-extrabold">Việc cần duyệt hôm nay</p>
+                            <ul className="mt-2 space-y-2">
+                              {directorWork.slice(0, 8).map((item, idx) => (
+                                <li key={`${item.projectId}-${idx}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openProjectById(item.projectId, { initialTab: 'overview' })
+                                    }
+                                    className="w-full min-h-[44px] text-left font-semibold hover:underline cursor-pointer break-words"
+                                  >
+                                    {item.projectName}: {item.title}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Compact 4-Info Project Cards (1 cột trên Mobile, 2 cột thoáng mắt trên PC) */}
                   {activeMobileProjects.length === 0 ? (
                     <div className="rounded-xl border border-slate-200 bg-white p-8 md:p-12 text-center">
@@ -12568,7 +12668,7 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 md:gap-4">
+                    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden divide-y divide-slate-200">
                       {activeMobileProjects.map((p) => {
                         const hasScheduleAlert = shouldUserAcknowledgeScheduleChangeAlert(
                           currentUser,
@@ -12596,16 +12696,11 @@ export default function App() {
                           : totalCardAlerts;
                         const leadPmName =
                           state.users.find((u) => u.id === p.leadPmId)?.name || 'Chưa gán';
-                        const tasks = p.scheduleTasks ?? [];
-                        const progressPct =
-                          p.stage === 'COMPLETED'
-                            ? 100
-                            : tasks.length > 0
-                            ? Math.round(
-                                tasks.reduce((s, t) => s + (t.actualProgress || 0), 0) /
-                                  tasks.length
-                              )
-                            : 0;
+                        const progressPct = resolveProjectProgressPercent(p);
+                        const progressStale =
+                          p.stage !== 'COMPLETED' &&
+                          progressPct <= 0 &&
+                          isProjectPastEndDate(p.endDate);
                         const canSeeContractVal = canViewFinancialProjectTotals(currentUser, p);
                         const contractVal = canSeeContractVal
                           ? calculateProjectFinancials(p).effectiveContractValue
@@ -12624,94 +12719,81 @@ export default function App() {
                                 openProjectById(p.id, { initialTab: 'overview' });
                               }
                             }}
-                            className={`relative bg-gradient-to-b from-amber-50 via-yellow-50/90 to-amber-100/85 border-2 rounded-2xl p-3.5 md:p-5 shadow-md hover:shadow-lg active:scale-[0.99] transition-all cursor-pointer flex flex-col justify-between space-y-2.5 ${
-                              hasScheduleAlert
-                                ? 'border-rose-400 ring-2 ring-rose-300'
-                                : execAlertSummary && execAlertSummary.redGroupCount > 0
-                                ? 'border-rose-400 hover:border-rose-500'
-                                : 'border-amber-300/90 hover:border-amber-400'
+                            className={`relative w-full text-left bg-white px-3.5 py-3.5 md:px-4 md:py-4 hover:bg-slate-50 active:bg-slate-100 cursor-pointer space-y-2 ${
+                              hasScheduleAlert || (execAlertSummary && execAlertSummary.redGroupCount > 0)
+                                ? 'border-l-4 border-l-rose-500'
+                                : 'border-l-4 border-l-transparent'
                             }`}
                           >
-                            {effectiveCardAlerts > 0 && (
-                              <span
-                                data-testid={`mobile-project-card-badge-${p.id}`}
-                                className="absolute -top-2 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 text-white text-[10px] md:text-xs font-extrabold leading-none flex items-center justify-center ring-2 ring-white tabular-nums shadow-sm"
-                              >
-                                {effectiveCardAlerts > 99 ? '99+' : effectiveCardAlerts}
-                              </span>
-                            )}
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <h2 className="text-base md:text-lg font-extrabold text-slate-950 leading-snug break-words">
+                                  {p.name}
+                                </h2>
+                                <p className="text-sm text-slate-600 mt-0.5 break-words">
+                                  {p.code}
+                                  {p.client ? ` · ${p.client}` : ''}
+                                </p>
+                              </div>
+                              {effectiveCardAlerts > 0 && (
+                                <span
+                                  data-testid={`mobile-project-card-badge-${p.id}`}
+                                  className="shrink-0 min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-xs font-extrabold leading-none flex items-center justify-center tabular-nums"
+                                >
+                                  {effectiveCardAlerts > 99 ? '99+' : effectiveCardAlerts}
+                                </span>
+                              )}
+                            </div>
 
-                            {/* 1. Tên dự án + Mã/CĐT */}
-                            <div className="pr-3">
-                              <h2 className="text-sm md:text-base font-black text-slate-950 leading-snug line-clamp-2">
-                                {p.name}
-                              </h2>
-                              <p className="text-[11px] md:text-xs font-bold text-amber-900/80 truncate mt-0.5">
-                                {p.code}
-                                {p.client ? ` · ${p.client}` : ''}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm text-slate-700">
+                              <p>
+                                <span className="font-semibold text-slate-500">PIC: </span>
+                                <span className="font-bold text-slate-900 break-words">{leadPmName}</span>
+                              </p>
+                              <p className="tabular-nums">
+                                <span className="font-semibold text-slate-500">Tiến độ: </span>
+                                {formatDateCompactShortVN(p.startDate)} – {formatDateCompactShortVN(p.endDate)}
+                                {' · '}
+                                <strong className="text-slate-950">{progressPct}%</strong>
+                                {progressStale && (
+                                  <span className="ml-1 font-extrabold text-rose-700">chưa cập nhật</span>
+                                )}
                               </p>
                             </div>
-
-                            {/* 2. PIC */}
-                            <div className="flex items-center justify-between gap-2 text-xs md:text-sm bg-white/65 border border-amber-200/80 rounded-lg px-2.5 py-1">
-                              <span className="text-amber-900/75 font-bold">PIC:</span>
-                              <span className="font-extrabold text-slate-900 truncate">
-                                {leadPmName}
-                              </span>
+                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  p.stage === 'COMPLETED' ? 'bg-emerald-500' : 'bg-sky-600'
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
+                              />
                             </div>
 
-                            {/* 3. Tiến độ: dd/mm/yy - dd/mm/yy + % */}
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2 text-xs md:text-sm">
-                                <span className="text-amber-900/80 font-bold">Tiến độ:</span>
-                                <span className="font-semibold text-slate-800 tabular-nums">
-                                  {formatDateCompactShortVN(p.startDate)} –{' '}
-                                  {formatDateCompactShortVN(p.endDate)} ·{' '}
-                                  <strong className="text-slate-950 font-black">{progressPct}%</strong>
-                                </span>
-                              </div>
-                              <div className="w-full h-2 md:h-2.5 rounded-full bg-amber-200/75 border border-amber-300/60 overflow-hidden shadow-inner">
-                                <div
-                                  className={`h-full rounded-full ${
-                                    p.stage === 'COMPLETED'
-                                      ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
-                                      : 'bg-gradient-to-r from-teal-500 via-emerald-500 to-amber-500'
-                                  }`}
-                                  style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
-                                />
-                              </div>
-                            </div>
-
-                            {/* 4. Giá trị Hợp đồng (Dải vàng Gold nổi khối kiểu Supreme Store) */}
                             {canSeeContractVal && (
-                              <div className="bg-gradient-to-r from-amber-300 via-yellow-300 to-amber-400 border border-amber-400/80 rounded-xl px-3 py-1.5 text-slate-950 font-black shadow-xs flex items-center justify-between gap-2 text-xs md:text-sm">
-                                <span className="font-extrabold text-amber-950/85">Giá trị HĐ:</span>
-                                <span className="font-black text-slate-950 tabular-nums">
-                                  {formatVND(contractVal)}
-                                </span>
-                              </div>
+                              <p className="text-sm font-bold text-slate-900 tabular-nums">
+                                Giá trị HĐ: {formatVND(contractVal)}
+                              </p>
                             )}
 
-                            {/* 5. Huy hiệu Cảnh báo Điều hành tổng hợp cho Giám đốc / GĐDA */}
                             {execAlertSummary && execAlertSummary.homeBadges.length > 0 && (
                               <div
                                 data-testid={`exec-project-card-alerts-${p.id}`}
-                                className="flex flex-wrap gap-1.5 pt-0.5"
+                                className="flex flex-wrap gap-1.5"
                               >
                                 {execAlertSummary.homeBadges.slice(0, 4).map((badge) => (
                                   <span
                                     key={badge.id}
-                                    className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] md:text-[11px] font-extrabold leading-tight border ${
+                                    className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-bold leading-snug border ${
                                       badge.tone === 'red'
-                                        ? 'bg-rose-100 border-rose-300 text-rose-800'
-                                        : 'bg-amber-100 border-amber-300 text-amber-900'
+                                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                        : 'bg-amber-50 border-amber-200 text-amber-900'
                                     }`}
                                   >
                                     {badge.label}
                                   </span>
                                 ))}
                                 {execAlertSummary.homeBadges.length > 4 && (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] md:text-[11px] font-extrabold leading-tight bg-white/80 border border-slate-300 text-slate-700">
+                                  <span className="inline-flex items-center px-2 py-1 rounded-md text-xs font-bold bg-slate-50 border border-slate-200 text-slate-700">
                                     +{execAlertSummary.homeBadges.length - 4} cảnh báo khác
                                   </span>
                                 )}
@@ -12719,11 +12801,9 @@ export default function App() {
                             )}
 
                             {hasScheduleAlert && (
-                              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-[11px] md:text-xs font-extrabold text-rose-700">
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">
-                                  Vừa đổi lịch khởi công — chạm để xác nhận
-                                </span>
+                              <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-sm font-bold text-rose-800">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>Vừa đổi lịch khởi công — chạm để xác nhận</span>
                               </div>
                             )}
                           </div>
@@ -12737,7 +12817,7 @@ export default function App() {
                     <aside
                       aria-label="Chức năng nhanh theo phân quyền"
                       data-testid="mobile-home-right-rail"
-                      className="no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-600/70 shadow-2xl"
+                      className="nikkoh-phone-rail no-print fixed right-1.5 md:right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-2 md:gap-3 py-2 px-1 md:py-3 md:px-2 rounded-2xl bg-slate-900/95 backdrop-blur-md border border-slate-600/70 shadow-2xl"
                     >
                       {mobileHomeRailItems.map((item) => {
                         const ItemIcon = item.icon;

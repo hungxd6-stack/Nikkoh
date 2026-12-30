@@ -127,7 +127,7 @@ export const PoInlineAddendumPdfModal: React.FC<PoInlineAddendumPdfModalProps> =
               )}
               <div>
                 <div className="text-sm font-black uppercase tracking-tight text-slate-900">
-                  CÔNG TY TNHH NIKKOH VIỆT NAM
+                  CÔNG TY CỔ PHẦN XÂY DỰNG & THƯƠNG MẠI NIKKOH
                 </div>
                 <div className="text-[11px] text-slate-600">
                   Dự án: <strong>{project.code} — {project.name}</strong>

@@ -42,6 +42,7 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { formatVND } from '../utils/formatters';
+import { COMPANY_REPRESENTATIVE_LABEL } from '../utils/companyInfo';
 import {
   buildPaymentRequestPdfFilename,
   computePoDnttRemainingSummary,
@@ -2411,7 +2412,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   {/* Signature block for printed Biên bản Thanh lý */}
                   <div className="grid grid-cols-2 gap-6 pt-4 text-center text-xs">
                     <div>
-                      <p className="font-bold uppercase text-slate-900">ĐẠI DIỆN BÊN A (NIKKOH VIỆT NAM)</p>
+                      <p className="font-bold uppercase text-slate-900">{COMPANY_REPRESENTATIVE_LABEL}</p>
                       <p className="italic text-[11px] text-slate-500 mt-0.5">(Ký, ghi rõ họ tên &amp; đóng dấu)</p>
                       <div className="h-16" />
                     </div>

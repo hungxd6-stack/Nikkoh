@@ -374,12 +374,58 @@ export interface ClientPaymentStageScheduleRow {
   expectedDateHint?: string;
   received: boolean;
   actualAmount: number;
+  receivedPreVatAmount?: number;
+  receivedVatAmount?: number;
+  receivedGrossAmount?: number;
+  receiptIncludesVat?: boolean;
   receivedDate?: string;
   voucherNumber?: string;
   confirmedByName?: string;
   confirmedAt?: string;
   note?: string;
   isNotApplicable?: boolean;
+}
+
+export interface ClientReceiptSplit {
+  preVat: number;
+  vat: number;
+  gross: number;
+  includesVat: boolean;
+}
+
+/** Tách UNC CĐT: nếu số thực nhận khớp dự kiến × (1+VAT) thì coi là đã gồm VAT. */
+export function splitClientReceiptAmount(
+  actualAmount: number,
+  expectedPreVat: number,
+  vatRatePercent: number
+): ClientReceiptSplit {
+  const actual = Math.max(0, Math.round(Number(actualAmount) || 0));
+  const expected = Math.max(0, Math.round(Number(expectedPreVat) || 0));
+  const rate = Math.max(0, Number(vatRatePercent) || 0) / 100;
+  const tolerance = Math.max(1000, Math.round(Math.max(expected, actual) * 0.01));
+  const expectedGross = rate > 0 ? Math.round(expected * (1 + rate)) : expected;
+
+  if (
+    rate > 0 &&
+    expected > 0 &&
+    Math.abs(actual - expectedGross) <= tolerance &&
+    Math.abs(actual - expected) > tolerance
+  ) {
+    return {
+      preVat: expected,
+      vat: Math.max(0, actual - expected),
+      gross: actual,
+      includesVat: true,
+    };
+  }
+
+  const vat = rate > 0 ? Math.round(actual * rate) : 0;
+  return {
+    preVat: actual,
+    vat,
+    gross: actual,
+    includesVat: false,
+  };
 }
 
 /**
@@ -752,6 +798,8 @@ export interface ClientPaymentScheduleSummary {
   warrantyRetentionPercent: number;
   isBankGuarantee: boolean;
   stages: ClientPaymentStageScheduleRow[];
+  clientVatRatePercent: number;
+  totalReceivedGrossFromClient: number;
   warrantyRow: {
     percent: number;
     expectedRetentionAmount: number;
@@ -849,6 +897,24 @@ export function calculateClientPaymentSchedule(
   const isAdv1NotApplicable = validation.advance1Percent <= 0 && !s1.received;
   const isPay2NotApplicable = validation.payment2Percent <= 0 && !s2.received;
 
+  const clientVatRatePercent =
+    terms.clientVatRatePercent ?? project.clientVatRatePercent ?? 8;
+  const split1 = splitClientReceiptAmount(
+    s1.received ? s1.actualAmount : 0,
+    advance1Expected,
+    clientVatRatePercent
+  );
+  const split2 = splitClientReceiptAmount(
+    s2.received ? s2.actualAmount : 0,
+    payment2Expected,
+    clientVatRatePercent
+  );
+  const split3 = splitClientReceiptAmount(
+    s3.received ? s3.actualAmount : 0,
+    settlementExpected,
+    clientVatRatePercent
+  );
+
   const stages: ClientPaymentStageScheduleRow[] = [
     {
       stage: 'ADVANCE_1',
@@ -866,6 +932,10 @@ export function calculateClientPaymentSchedule(
       expectedDateHint: isAdv1NotApplicable ? undefined : resolvedDates.ADVANCE_1.detailHint,
       received: s1.received,
       actualAmount: s1.received ? s1.actualAmount : 0,
+      receivedPreVatAmount: s1.received ? split1.preVat : 0,
+      receivedVatAmount: s1.received ? split1.vat : 0,
+      receivedGrossAmount: s1.received ? split1.gross : 0,
+      receiptIncludesVat: s1.received ? split1.includesVat : false,
       receivedDate: s1.receivedDate,
       voucherNumber: s1.voucherNumber,
       confirmedByName: s1.confirmedByName,
@@ -888,6 +958,10 @@ export function calculateClientPaymentSchedule(
       expectedDateHint: isPay2NotApplicable ? undefined : resolvedDates.PAYMENT_2.detailHint,
       received: s2.received,
       actualAmount: s2.received ? s2.actualAmount : 0,
+      receivedPreVatAmount: s2.received ? split2.preVat : 0,
+      receivedVatAmount: s2.received ? split2.vat : 0,
+      receivedGrossAmount: s2.received ? split2.gross : 0,
+      receiptIncludesVat: s2.received ? split2.includesVat : false,
       receivedDate: s2.receivedDate,
       voucherNumber: s2.voucherNumber,
       confirmedByName: s2.confirmedByName,
@@ -906,6 +980,10 @@ export function calculateClientPaymentSchedule(
       expectedDateHint: resolvedDates.SETTLEMENT.detailHint,
       received: s3.received,
       actualAmount: s3.received ? s3.actualAmount : 0,
+      receivedPreVatAmount: s3.received ? split3.preVat : 0,
+      receivedVatAmount: s3.received ? split3.vat : 0,
+      receivedGrossAmount: s3.received ? split3.gross : 0,
+      receiptIncludesVat: s3.received ? split3.includesVat : false,
       receivedDate: s3.receivedDate,
       voucherNumber: s3.voucherNumber,
       confirmedByName: s3.confirmedByName,
@@ -973,7 +1051,14 @@ export function calculateClientPaymentSchedule(
         !tracking.warrantyGuaranteeExpiryAlertSentAt));
 
   // Cashflow reconciliation totals (khấu trừ/bù trừ cũ đã hợp nhất vào effectiveContractValue qua Phụ lục giảm trừ)
-  const receivedFromStages = stages.reduce((sum, row) => sum + (row.received ? row.actualAmount : 0), 0);
+  const receivedFromStages = stages.reduce(
+    (sum, row) => sum + (row.received ? row.receivedPreVatAmount ?? row.actualAmount : 0),
+    0
+  );
+  const totalReceivedGrossFromClient = stages.reduce(
+    (sum, row) => sum + (row.received ? row.receivedGrossAmount ?? row.actualAmount : 0),
+    0
+  ) + recoveredAmount;
   const totalReceivedFromClient = receivedFromStages + recoveredAmount;
   const totalRemainingFromClient = Math.max(
     0,
@@ -1007,6 +1092,8 @@ export function calculateClientPaymentSchedule(
     warrantyRetentionPercent,
     isBankGuarantee,
     stages,
+    clientVatRatePercent,
+    totalReceivedGrossFromClient,
     warrantyRow: {
       percent: isBankGuarantee ? 0 : validation.warrantyRetentionAppliedPercent,
       expectedRetentionAmount: warrantyRetentionExpected,
