@@ -1123,6 +1123,9 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
                 onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
                 onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+                onUpdateLinkedContract={props.onUpdateLinkedContract}
+                onCompleteLinkedContract={props.onCompleteLinkedContract}
+                onUpsertInlineAddendum={props.onUpsertInlineAddendum}
                 onUpsertPaymentRequest={props.onUpsertPaymentRequest}
                 onOpenPoWorkspace={(action) => {
                   if (action.poId) {
@@ -1212,6 +1215,9 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
               onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+              onUpdateLinkedContract={props.onUpdateLinkedContract}
+              onCompleteLinkedContract={props.onCompleteLinkedContract}
+              onUpsertInlineAddendum={props.onUpsertInlineAddendum}
               onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
@@ -1311,6 +1317,9 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
               onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+              onUpdateLinkedContract={props.onUpdateLinkedContract}
+              onCompleteLinkedContract={props.onCompleteLinkedContract}
+              onUpsertInlineAddendum={props.onUpsertInlineAddendum}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
                   onOpenPoWorkspaceModal({
@@ -1431,6 +1440,9 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
               onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+              onUpdateLinkedContract={props.onUpdateLinkedContract}
+              onCompleteLinkedContract={props.onCompleteLinkedContract}
+              onUpsertInlineAddendum={props.onUpsertInlineAddendum}
               onUpsertPaymentRequest={props.onUpsertPaymentRequest}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {

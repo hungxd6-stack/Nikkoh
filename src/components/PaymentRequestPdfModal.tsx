@@ -1307,7 +1307,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'
                     }`}
                   >
-                    <span>{freeEditActive ? '✅ Đang sửa tự do' : '✏️ Sửa tự do (Word/Excel)'}</span>
+                    <span>{freeEditActive ? 'Đang sửa' : 'Sửa'}</span>
                   </button>
                   {freeEditCount > 0 && (
                     <button
@@ -1447,7 +1447,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         : 'bg-slate-800 text-sky-200 border-slate-600 hover:bg-slate-700'
                     }`}
                   >
-                    <span>{freeEditActive ? '✅ Đang sửa tự do' : '✏️ Sửa tự do'}</span>
+                    <span>{freeEditActive ? 'Đang sửa' : 'Sửa'}</span>
                   </button>
                   {freeEditCount > 0 && (
                     <button
@@ -2304,7 +2304,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Tiến trình ĐNTT:
+                    Tình trạng hồ sơ:
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
@@ -2313,53 +2313,31 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {isPurchasingSubmitted
-                      ? '1. Purchasing ký ĐNTT ✓'
-                      : '1. Chờ Purchasing ký'}
-                  </span>
-                  <span className="text-slate-400">→</span>
-                  <span
-                    className={`px-2 py-0.5 rounded font-semibold ${
-                      isAccountantSigned || isPaid
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : isPurchasingSubmitted
-                        ? 'bg-sky-50 text-sky-900 border border-sky-300'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                    }`}
-                  >
-                    {isAccountantSigned || isPaid
-                      ? '2. Kế toán đã ký ✓'
-                      : '2. Chờ Kế toán ký'}
+                    {isPurchasingSubmitted ? 'Đang lập ĐNTT ✓' : 'Đang lập ĐNTT'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
-                      isDirectorApproved
-                        ? 'bg-red-50 text-red-700 border border-red-300'
-                        : isPurchasingSubmitted && isAccountantSigned
-                        ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                      isDirectorApproved || isPaid
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : isPurchasingSubmitted
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isDirectorApproved
-                      ? '3. Giám đốc APPROVED ✓'
-                      : '3. Chờ Giám đốc duyệt'}
+                    {isDirectorApproved || isPaid ? 'Chờ duyệt ✓' : 'Chờ duyệt'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPaid
                         ? 'bg-emerald-600 text-white'
-                        : isDirectorApproved && isAccountantSigned
-                        ? 'bg-amber-50 text-amber-900 border border-amber-300'
+                        : isDirectorApproved
+                        ? 'bg-blue-50 text-blue-800 border border-blue-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isPaid
-                      ? '4. Đã thanh toán ✓'
-                      : isDirectorApproved && isAccountantSigned
-                      ? '4. Chờ Kế toán đi tiền'
-                      : '4. Kế toán Đã Thanh Toán'}
+                    {isPaid ? 'Đã chi' : 'Đang chờ đi tiền'}
                   </span>
                 </div>
 

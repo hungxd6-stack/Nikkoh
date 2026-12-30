@@ -54,6 +54,9 @@ interface PurchaseOrderPdfModalProps {
   isUnsavedDraft?: boolean;
   isPrStage?: boolean;
   submitBlockedReason?: string | null;
+  onSaveSheet?: (
+    patch: Partial<PurchaseOrder>
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -81,8 +84,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   isUnsavedDraft = false,
   isPrStage = false,
   submitBlockedReason = null,
+  onSaveSheet,
 }) => {
-  const fin = useMemo(() => computePoFinancials(po), [po]);
+  const [sheetEditActive, setSheetEditActive] = useState(false);
+  const [sheetDraft, setSheetDraft] = useState<Partial<PurchaseOrder>>({});
+  const [sheetSaving, setSheetSaving] = useState(false);
+  const livePo = sheetEditActive ? ({ ...po, ...sheetDraft } as PurchaseOrder) : po;
+  const fin = useMemo(() => computePoFinancials(livePo), [livePo]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const dateParts = splitIsoDate(po.poDate);
   const [approvingTier, setApprovingTier] = useState<'SUBMIT' | 'PM' | 'DIRECTOR' | null>(null);
@@ -397,6 +405,72 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
         </div>
         )}
 
+        {embedded && canManage && onSaveSheet && !isDirectorApproved && !isPoFullyPaid && (
+          <div className="no-print px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-end gap-2">
+            {!sheetEditActive ? (
+              <button
+                type="button"
+                data-testid="po-sheet-edit-btn"
+                onClick={() => {
+                  setSheetDraft({
+                    partnerName: po.partnerName,
+                    partnerAddress: po.partnerAddress,
+                    partnerAttention: po.partnerAttention,
+                    partnerEmail: po.partnerEmail,
+                    partnerMobile: po.partnerMobile,
+                    partnerTaxCode: po.partnerTaxCode,
+                    workScope: po.workScope,
+                    preTaxAmount: po.preTaxAmount,
+                    vatPercent: po.vatPercent,
+                    laborTotalNet: po.laborTotalNet,
+                    contractNumber: po.contractNumber,
+                    bankAccountNumber: po.bankAccountNumber,
+                    bankName: po.bankName,
+                    bankAccountHolder: po.bankAccountHolder,
+                    startDate: po.startDate,
+                    endDate: po.endDate,
+                  });
+                  setSheetEditActive(true);
+                }}
+                className="min-h-[36px] px-3 rounded-lg bg-slate-900 text-white text-sm font-bold cursor-pointer"
+              >
+                Sửa
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={sheetSaving}
+                  onClick={async () => {
+                    setSheetSaving(true);
+                    const res = await onSaveSheet(sheetDraft);
+                    setSheetSaving(false);
+                    if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+                      setApprovalFeedback({ type: 'err', text: res.error || 'Không lưu được PO.' });
+                      return;
+                    }
+                    setSheetEditActive(false);
+                    setApprovalFeedback({ type: 'ok', text: 'Đã lưu PO trên tờ.' });
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {sheetSaving ? 'Đang lưu...' : 'Lưu'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSheetEditActive(false);
+                    setSheetDraft({});
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
           {/* 3-Step Base Request PO Approval Strip (1-Touch Director / Project Director Approval) */}
@@ -409,7 +483,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Luồng duyệt 1 chạm:
+                    Tình trạng hồ sơ:
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
@@ -420,25 +494,21 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {isPurchasingSubmitted
-                      ? '1. Purchasing đã gửi PO ✓'
-                      : isPrStage
-                      ? '1. Yêu cầu (PR) — Chờ tạo PO'
-                      : '1. Purchasing lập & gửi PO'}
+                    {!isPurchasingSubmitted && !po.directorApproval
+                      ? 'Đang lập PO'
+                      : 'Đang lập PO ✓'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
                       po.directorApproval
-                        ? 'bg-red-50 text-red-700 border border-red-300'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : isPurchasingSubmitted
                         ? 'bg-amber-50 text-amber-800 border border-amber-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {po.directorApproval
-                      ? '2. Giám đốc / GĐDA đã duyệt (APPROVED) ✓'
-                      : '2. Chờ Giám đốc / GĐDA duyệt PO'}
+                    {po.directorApproval ? 'Chờ duyệt ✓' : 'Chờ duyệt'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
@@ -450,11 +520,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isPoFullyPaid
-                      ? '3. Đã thanh toán đủ ✓'
-                      : po.directorApproval
-                      ? '3. Mở chi thẳng theo ĐNTT trong hạn mức'
-                      : '3. Kế toán chi theo ĐNTT'}
+                    {isPoFullyPaid ? 'Đã chi' : 'Đang chờ đi tiền'}
                   </span>
                 </div>
 
@@ -611,12 +677,28 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               </div>
               <div className="p-2.5 space-y-1 text-[11.5px]">
                 <p className={`font-extrabold uppercase inline-flex items-start ${highlightClass('partnerName')}`}>
-                  <span>{po.partnerName}</span>
+                  {sheetEditActive ? (
+                    <input
+                      value={String(sheetDraft.partnerName ?? livePo.partnerName ?? '')}
+                      onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerName: e.target.value }))}
+                      className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                    />
+                  ) : (
+                    <span>{livePo.partnerName}</span>
+                  )}
                   {renderFieldPin('partnerName', 'Tên đối tác', 'po-audit-pin-partnerName')}
                 </p>
-                {po.partnerAddress && (
+                {(livePo.partnerAddress || sheetEditActive) && (
                   <p className={`text-slate-800 flex items-start ${highlightClass('partnerAddress')}`}>
-                    <span>{po.partnerAddress}</span>
+                    {sheetEditActive ? (
+                      <input
+                        value={String(sheetDraft.partnerAddress ?? livePo.partnerAddress ?? '')}
+                        onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerAddress: e.target.value }))}
+                        className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                      />
+                    ) : (
+                      <span>{livePo.partnerAddress}</span>
+                    )}
                     {renderFieldPin('partnerAddress', 'Địa chỉ đối tác', 'po-audit-pin-partnerAddress')}
                   </p>
                 )}
@@ -624,21 +706,45 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   <p>
                     <span className="font-semibold">Attention:</span>{' '}
                     <span className={`inline-flex items-start ${highlightClass('partnerAttention')}`}>
-                      <span>{po.partnerAttention || '—'}</span>
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.partnerAttention ?? livePo.partnerAttention ?? '')}
+                          onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerAttention: e.target.value }))}
+                          className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                        />
+                      ) : (
+                        <span>{livePo.partnerAttention || '—'}</span>
+                      )}
                       {renderFieldPin('partnerAttention', 'Người liên hệ')}
                     </span>
                   </p>
                   <p>
                     <span className="font-semibold">Email:</span>{' '}
                     <span className={`inline-flex items-start ${highlightClass('partnerEmail')}`}>
-                      <span>{po.partnerEmail || '—'}</span>
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.partnerEmail ?? livePo.partnerEmail ?? '')}
+                          onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerEmail: e.target.value }))}
+                          className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                        />
+                      ) : (
+                        <span>{livePo.partnerEmail || '—'}</span>
+                      )}
                       {renderFieldPin('partnerEmail', 'Email')}
                     </span>
                   </p>
                   <p>
                     <span className="font-semibold">Mobile:</span>{' '}
                     <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerMobile')}`}>
-                      <span>{po.partnerMobile || '—'}</span>
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.partnerMobile ?? livePo.partnerMobile ?? '')}
+                          onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerMobile: e.target.value }))}
+                          className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                        />
+                      ) : (
+                        <span>{livePo.partnerMobile || '—'}</span>
+                      )}
                       {renderFieldPin('partnerMobile', 'Số điện thoại')}
                     </span>
                   </p>
@@ -670,7 +776,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       <p>
                         <span className="font-semibold">MST / ĐKDN:</span>{' '}
                         <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerTaxCode')}`}>
-                          <span>{po.partnerTaxCode}</span>
+                          {sheetEditActive ? (
+                            <input
+                              value={String(sheetDraft.partnerTaxCode ?? livePo.partnerTaxCode ?? '')}
+                              onChange={(e) => setSheetDraft((prev) => ({ ...prev, partnerTaxCode: e.target.value }))}
+                              className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                            />
+                          ) : (
+                            <span>{livePo.partnerTaxCode}</span>
+                          )}
                           {renderFieldPin('partnerTaxCode', 'Mã số thuế')}
                         </span>
                       </p>
@@ -738,7 +852,16 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <span
                   className={`col-span-7 font-extrabold uppercase inline-flex items-start ${highlightClass('workScope')}`}
                 >
-                  <span>{po.workScope}</span>
+                  {sheetEditActive ? (
+                    <textarea
+                      value={String(sheetDraft.workScope ?? livePo.workScope ?? '')}
+                      onChange={(e) => setSheetDraft((prev) => ({ ...prev, workScope: e.target.value }))}
+                      rows={2}
+                      className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                    />
+                  ) : (
+                    <span>{livePo.workScope}</span>
+                  )}
                   {renderFieldPin('workScope', 'Phạm vi công việc', 'po-audit-pin-workScope')}
                 </span>
               </div>
@@ -796,7 +919,20 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <span
                       className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('laborTotalNet')}`}
                     >
-                      <span>{po.laborTotalNet.toLocaleString('en-US')}</span>
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.laborTotalNet ?? livePo.laborTotalNet ?? 0)}
+                          onChange={(e) =>
+                            setSheetDraft((prev) => ({
+                              ...prev,
+                              laborTotalNet: Number(e.target.value.replace(/[^\d]/g, '')) || 0,
+                            }))
+                          }
+                          className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5 text-right"
+                        />
+                      ) : (
+                        <span>{(livePo.laborTotalNet || 0).toLocaleString('en-US')}</span>
+                      )}
                       {renderFieldPin('laborTotalNet', 'Tổng tiền thực trả (Net)', 'po-audit-pin-laborTotalNet')}
                     </span>
                   </div>
@@ -827,14 +963,42 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <span
                       className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('preTaxAmount')}`}
                     >
-                      <span>{fin.preTaxAmount.toLocaleString('en-US')}</span>
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.preTaxAmount ?? livePo.preTaxAmount ?? 0)}
+                          onChange={(e) =>
+                            setSheetDraft((prev) => ({
+                              ...prev,
+                              preTaxAmount: Number(e.target.value.replace(/[^\d]/g, '')) || 0,
+                            }))
+                          }
+                          className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5 text-right"
+                        />
+                      ) : (
+                        <span>{fin.preTaxAmount.toLocaleString('en-US')}</span>
+                      )}
                       {renderFieldPin('preTaxAmount', 'Giá trị trước thuế', 'po-audit-pin-preTaxAmount')}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-12 gap-2 items-baseline">
                     <span className="col-span-5 font-bold uppercase">
-                      VAT ({fin.vatPercent}%):
+                      VAT (
+                      {sheetEditActive ? (
+                        <input
+                          value={String(sheetDraft.vatPercent ?? livePo.vatPercent ?? 0)}
+                          onChange={(e) =>
+                            setSheetDraft((prev) => ({
+                              ...prev,
+                              vatPercent: Number(e.target.value.replace(/[^\d.]/g, '')) || 0,
+                            }))
+                          }
+                          className="w-12 bg-amber-50 border border-amber-300 rounded px-1 py-0.5 text-right"
+                        />
+                      ) : (
+                        fin.vatPercent
+                      )}
+                      %):
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
                     <span
@@ -878,9 +1042,17 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   className={`col-span-7 font-bold font-mono-tabular inline-flex items-start ${highlightClass('contractNumber')}`}
                 >
                   <span>
-                    {fin.needsContract
-                      ? po.contractNumber || 'Chờ cấp số hợp đồng'
-                      : 'Không áp dụng (Giá trị ≤ 5.000.000 VNĐ)'}
+                    {sheetEditActive ? (
+                      <input
+                        value={String(sheetDraft.contractNumber ?? livePo.contractNumber ?? '')}
+                        onChange={(e) => setSheetDraft((prev) => ({ ...prev, contractNumber: e.target.value }))}
+                        className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                      />
+                    ) : fin.needsContract ? (
+                      livePo.contractNumber || 'Chờ cấp số hợp đồng'
+                    ) : (
+                      'Không áp dụng (Giá trị ≤ 5.000.000 VNĐ)'
+                    )}
                   </span>
                   {renderFieldPin('contractNumber', 'Số Hợp đồng', 'po-audit-pin-contractNumber')}
                 </span>
@@ -960,8 +1132,25 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <span className="col-span-5 font-bold uppercase">SỐ TK:</span>
                 <span className="col-span-7 font-bold inline-flex items-start">
                   <span>
-                    {po.bankAccountNumber || '—'}{' '}
-                    {po.bankName ? `TẠI NH ${po.bankName}` : ''}
+                    {sheetEditActive ? (
+                      <span className="flex flex-wrap gap-1 w-full">
+                        <input
+                          value={String(sheetDraft.bankAccountNumber ?? livePo.bankAccountNumber ?? '')}
+                          onChange={(e) => setSheetDraft((prev) => ({ ...prev, bankAccountNumber: e.target.value }))}
+                          className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                        />
+                        <input
+                          value={String(sheetDraft.bankName ?? livePo.bankName ?? '')}
+                          onChange={(e) => setSheetDraft((prev) => ({ ...prev, bankName: e.target.value }))}
+                          className="bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                        />
+                      </span>
+                    ) : (
+                      <>
+                        {livePo.bankAccountNumber || '—'}{' '}
+                        {livePo.bankName ? `TẠI NH ${livePo.bankName}` : ''}
+                      </>
+                    )}
                   </span>
                   {renderFieldPin(['bankAccountNumber', 'bankName'], 'Tài khoản / Ngân hàng')}
                 </span>
@@ -972,7 +1161,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <span
                   className={`col-span-7 font-bold uppercase inline-flex items-start ${highlightClass('bankAccountHolder')}`}
                 >
-                  <span>{po.bankAccountHolder || '—'}</span>
+                  {sheetEditActive ? (
+                    <input
+                      value={String(sheetDraft.bankAccountHolder ?? livePo.bankAccountHolder ?? '')}
+                      onChange={(e) => setSheetDraft((prev) => ({ ...prev, bankAccountHolder: e.target.value }))}
+                      className="w-full bg-amber-50 border border-amber-300 rounded px-1 py-0.5"
+                    />
+                  ) : (
+                    <span>{livePo.bankAccountHolder || '—'}</span>
+                  )}
                   {renderFieldPin('bankAccountHolder', 'Tên tài khoản')}
                 </span>
               </div>

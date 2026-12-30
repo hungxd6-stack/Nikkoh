@@ -5,12 +5,16 @@ interface ZoomableDocumentViewportProps {
   children: React.ReactNode;
   baseWidthPx?: number;
   label?: string;
+  hideControls?: boolean;
+  wheelZoom?: boolean;
 }
 
 export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> = ({
   children,
   baseWidthPx = 820,
   label,
+  hideControls = false,
+  wheelZoom = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -103,6 +107,18 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
     }
   };
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !wheelZoom) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setIsAutoFit(false);
+      setScale((prev) => clampScale(prev + (event.deltaY < 0 ? 0.08 : -0.08)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [clampScale, wheelZoom]);
+
   const pct = Math.round(scale * 100);
   const scaledWidth = Math.round(baseWidthPx * scale);
   const scaledHeight = measuredHeight ? Math.ceil(measuredHeight * scale) + 16 : undefined;
@@ -110,6 +126,7 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
   return (
     <div className="flex flex-col w-full print:block">
       {/* Compact Zoom Controls Toolbar */}
+      {!hideControls && (
       <div
         data-testid="doc-zoom-toolbar"
         className="no-print sticky top-0 z-20 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-900/90 backdrop-blur-md text-white border-b border-slate-700/80"
@@ -154,6 +171,7 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
           </button>
         </div>
       </div>
+      )}
 
       {/* 4-Way Pannable & Pinch-to-Zoom Document Canvas */}
       <div

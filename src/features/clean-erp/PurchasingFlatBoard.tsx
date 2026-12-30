@@ -38,6 +38,7 @@ import {
   VendorDossierWorkspace,
   type VendorDossierModel,
 } from './VendorDossierWorkspace';
+import type { InlineAddendumUpsertPayload } from '../../utils/poInlineAddendums';
 
 import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
 
@@ -136,6 +137,26 @@ export interface PurchasingFlatBoardProps {
         error?: string;
         remainderPaymentRequest?: import('../../types/nikkoh').PaymentRequest;
       };
+  onUpdateLinkedContract?: (
+    projectId: string,
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: import('../../types/nikkoh').HdtcContractData;
+      hdgktgData?: import('../../types/nikkoh').HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteLinkedContract?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateAdHocPaymentRequest?: (
     projectId: string,
     poId: string,
@@ -297,6 +318,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onCreateAdHocPaymentRequest,
+  onUpdateLinkedContract,
+  onCompleteLinkedContract,
+  onUpsertInlineAddendum,
 }) => {
   const isStaffPurchasingMode = !isExecutiveMode && !isReadOnlyBoard;
   const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>(
@@ -1643,6 +1667,21 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                   onCreateAdHocDntt={
                     onCreateAdHocPaymentRequest
                       ? (poId, payload) => onCreateAdHocPaymentRequest(project.id, poId, payload)
+                      : undefined
+                  }
+                  onSaveContract={
+                    onUpdateLinkedContract
+                      ? (poId, updates) => onUpdateLinkedContract(project.id, poId, updates)
+                      : undefined
+                  }
+                  onCompleteContract={
+                    onCompleteLinkedContract
+                      ? (poId) => onCompleteLinkedContract(project.id, poId)
+                      : undefined
+                  }
+                  onSaveAddendum={
+                    onUpsertInlineAddendum
+                      ? (poId, payload) => onUpsertInlineAddendum(project.id, poId, payload)
                       : undefined
                   }
                   onUploadDocs={(po, files, slot) => {

@@ -3,6 +3,12 @@ import { Loader2, Upload } from 'lucide-react';
 import type { PaymentRequest, Project, PurchaseOrder, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import type { UpsertPurchaseOrderPayload } from '../../utils/purchaseOrders';
+import {
+  computeInlineAddendumAmounts,
+  suggestNextInlineAddendumNumbers,
+  type InlineAddendumUpsertPayload,
+} from '../../utils/poInlineAddendums';
+import { COMPANY_LEGAL_NAME } from '../../utils/companyInfo';
 import type {
   ConfirmPaymentRequestPaidPayload,
   CreateAdHocPaymentRequestPayload,
@@ -16,7 +22,9 @@ import {
 } from '../../utils/vendorDossierAiCheck';
 import { PurchaseOrderPdfModal } from '../../components/PurchaseOrderPdfModal';
 import { PaymentRequestPdfModal } from '../../components/PaymentRequestPdfModal';
+import { LinkedContractModal } from '../../components/LinkedContractModal';
 import { ZoomableDocumentViewport } from '../../components/ZoomableDocumentViewport';
+import type { HdgktgContractData, HdtcContractData } from '../../types/nikkoh';
 
 export type DossierDocFile = {
   fileName: string;
@@ -71,6 +79,7 @@ function payloadFromPo(po: PurchaseOrder, patch: Partial<PurchaseOrder>): Upsert
     bankAccountNumber: next.bankAccountNumber || '',
     bankName: next.bankName || '',
     bankAccountHolder: next.bankAccountHolder || '',
+    laborTotalNet: typeof next.laborTotalNet === 'number' ? next.laborTotalNet : undefined,
     startDate: next.startDate || '',
     endDate: next.endDate || '',
     warrantyMode: next.warrantyMode || 'NONE',
@@ -178,6 +187,23 @@ export const VendorDossierWorkspace: React.FC<{
     files: File[],
     slot: DossierDocSlot
   ) => Promise<void> | void;
+  onSaveContract?: (
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: HdtcContractData;
+      hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteContract?: (
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveAddendum?: (
+    poId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreatePo?: () => void;
   executiveActions?: React.ReactNode;
 }> = ({
@@ -200,6 +226,9 @@ export const VendorDossierWorkspace: React.FC<{
   onConfirmDnttPaid,
   onCreateAdHocDntt,
   onUploadDocs,
+  onSaveContract,
+  onCompleteContract,
+  onSaveAddendum,
   onCreatePo,
   executiveActions,
 }) => {
@@ -214,17 +243,25 @@ export const VendorDossierWorkspace: React.FC<{
   const [rightPane, setRightPane] = useState<RightPane>('DNTT');
   const [phonePane, setPhonePane] = useState<'PO' | RightPane>('PO');
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(requests[0]?.id ?? null);
-  const [editingPo, setEditingPo] = useState(false);
-  const [poDraft, setPoDraft] = useState<Partial<PurchaseOrder>>({});
-  const [busy, setBusy] = useState(false);
+  const [draftingContract, setDraftingContract] = useState(false);
+  const [draftingAddendum, setDraftingAddendum] = useState(false);
+  const [addendumEditing, setAddendumEditing] = useState(false);
+  const [addendumSaving, setAddendumSaving] = useState(false);
+  const [addendumDraft, setAddendumDraft] = useState({
+    workScope: '',
+    preTaxAmount: 0,
+    vatPercent: 8,
+    note: '',
+  });
   const [message, setMessage] = useState('');
   const [dropOver, setDropOver] = useState<DossierDocSlot | null>(null);
   const [checkBusy, setCheckBusy] = useState(false);
   const [checkFindings, setCheckFindings] = useState<DossierCheckFinding[]>([]);
 
   useEffect(() => {
-    setEditingPo(false);
-    setPoDraft({});
+    setDraftingContract(false);
+    setDraftingAddendum(false);
+    setAddendumEditing(false);
     setMessage('');
     setCheckFindings([]);
     setSelectedRequestId(requests[0]?.id ?? null);
@@ -234,41 +271,17 @@ export const VendorDossierWorkspace: React.FC<{
 
   const selectedRequest = requests.find((req) => req.id === selectedRequestId) ?? requests[0];
   const poLocked = Boolean(po?.directorApproval) || po?.status === 'CANCELLED';
-
-  const poValue = (key: keyof PurchaseOrder) =>
-    String((editingPo ? poDraft[key] : po?.[key]) ?? po?.[key] ?? '');
-
-  const savePo = async () => {
-    if (!po || !onSavePo) return;
-    setBusy(true);
-    setMessage('');
-    try {
-      const res = await onSavePo(
-        payloadFromPo(po, {
-          partnerName: String(poDraft.partnerName ?? po.partnerName),
-          workScope: String(poDraft.workScope ?? po.workScope),
-          preTaxAmount: Number(poDraft.preTaxAmount ?? po.preTaxAmount) || 0,
-          vatPercent: Number(poDraft.vatPercent ?? po.vatPercent) || 0,
-          contractNumber: String(poDraft.contractNumber ?? po.contractNumber ?? ''),
-          bankAccountNumber: String(poDraft.bankAccountNumber ?? po.bankAccountNumber ?? ''),
-          bankName: String(poDraft.bankName ?? po.bankName ?? ''),
-          bankAccountHolder: String(poDraft.bankAccountHolder ?? po.bankAccountHolder ?? ''),
-          startDate: String(poDraft.startDate ?? po.startDate ?? ''),
-          endDate: String(poDraft.endDate ?? po.endDate ?? ''),
-          partnerAttention: String(poDraft.partnerAttention ?? po.partnerAttention ?? ''),
-          partnerMobile: String(poDraft.partnerMobile ?? po.partnerMobile ?? ''),
-        })
-      );
-      if (!res.ok) {
-        setMessage(res.error || 'Không lưu được PO.');
-        return;
-      }
-      setEditingPo(false);
-      setMessage('Đã lưu PO.');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const contractPo = useMemo(() => {
+    if (!po) return undefined;
+    if (!selectedRequest) return po;
+    return {
+      ...po,
+      contractNumber: po.contractNumber || selectedRequest.contractNumber || po.contractNumber,
+      bankAccountNumber: po.bankAccountNumber || selectedRequest.bankAccountNumber,
+      bankName: po.bankName || selectedRequest.bankName,
+      bankAccountHolder: po.bankAccountHolder || selectedRequest.beneficiaryName,
+    };
+  }, [po, selectedRequest]);
 
   const receiveFiles = async (slot: DossierDocSlot, files: File[]) => {
     if (!po || files.length === 0) return;
@@ -305,120 +318,10 @@ export const VendorDossierWorkspace: React.FC<{
     }
   };
 
-  const poEditor = po ? (
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3">
-      <Field label="Số PO" value={po.poNumber} editing={false} />
-      <Field label="Ngày PO" value={formatDateVN(po.poDate)} editing={false} />
-      <Field
-        label="Vendor"
-        value={poValue('partnerName')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, partnerName: value }))}
-      />
-      <Field
-        label="Người liên hệ"
-        value={poValue('partnerAttention')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, partnerAttention: value }))}
-      />
-      <div className="sm:col-span-2">
-        <Field
-          label="Phạm vi công việc"
-          value={poValue('workScope')}
-          editing={editingPo}
-          multiline
-          onChange={(value) => setPoDraft((prev) => ({ ...prev, workScope: value }))}
-        />
-      </div>
-      <Field
-        label="Giá trị trước thuế"
-        value={editingPo ? String(poDraft.preTaxAmount ?? po.preTaxAmount) : formatVND(po.preTaxAmount)}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, preTaxAmount: Number(value.replace(/[^\d]/g, '')) || 0 }))}
-      />
-      <Field
-        label="VAT %"
-        value={editingPo ? String(poDraft.vatPercent ?? po.vatPercent) : `${po.vatPercent}%`}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, vatPercent: Number(value.replace(/[^\d.]/g, '')) || 0 }))}
-      />
-      <Field
-        label="Số hợp đồng"
-        value={poValue('contractNumber')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, contractNumber: value }))}
-      />
-      <Field
-        label="Số tài khoản"
-        value={poValue('bankAccountNumber')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, bankAccountNumber: value }))}
-      />
-      <Field
-        label="Ngân hàng"
-        value={poValue('bankName')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, bankName: value }))}
-      />
-      <Field
-        label="Chủ tài khoản"
-        value={poValue('bankAccountHolder')}
-        editing={editingPo}
-        onChange={(value) => setPoDraft((prev) => ({ ...prev, bankAccountHolder: value }))}
-      />
-    </div>
-  ) : null;
-
   const poSheet = (
     <div className="flex flex-col min-h-0 h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-white">
         <p className="text-sm font-extrabold text-slate-900">Phiếu PO</p>
-        <div className="flex flex-wrap gap-2">
-          {canEditPo && po && !poLocked && onSavePo && !editingPo && (
-            <button
-              type="button"
-              onClick={() => {
-                setPoDraft({
-                  partnerName: po.partnerName,
-                  workScope: po.workScope,
-                  preTaxAmount: po.preTaxAmount,
-                  vatPercent: po.vatPercent,
-                  contractNumber: po.contractNumber,
-                  bankAccountNumber: po.bankAccountNumber,
-                  bankName: po.bankName,
-                  bankAccountHolder: po.bankAccountHolder,
-                  startDate: po.startDate,
-                  endDate: po.endDate,
-                  partnerAttention: po.partnerAttention,
-                  partnerMobile: po.partnerMobile,
-                });
-                setEditingPo(true);
-              }}
-              className="hidden md:inline-flex min-h-[36px] px-3 items-center rounded-lg bg-slate-900 text-white text-sm font-bold cursor-pointer"
-            >
-              Sửa trên tờ
-            </button>
-          )}
-          {editingPo && (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void savePo()}
-                className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-sm font-bold cursor-pointer disabled:opacity-60"
-              >
-                Lưu
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditingPo(false)}
-                className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold cursor-pointer"
-              >
-                Hủy
-              </button>
-            </>
-          )}
-        </div>
       </div>
       <div className="flex-1 min-h-0 overflow-auto bg-slate-100">
         {!po ? (
@@ -434,10 +337,8 @@ export const VendorDossierWorkspace: React.FC<{
               </button>
             )}
           </div>
-        ) : editingPo ? (
-          poEditor
         ) : (
-          <ZoomableDocumentViewport label={`PO ${po.poNumber}`} baseWidthPx={820}>
+          <ZoomableDocumentViewport label={`PO ${po.poNumber}`} baseWidthPx={820} hideControls wheelZoom>
             <PurchaseOrderPdfModal
               embedded
               project={project}
@@ -449,6 +350,11 @@ export const VendorDossierWorkspace: React.FC<{
               onClose={() => undefined}
               onCompletePo={onCompletePo ? () => onCompletePo(po.id) : undefined}
               onApprovePoTier={onApprovePoTier ? (tier) => onApprovePoTier(po.id, tier) : undefined}
+              onSaveSheet={
+                onSavePo
+                  ? (patch) => onSavePo(payloadFromPo(po, patch))
+                  : undefined
+              }
             />
           </ZoomableDocumentViewport>
         )}
@@ -489,6 +395,8 @@ export const VendorDossierWorkspace: React.FC<{
           <ZoomableDocumentViewport
             label={`ĐNTT ${selectedRequest.installmentLabel || selectedRequest.requestNumber}`}
             baseWidthPx={820}
+            hideControls
+            wheelZoom
           >
             <PaymentRequestPdfModal
               embedded
@@ -560,13 +468,292 @@ export const VendorDossierWorkspace: React.FC<{
     },
   };
 
+  const startAddendumDraft = () => {
+    if (!po) return;
+    const dnttAmount = selectedRequest
+      ? selectedRequest.actualPaymentAmount || selectedRequest.requestedAmount || 0
+      : 0;
+    setAddendumDraft({
+      workScope:
+        selectedRequest?.note ||
+        po.workScope ||
+        'Điều chỉnh phạm vi / giá trị theo PO và ĐNTT đang mở',
+      preTaxAmount: po.preTaxAmount || dnttAmount,
+      vatPercent: po.vatPercent || 0,
+      note: selectedRequest
+        ? `Căn cứ ĐNTT ${selectedRequest.requestNumber} · ${selectedRequest.installmentLabel || ''}`.trim()
+        : `Căn cứ PO ${po.poNumber}`,
+    });
+    setAddendumEditing(true);
+    setDraftingAddendum(true);
+  };
+
+  const contractDraftSheet = () => {
+    if (!po || !contractPo) return null;
+    const isLabor = po.partnerType === 'LABOR';
+    return (
+      <div className="flex flex-col min-h-0 h-full">
+        <div className="px-3 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-extrabold text-slate-900">
+            {isLabor ? 'Soạn thảo HĐ giao khoán trọn gói' : 'Soạn thảo hợp đồng'}
+          </p>
+          <button
+            type="button"
+            onClick={() => setDraftingContract(false)}
+            className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold cursor-pointer"
+          >
+            Đóng soạn thảo
+          </button>
+        </div>
+        {isLabor && (
+          <p className="px-3 py-2 text-sm font-semibold text-amber-950 bg-amber-50 border-b border-amber-200">
+            PO tổ thợ: Purchasing bắt buộc lập Hợp đồng giao khoán trọn gói. Thợ không tự soạn được.
+          </p>
+        )}
+        <div className="flex-1 min-h-0 overflow-auto bg-slate-100">
+          <ZoomableDocumentViewport
+            label={`Hợp đồng ${po.poNumber}`}
+            baseWidthPx={820}
+            hideControls
+            wheelZoom
+          >
+            <LinkedContractModal
+              embedded
+              defaultEditMode
+              project={project}
+              po={contractPo}
+              currentUser={currentUser}
+              canManage={canEditPo || currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'PURCHASING'}
+              onClose={() => setDraftingContract(false)}
+              onSaveContract={async (updates) => {
+                if (!onSaveContract) return { ok: false, error: 'Chưa kết nối hàm lưu hợp đồng.' };
+                return onSaveContract(po.id, updates);
+              }}
+              onCompleteContract={async () => {
+                if (!onCompleteContract) return { ok: false, error: 'Chưa kết nối hàm gửi hợp đồng.' };
+                return onCompleteContract(po.id);
+              }}
+            />
+          </ZoomableDocumentViewport>
+        </div>
+      </div>
+    );
+  };
+
+  const addendumDraftSheet = () => {
+    if (!po) return null;
+    const numbers = suggestNextInlineAddendumNumbers(po);
+    const amounts = computeInlineAddendumAmounts(
+      addendumDraft.preTaxAmount,
+      addendumDraft.vatPercent,
+      po.partnerType
+    );
+    const bankAccount = po.bankAccountNumber || selectedRequest?.bankAccountNumber || '—';
+    const bankName = po.bankName || selectedRequest?.bankName || '';
+    const holder = po.bankAccountHolder || selectedRequest?.beneficiaryName || po.partnerName;
+    return (
+      <div className="flex flex-col min-h-0 h-full">
+        <div className="px-3 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-extrabold text-slate-900">Soạn thảo phụ lục</p>
+          <div className="flex flex-wrap gap-2">
+            {!addendumEditing ? (
+              <button
+                type="button"
+                onClick={() => setAddendumEditing(true)}
+                className="min-h-[36px] px-3 rounded-lg bg-slate-900 text-white text-sm font-bold cursor-pointer"
+              >
+                Sửa
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={addendumSaving}
+                  onClick={async () => {
+                    if (!onSaveAddendum) {
+                      setMessage('Chưa kết nối hàm lưu phụ lục.');
+                      return;
+                    }
+                    setAddendumSaving(true);
+                    const res = await onSaveAddendum(po.id, {
+                      workScope: addendumDraft.workScope,
+                      preTaxAmount: addendumDraft.preTaxAmount,
+                      vatPercent: addendumDraft.vatPercent,
+                      note: addendumDraft.note,
+                      contractAddendumNumber: numbers.contractAddendumNumber,
+                      addendumPoNumber: numbers.addendumPoNumber,
+                    });
+                    setAddendumSaving(false);
+                    if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+                      setMessage(res.error || 'Không lưu được phụ lục.');
+                      return;
+                    }
+                    setAddendumEditing(false);
+                    setMessage('Đã lưu phụ lục từ mẫu, điền theo PO và ĐNTT.');
+                  }}
+                  className="min-h-[36px] px-3 rounded-lg bg-emerald-700 text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {addendumSaving ? 'Đang lưu...' : 'Lưu'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddendumEditing(false)}
+                  className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setDraftingAddendum(false);
+                setAddendumEditing(false);
+              }}
+              className="min-h-[36px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold cursor-pointer"
+            >
+              Đóng soạn thảo
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 min-h-0 overflow-auto bg-slate-100">
+          <ZoomableDocumentViewport
+            label={`Phụ lục ${po.poNumber}`}
+            baseWidthPx={820}
+            hideControls
+            wheelZoom
+          >
+            <article className="bg-white text-slate-950 px-8 py-8 shadow-sm" style={{ width: 820, minHeight: 1100 }}>
+              <p className="text-center text-xs font-bold uppercase tracking-wide">{COMPANY_LEGAL_NAME}</p>
+              <h2 className="mt-3 text-center text-xl font-extrabold uppercase">Phụ lục hợp đồng</h2>
+              <p className="mt-1 text-center text-sm font-semibold">{numbers.contractAddendumNumber}</p>
+              <div className="mt-6 space-y-2 text-sm leading-6">
+                <p>
+                  Căn cứ Hợp đồng số <strong>{po.contractNumber || selectedRequest?.contractNumber || '—'}</strong>
+                  {' '}và PO <strong>{po.poNumber}</strong>.
+                </p>
+                <p>
+                  Bên A: <strong>{COMPANY_LEGAL_NAME}</strong>
+                </p>
+                <p>
+                  Bên B: <strong>{po.partnerName}</strong>
+                  {po.partnerTaxCode ? ` · MST ${po.partnerTaxCode}` : ''}
+                </p>
+                <p>
+                  ĐNTT đối chiếu:{' '}
+                  <strong>
+                    {selectedRequest
+                      ? `${selectedRequest.requestNumber} · ${formatVND(selectedRequest.actualPaymentAmount || selectedRequest.requestedAmount || 0)}`
+                      : 'Chưa có ĐNTT'}
+                  </strong>
+                </p>
+                <p>
+                  Tài khoản nhận tiền: <strong>{bankAccount}</strong>
+                  {bankName ? ` tại ${bankName}` : ''} · {holder}
+                </p>
+                <div>
+                  <p className="font-bold">Nội dung phụ lục</p>
+                  {addendumEditing ? (
+                    <textarea
+                      value={addendumDraft.workScope}
+                      onChange={(e) => setAddendumDraft((prev) => ({ ...prev, workScope: e.target.value }))}
+                      rows={4}
+                      className="mt-1 w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm"
+                    />
+                  ) : (
+                    <p className="whitespace-pre-wrap">{addendumDraft.workScope || '—'}</p>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="font-bold">Giá trị trước thuế</span>
+                    {addendumEditing ? (
+                      <input
+                        value={String(addendumDraft.preTaxAmount)}
+                        onChange={(e) =>
+                          setAddendumDraft((prev) => ({
+                            ...prev,
+                            preTaxAmount: Number(e.target.value.replace(/[^\d-]/g, '')) || 0,
+                          }))
+                        }
+                        className="mt-1 w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm"
+                      />
+                    ) : (
+                      <p>{formatVND(addendumDraft.preTaxAmount)}</p>
+                    )}
+                  </label>
+                  <label className="block">
+                    <span className="font-bold">VAT %</span>
+                    {addendumEditing ? (
+                      <input
+                        value={String(addendumDraft.vatPercent)}
+                        onChange={(e) =>
+                          setAddendumDraft((prev) => ({
+                            ...prev,
+                            vatPercent: Number(e.target.value.replace(/[^\d.]/g, '')) || 0,
+                          }))
+                        }
+                        className="mt-1 w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm"
+                      />
+                    ) : (
+                      <p>{addendumDraft.vatPercent}%</p>
+                    )}
+                  </label>
+                </div>
+                <p>
+                  Tổng giá trị phụ lục: <strong>{formatVND(amounts.totalAmount)}</strong>
+                </p>
+                <div>
+                  <p className="font-bold">Ghi chú</p>
+                  {addendumEditing ? (
+                    <textarea
+                      value={addendumDraft.note}
+                      onChange={(e) => setAddendumDraft((prev) => ({ ...prev, note: e.target.value }))}
+                      rows={2}
+                      className="mt-1 w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm"
+                    />
+                  ) : (
+                    <p className="whitespace-pre-wrap">{addendumDraft.note || '—'}</p>
+                  )}
+                </div>
+              </div>
+            </article>
+          </ZoomableDocumentViewport>
+        </div>
+      </div>
+    );
+  };
+
   const supportingSheet = (pane: Exclude<RightPane, 'DNTT'>) => {
+    if (pane === 'CONTRACT' && draftingContract) return contractDraftSheet();
+    if (pane === 'ADDENDUM' && draftingAddendum) return addendumDraftSheet();
     const meta = slotMeta[pane];
     return (
       <div className="flex flex-col min-h-0 h-full">
-        <div className="px-3 py-2 border-b border-slate-200 bg-white">
+        <div className="px-3 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-extrabold text-slate-900">{meta.title}</p>
+          {(pane === 'CONTRACT' || pane === 'ADDENDUM') && po && (
+            <button
+              type="button"
+              onClick={() => {
+                if (pane === 'CONTRACT') setDraftingContract(true);
+                else startAddendumDraft();
+              }}
+              className="min-h-[36px] px-3 rounded-lg bg-slate-900 text-white text-sm font-bold cursor-pointer"
+            >
+              {pane === 'ADDENDUM'
+                ? 'Soạn thảo phụ lục'
+                : po.partnerType === 'LABOR'
+                ? 'Soạn thảo HĐ giao khoán'
+                : 'Soạn thảo hợp đồng'}
+            </button>
+          )}
         </div>
+        {pane === 'CONTRACT' && po?.partnerType === 'LABOR' && (
+          <p className="px-3 py-2 text-sm font-semibold text-amber-950 bg-amber-50 border-b border-amber-200">
+            PO tổ thợ: Purchasing bắt buộc lập Hợp đồng giao khoán trọn gói vì thợ không tự làm được.
+          </p>
+        )}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -607,6 +794,17 @@ export const VendorDossierWorkspace: React.FC<{
               />
             </label>
           </div>
+          {pane === 'ADDENDUM' && (po?.inlineAddendums ?? []).filter((item) => item.status !== 'CANCELLED').length > 0 && (
+            <ul className="space-y-1">
+              {(po?.inlineAddendums ?? [])
+                .filter((item) => item.status !== 'CANCELLED')
+                .map((item) => (
+                  <li key={item.id} className="text-sm font-semibold text-slate-800">
+                    {item.contractAddendumNumber || item.addendumPoNumber} · {item.workScope} · {formatVND(item.totalAmount)}
+                  </li>
+                ))}
+            </ul>
+          )}
           {meta.files.length === 0 ? (
             <p className="text-sm text-slate-600">{meta.empty}</p>
           ) : (

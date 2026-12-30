@@ -105,9 +105,9 @@ export function needsFormalContract(
 ): boolean {
   if (skipContract) return false;
   const rounded = Math.round(totalAfterVat);
-  // Gói Nhân công / Tổ thợ < 5.000.000 VNĐ được miễn bắt buộc lập Hợp đồng giao khoán (HĐGKTG)
+  // Tổ thợ không tự soạn được hợp đồng: Purchasing luôn lập HĐ giao khoán trọn gói.
   if (partnerType === 'LABOR') {
-    return rounded >= PO_CONTRACT_THRESHOLD_VND;
+    return true;
   }
   return rounded > PO_CONTRACT_THRESHOLD_VND;
 }
@@ -116,7 +116,7 @@ export function needsFormalContract(
  * Kiểm tra PO có thực sự đang cần Purchasing hoàn thiện Hợp đồng gửi Kế toán hay không.
  * TUYỆT ĐỐI trả về `false` nếu thỏa mãn 1 trong các điều kiện:
  * 1. PO đã hủy hoặc đã thanh toán 100% (`remaining <= 0`).
- * 2. PO đã chọn Bỏ qua Hợp đồng (`skipContract === true`) hoặc được miễn HĐ (VD: Tổ thợ < 5tr, NCC/Thầu phụ <= 5tr).
+ * 2. PO đã chọn Bỏ qua Hợp đồng (`skipContract === true`) hoặc được miễn HĐ (VD: NCC/Thầu phụ <= 5tr). Tổ thợ luôn cần HĐGKTG.
  * 3. Hợp đồng đã gửi Kế toán (`contractStatus === 'COMPLETED'`, `contractSubmittedToAccountantAt`, `PENDING_ACCOUNTANT`, `APPROVED_FOR_PRINT`).
  * 4. Hồ sơ đã chuyển sang bước lập/gửi/thanh toán ĐNTT hoặc đã chi từ Tạm ứng.
  */
