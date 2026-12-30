@@ -888,3 +888,51 @@ test('computeGanttProgressLinePoints computes left-jag (behind), right-jag (ahea
   assert.match(segments[5].tooltipText, /Vượt tiến độ \+\d+ ngày \(Đạt 30%\)/);
 });
 
+test('schedule penalty uses actual completion date, not forecast or planned task end', () => {
+  const plannedLate: Project = {
+    ...baseProject,
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    endDate: '2026-12-27',
+    completedDate: undefined,
+    expectedCompletionDate: '2026-12-30',
+    scheduleTasks: [
+      {
+        id: 't-plan',
+        wbs: '1',
+        name: 'Lắp sàn',
+        plannedStart: '2026-12-24',
+        plannedEnd: '2026-12-30',
+        plannedProgress: 100,
+        actualProgress: 100,
+        assigneeRole: 'PM',
+      },
+    ],
+  };
+  const forecastOnly = calculateBonusDistribution(plannedLate, []);
+  assert.equal(forecastOnly.scheduleDelayDays, 0);
+  assert.equal(forecastOnly.totalSchedulePenalty, 0);
+
+  const actualLate = calculateBonusDistribution(
+    {
+      ...plannedLate,
+      scheduleTasks: [
+        {
+          ...plannedLate.scheduleTasks[0],
+          actualEnd: '2026-12-30',
+        },
+      ],
+    },
+    []
+  );
+  assert.equal(actualLate.currentExpectedEndDate, '2026-12-30');
+  assert.equal(actualLate.scheduleDelayDays, 3);
+
+  const recordedFinish = calculateBonusDistribution(
+    { ...plannedLate, completedDate: '2026-12-27' },
+    []
+  );
+  assert.equal(recordedFinish.scheduleDelayDays, 0);
+  assert.equal(recordedFinish.totalSchedulePenalty, 0);
+});
+

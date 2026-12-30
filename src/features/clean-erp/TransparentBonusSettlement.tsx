@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   Lock,
@@ -9,6 +10,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { PenaltyAdjustmentPanel } from '../../components/PenaltyAdjustmentPanel';
+import { resolveBonusCompletionDate } from '../../utils/bonusCompletionDate';
 import {
   Project,
   ProjectBonusShareItem,
@@ -49,6 +52,22 @@ export interface TransparentBonusSettlementProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectAdjustPenalty?: (
+    projectId: string,
+    amount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onProposePenaltyAdjustment?: (
+    projectId: string,
+    proposedAmount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewPenaltyProposal?: (
+    projectId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateHandoverDate?: (projectId: string, handoverDate: string) => void;
 }
 
 interface ApprovedLockMeta {
@@ -93,6 +112,10 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
   onCompleteProjectHandover,
   onRecalculateBonusSettlement,
   onUpdateBonusMemberTncn,
+  onDirectAdjustPenalty,
+  onProposePenaltyAdjustment,
+  onReviewPenaltyProposal,
+  onUpdateHandoverDate,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isProjectCompleted = isProjectBonusSettled(project);
@@ -123,6 +146,15 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
   const [approving, setApproving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [tncnDrafts, setTncnDrafts] = useState<Record<string, string>>({});
+  const completion = resolveBonusCompletionDate(project);
+  const [completionDateDraft, setCompletionDateDraft] = useState(
+    project.completedDate || completion.date || ''
+  );
+  const bonusPaid = project.bonusSettlement?.status === 'PAID';
+
+  useEffect(() => {
+    setCompletionDateDraft(project.completedDate || completion.date || '');
+  }, [project.completedDate, completion.date]);
 
   useEffect(() => {
     setDirectorLock(loadDirectorLockMeta(project, bonusSummary.activeDistributablePool));
@@ -517,6 +549,166 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
         </div>
       </section>
 
+      <section
+        data-testid="transparent-bonus-penalty-explain"
+        className="rounded-xl border border-rose-200 bg-white overflow-hidden"
+      >
+        <div className="px-5 py-3 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              Khấu trừ phạt vào thưởng team
+            </h3>
+          </div>
+          <p className="text-sm font-extrabold text-rose-700 tabular-nums">
+            {bonusSummary.effectiveTotalPenalty > 0
+              ? `-${formatVND(bonusSummary.effectiveTotalPenalty)}`
+              : '0 đ'}
+          </p>
+        </div>
+        <div className="px-5 py-4 space-y-3 text-sm text-slate-700">
+          <p>
+            Ngày dùng để tính chậm tiến độ:{' '}
+            <strong>
+              {completion.date ? formatDateVN(completion.date) : 'Chưa có ngày hoàn thành thực tế'}
+            </strong>
+            {completion.source === 'completedDate'
+              ? ' · lấy từ ngày chốt hoàn thành trên hệ thống'
+              : completion.source === 'actualTaskEnd'
+                ? ' · lấy từ ngày kết thúc thực tế của hạng mục'
+                : ' · chưa tính phạt chậm vì chưa có ngày hoàn thành thật'}
+            {project.endDate ? ` · Kế hoạch kết thúc ${formatDateVN(project.endDate)}` : ''}
+          </p>
+          {bonusSummary.scheduleDelayDays > 0 ? (
+            <p>
+              Phạt chậm tiến độ: <strong>{bonusSummary.scheduleDelayDays} ngày</strong> × 0,1% ×{' '}
+              {formatVND(financials.effectiveContractValue)} ={' '}
+              <strong className="text-rose-700">-{formatVND(bonusSummary.autoSchedulePenalty)}</strong>
+              {bonusSummary.isPenaltyOverridden
+                ? ` · đang áp dụng ${formatVND(bonusSummary.totalSchedulePenalty)}`
+                : ''}
+            </p>
+          ) : (
+            <p>Không phạt chậm tiến độ.</p>
+          )}
+          {bonusSummary.overBudgetAmount > 0 || bonusSummary.autoBudgetPenalty > 0 ? (
+            <p>
+              Phạt vượt ngân sách: chi thực tế {formatVND(financials.totalActualSpent)} vượt dự toán{' '}
+              {formatVND(financials.initialBudget)} phần{' '}
+              <strong className="text-rose-700">-{formatVND(bonusSummary.autoBudgetPenalty)}</strong>
+              {bonusSummary.isPenaltyOverridden
+                ? ` · đang áp dụng ${formatVND(bonusSummary.totalBudgetPenalty)}`
+                : ''}
+            </p>
+          ) : (
+            <p>Không phạt vượt ngân sách.</p>
+          )}
+          {bonusSummary.settlementDelayDays > 0 || bonusSummary.autoSettlementPenalty > 0 ? (
+            <p>
+              Phạt chậm hồ sơ quyết toán: hạn {formatDateVN(bonusSummary.settlementDueDate)}, đối chiếu{' '}
+              {bonusSummary.settlementRefDate
+                ? formatDateVN(bonusSummary.settlementRefDate)
+                : 'chưa có ngày'}
+              , chậm {bonusSummary.settlementDelayDays} ngày ={' '}
+              <strong className="text-rose-700">
+                -{formatVND(bonusSummary.autoSettlementPenalty)}
+              </strong>
+              {bonusSummary.isPenaltyOverridden
+                ? ` · đang áp dụng ${formatVND(bonusSummary.totalSettlementPenalty)}`
+                : ''}
+            </p>
+          ) : (
+            <p>Không phạt chậm hồ sơ quyết toán.</p>
+          )}
+          {bonusSummary.isPenaltyOverridden && (
+            <p className="font-semibold text-amber-800">
+              Giám đốc đã điều chỉnh mức phạt đang áp dụng thành{' '}
+              {formatVND(bonusSummary.effectiveTotalPenalty)}.
+              {project.penaltyAdjustment?.history?.[0]?.reason
+                ? ` Lý do: ${project.penaltyAdjustment.history[0].reason}`
+                : ''}
+            </p>
+          )}
+          <div className="space-y-1.5">
+            <p className="font-bold text-slate-900">Ai bị trừ và trừ vì khoản nào</p>
+            {bonusSummary.rows
+              .filter(
+                (row) =>
+                  (row.schedulePenalty || 0) +
+                    (row.budgetPenalty || 0) +
+                    (row.settlementPenalty || 0) >
+                  0
+              )
+              .map((row) => {
+                const parts: string[] = [];
+                if (row.schedulePenalty > 0) {
+                  parts.push(`chậm tiến độ -${formatVND(row.schedulePenalty)}`);
+                }
+                if (row.budgetPenalty > 0) {
+                  parts.push(`vượt ngân sách -${formatVND(row.budgetPenalty)}`);
+                }
+                if (row.settlementPenalty > 0) {
+                  parts.push(`chậm quyết toán -${formatVND(row.settlementPenalty)}`);
+                }
+                return (
+                  <p key={row.slotKey}>
+                    <strong>{row.userName}</strong> ({row.roleLabel}): {parts.join(' · ')}
+                  </p>
+                );
+              })}
+            {bonusSummary.effectiveTotalPenalty <= 0 && (
+              <p>Không thành viên nào bị trừ thưởng vì phạt.</p>
+            )}
+          </div>
+
+          {isSuperAdmin && onUpdateHandoverDate && !bonusPaid && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 space-y-2">
+              <p className="font-bold text-slate-900">Sửa ngày hoàn thành nếu hệ thống ghi sai</p>
+              <p className="text-slate-600">
+                Phạt chậm tiến độ đang tính theo ngày này. Sửa đúng ngày hoàn thành thật thì mức phạt được tính lại.
+              </p>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="text-sm font-semibold text-slate-700">
+                  Ngày hoàn thành thực tế
+                  <input
+                    type="date"
+                    data-testid="transparent-bonus-completion-date"
+                    value={completionDateDraft}
+                    onChange={(e) => setCompletionDateDraft(e.target.value)}
+                    className="mt-1 block min-h-[40px] rounded-md border border-slate-300 bg-white px-2 py-1 text-sm font-semibold text-slate-900"
+                  />
+                </label>
+                <button
+                  type="button"
+                  data-testid="transparent-bonus-save-completion-date"
+                  disabled={!completionDateDraft || completionDateDraft === (project.completedDate || '')}
+                  onClick={() => {
+                    if (!completionDateDraft) return;
+                    onUpdateHandoverDate(project.id, completionDateDraft);
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã cập nhật ngày hoàn thành thành ${formatDateVN(completionDateDraft)} và tính lại phạt.`,
+                    });
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-bold disabled:opacity-40 cursor-pointer"
+                >
+                  Lưu ngày hoàn thành
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <PenaltyAdjustmentPanel
+        project={project}
+        currentUser={currentUser}
+        summary={bonusSummary}
+        onDirectAdjustPenalty={onDirectAdjustPenalty}
+        onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+        onReviewPenaltyProposal={onReviewPenaltyProposal}
+      />
+
       {/* PART 3: BẢNG PHÂN BỔ THƯỞNG TỪNG CÁ NHÂN */}
       <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -639,7 +831,18 @@ export const TransparentBonusSettlement: React.FC<TransparentBonusSettlementProp
                       {formatVND(liveGross)}
                     </td>
                     <td className="px-3 py-3 text-right font-semibold text-rose-700 tabular-nums">
-                      {penaltyTotal > 0 ? `-${formatVND(penaltyTotal)}` : '0 đ'}
+                      <div>{penaltyTotal > 0 ? `-${formatVND(penaltyTotal)}` : '0 đ'}</div>
+                      {penaltyTotal > 0 && (
+                        <div className="mt-0.5 text-[11px] font-semibold text-rose-600">
+                          {[
+                            row.schedulePenalty > 0 ? 'Chậm tiến độ' : '',
+                            row.budgetPenalty > 0 ? 'Vượt ngân sách' : '',
+                            row.settlementPenalty > 0 ? 'Chậm quyết toán' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-3 text-right tabular-nums">
                       {canEditTncn && row.slotKey !== 'RESERVE' ? (

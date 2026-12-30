@@ -63,6 +63,7 @@ import {
   getVerifiedProjectMemberIds,
   sanitizeBonusShareItems,
 } from './projectTeamSanitizer';
+import { localDateIso, resolveBonusCompletionDate } from './bonusCompletionDate';
 
 export {
   calculateExpectedCostBudget,
@@ -736,16 +737,9 @@ export function calculateBonusDistribution(
     bonusPoolAmount = financials.teamBonusPoolAmount;
   }
 
-  // Step 2 metrics
-  const taskEnds = project.scheduleTasks
-    .map((t) => t.actualEnd || t.plannedEnd)
-    .filter(Boolean)
-    .sort();
-  const maxTaskEnd = taskEnds.length > 0 ? taskEnds[taskEnds.length - 1] : '';
-  const currentExpectedEndDate =
-    project.completedDate ||
-    project.expectedCompletionDate ||
-    (maxTaskEnd && maxTaskEnd > project.endDate ? maxTaskEnd : project.endDate);
+  // Step 2 metrics — chỉ tính chậm theo ngày hoàn thành thật
+  const completion = resolveBonusCompletionDate(project);
+  const currentExpectedEndDate = completion.date;
 
   const scheduleDelayDays =
     currentExpectedEndDate && project.endDate
@@ -760,7 +754,7 @@ export function calculateBonusDistribution(
   const settlementDueDays = project.settlementDueDays ?? 30;
   const settlementBaseDate = project.completedDate || currentExpectedEndDate || project.endDate;
   const settlementDueDate = addDaysToDateStr(settlementBaseDate, settlementDueDays);
-  const todayStr = referenceDate ?? new Date().toISOString().slice(0, 10);
+  const todayStr = referenceDate ?? localDateIso();
   const settlementRefDate =
     project.settlementCompletedDate || (isCompleted ? todayStr : '');
   const settlementDelayDays =

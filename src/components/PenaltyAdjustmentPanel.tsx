@@ -49,7 +49,7 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
 }) => {
   const isSuperAdmin =
     currentUser.role === 'SUPER_ADMIN' || canDirectAdjustPenalty(currentUser);
-  const isAssignedGdda = canProposePenaltyAdjustment(currentUser, project);
+  const canPropose = canProposePenaltyAdjustment(currentUser, project);
 
   const [showDirectForm, setShowDirectForm] = useState(false);
   const [directAmount, setDirectAmount] = useState<string>(
@@ -262,7 +262,7 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
             </button>
           )}
 
-          {isAssignedGdda && onProposePenaltyAdjustment && (
+          {canPropose && onProposePenaltyAdjustment && (
             <button
               type="button"
               onClick={handleOpenProposeForm}
@@ -418,13 +418,13 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
       )}
 
       {/* GĐDA Proposal Form */}
-      {showProposeForm && isAssignedGdda && (
+      {showProposeForm && canPropose && (
         <form
           onSubmit={handleSubmitProposal}
           className="p-3.5 rounded-xl bg-white border border-amber-300 space-y-3"
         >
           <p className="font-bold text-slate-900">
-            GĐDA đề xuất điều chỉnh mức khấu trừ phạt lên Giám đốc công ty
+            Đề xuất điều chỉnh mức khấu trừ phạt lên Giám đốc công ty
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -495,7 +495,7 @@ export const PenaltyAdjustmentPanel: React.FC<PenaltyAdjustmentPanelProps> = ({
                 item.action === 'DIRECT_ADJUST'
                   ? 'Giám đốc điều chỉnh'
                   : item.action === 'PROPOSED'
-                  ? 'GĐDA đề xuất'
+                  ? 'Đề xuất điều chỉnh'
                   : item.action === 'APPROVED'
                   ? 'Đã phê duyệt'
                   : 'Đã từ chối';

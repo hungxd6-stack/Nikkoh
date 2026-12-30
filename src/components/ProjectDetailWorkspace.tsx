@@ -3371,6 +3371,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           }}
           onCompleteProjectHandover={onCompleteProjectHandover}
           onUpdateSettlementDates={onUpdateSettlementDates}
+          onUpdateHandoverDate={onUpdateHandoverDate}
           onAddAcceptanceRecord={onAddAcceptanceRecord}
           onUpdateAcceptanceRecord={onUpdateAcceptanceRecord}
           onAddWarrantyIncident={onAddWarrantyIncident}

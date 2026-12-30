@@ -122,6 +122,7 @@ import {
   syncSettledProjectsBonusSettlements,
 } from './utils/bonusSettlement';
 import { evaluateProjectClosureReadiness } from './utils/projectClosureAudit';
+import { latestActualTaskEnd, localDateIso } from './utils/bonusCompletionDate';
 import {
   applyMemberRemovalAndHandover,
   applyUpdateDepartedMemberBonusDecision,
@@ -3134,7 +3135,7 @@ export default function App() {
     if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
       return;
     }
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = localDateIso();
     const nowIso = new Date().toISOString();
     const existing = state.projects.find((p) => p.id === projectId);
     if (!existing) return;
@@ -3162,7 +3163,10 @@ export default function App() {
     // Đóng & xác nhận hoàn thành dự án CHỈ cập nhật trạng thái hoàn thành/bàn giao
     // và tự động cập nhật mốc ngày dự kiến Quyết toán (= ngày hoàn thành + 15 ngày hoặc offset HĐ nếu chưa nhập tay),
     // TUYỆT ĐỐI không tự tính nhảy, nhân thêm VAT hay ghi đè Giá trị Quyết toán / Phát sinh.
-    const effectiveCompletedDate = existing.completedDate || todayStr;
+    // Ngày hoàn thành dùng để tính phạt: ưu tiên ngày đã chốt, rồi ngày kết thúc thực tế của hạng mục.
+    // Không lấy ngày bấm đóng dự án nếu hạng mục đã có ngày kết thúc thực tế.
+    const effectiveCompletedDate =
+      existing.completedDate || latestActualTaskEnd(existing) || todayStr;
     const existingTerms = existing.clientPaymentTerms;
     const hasManualSettlementDate = Boolean(
       existingTerms?.manualExpectedDateOverrides?.SETTLEMENT
@@ -10159,11 +10163,26 @@ export default function App() {
           }
         : existingTerms;
 
-    const updatedProj: Project = {
+    const datedProject: Project = {
       ...target,
       completedDate: handoverDate,
       clientPaymentTerms: nextTerms,
       warrantyExpiryAlertSentAt: undefined,
+    };
+    const rebuiltSettlement =
+      datedProject.stage === 'COMPLETED' && datedProject.bonusSettlement?.status !== 'PAID'
+        ? buildProjectBonusSettlement(
+            datedProject,
+            state.users,
+            currentUser
+              ? { id: currentUser.id, name: currentUser.name }
+              : { id: 'system', name: 'Hệ thống tự động' },
+            new Date().toISOString()
+          )
+        : datedProject.bonusSettlement;
+    const updatedProj: Project = {
+      ...datedProject,
+      ...(rebuiltSettlement ? { bonusSettlement: rebuiltSettlement } : {}),
     };
     void updateDuAnDirect(updatedProj);
     updateState((prev) => ({

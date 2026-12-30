@@ -23,6 +23,7 @@ import {
   isConstructionAdvanceKt02Entry,
   syncConstructionAdvancesToSiteAdvances,
 } from './siteSupervisorWorkflow';
+import { localDateIso, resolveBonusCompletionDate } from './bonusCompletionDate';
 
 // ============================================================================
 // CORE FINANCIAL PRIMITIVES (ZERO CIRCULAR IMPORTS)
@@ -1154,15 +1155,8 @@ export function computeTeamBonusAccrual(
     ? revenueBonus.bonusPoolAmount
     : profitPool.bonusPoolAmount;
 
-  const taskEnds = (project.scheduleTasks ?? [])
-    .map((task) => task.actualEnd || task.plannedEnd)
-    .filter(Boolean)
-    .sort();
-  const maxTaskEnd = taskEnds.length > 0 ? taskEnds[taskEnds.length - 1] : '';
-  const currentExpectedEndDate =
-    project.completedDate ||
-    project.expectedCompletionDate ||
-    (maxTaskEnd && maxTaskEnd > project.endDate ? maxTaskEnd : project.endDate);
+  const completion = resolveBonusCompletionDate(project);
+  const currentExpectedEndDate = completion.date;
 
   const scheduleDelayDays =
     currentExpectedEndDate && project.endDate
@@ -1179,7 +1173,7 @@ export function computeTeamBonusAccrual(
   const settlementBaseDate =
     project.completedDate || currentExpectedEndDate || project.endDate;
   const settlementDueDate = addDaysToIsoDate(settlementBaseDate, settlementDueDays);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localDateIso();
   const settlementRefDate =
     project.settlementCompletedDate || (input.isCompleted ? todayStr : '');
   const settlementDelayDays =

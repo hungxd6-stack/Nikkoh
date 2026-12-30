@@ -134,6 +134,7 @@ export interface CleanProjectWorkspaceProps {
     settlementDueDays: number,
     settlementCompletedDate: string
   ) => void;
+  onUpdateHandoverDate?: (projectId: string, handoverDate: string) => void;
   onAddAcceptanceRecord: (record: AcceptanceRecord) => void;
   onUpdateAcceptanceRecord: (
     recordId: string,
@@ -844,6 +845,10 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       onCompleteProjectHandover={props.onCompleteProjectHandover}
       onRecalculateBonusSettlement={props.onRecalculateBonusSettlement}
       onUpdateBonusMemberTncn={props.onUpdateBonusMemberTncn}
+      onDirectAdjustPenalty={props.onDirectAdjustPenalty}
+      onProposePenaltyAdjustment={props.onProposePenaltyAdjustment}
+      onReviewPenaltyProposal={props.onReviewPenaltyProposal}
+      onUpdateHandoverDate={props.onUpdateHandoverDate}
     />
   );
 
