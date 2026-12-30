@@ -23,9 +23,13 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
   const [isAutoFit, setIsAutoFit] = useState<boolean>(true);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const pinchRef = useRef<{ dist: number; startScale: number } | null>(null);
+  const maxScaleRef = useRef<number>(1);
 
   const clampScale = useCallback(
-    (value: number) => Math.max(0.32, Math.min(2.2, Math.round(value * 100) / 100)),
+    (value: number) => {
+      const maxScale = Math.max(0.32, maxScaleRef.current);
+      return Math.max(0.32, Math.min(maxScale, Math.round(value * 100) / 100));
+    },
     []
   );
 
@@ -36,9 +40,11 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
 
     const recompute = () => {
       const availWidth = Math.max(240, el.clientWidth - 16);
-      const nextFit = clampScale(Math.min(1, availWidth / baseWidthPx));
+      const frameMax = Math.max(0.32, availWidth / baseWidthPx);
+      maxScaleRef.current = frameMax;
+      const nextFit = clampScale(Math.min(1, frameMax));
       setFitScale(nextFit);
-      setScale((prev) => (isAutoFit ? nextFit : prev));
+      setScale((prev) => (isAutoFit ? nextFit : clampScale(prev)));
     };
 
     recompute();
@@ -111,6 +117,7 @@ export const ZoomableDocumentViewport: React.FC<ZoomableDocumentViewportProps> =
     const el = containerRef.current;
     if (!el || !wheelZoom) return;
     const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       setIsAutoFit(false);
       setScale((prev) => clampScale(prev + (event.deltaY < 0 ? 0.08 : -0.08)));

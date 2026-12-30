@@ -41,6 +41,7 @@ export type VendorDossierModel = {
   remainingAmount: number;
   needsMyAction?: boolean;
   missingRequiredDocs?: boolean;
+  missingDocLabels?: string[];
   deliveryStatus?: 'OK' | 'SOON' | 'OVERDUE' | 'NONE';
   waitingLabel?: string;
   nextActionLabel?: string;
@@ -724,6 +725,11 @@ export const VendorDossierWorkspace: React.FC<{
     );
   };
 
+  const missingDocLabels = dossier.missingDocLabels ?? [];
+  const missingAcceptance = missingDocLabels.includes('Thiếu nghiệm thu');
+  const missingContract =
+    missingDocLabels.includes('Thiếu hợp đồng') || missingDocLabels.includes('Thiếu HĐ giao khoán');
+
   const supportingSheet = (pane: Exclude<RightPane, 'DNTT'>) => {
     if (pane === 'CONTRACT' && draftingContract) return contractDraftSheet();
     if (pane === 'ADDENDUM' && draftingAddendum) return addendumDraftSheet();
@@ -732,6 +738,11 @@ export const VendorDossierWorkspace: React.FC<{
       <div className="flex flex-col min-h-0 h-full">
         <div className="px-3 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-extrabold text-slate-900">{meta.title}</p>
+          {((pane === 'ACCEPTANCE' && missingAcceptance) || (pane === 'CONTRACT' && missingContract)) && (
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-rose-600 text-2xl font-black leading-none text-white">
+              !
+            </span>
+          )}
           {(pane === 'CONTRACT' || pane === 'ADDENDUM') && po && (
             <button
               type="button"
@@ -856,7 +867,9 @@ export const VendorDossierWorkspace: React.FC<{
   }
   if (dossier.deliveryStatus === 'OVERDUE') alertBits.push({ text: 'Trễ giao', tone: 'rose' });
   if (dossier.deliveryStatus === 'SOON') alertBits.push({ text: 'Sắp đến hạn giao', tone: 'amber' });
-  if (dossier.missingRequiredDocs) alertBits.push({ text: 'Thiếu hồ sơ', tone: 'amber' });
+  for (const label of missingDocLabels) {
+    alertBits.push({ text: label, tone: 'rose' });
+  }
 
   const paneButtons: Array<[RightPane, string]> = [
     ['DNTT', 'ĐNTT'],
@@ -869,8 +882,17 @@ export const VendorDossierWorkspace: React.FC<{
 
   return (
     <section data-testid="vendor-dossier-workspace" className="min-w-0 h-full flex flex-col gap-2">
-      <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 space-y-1.5 shrink-0">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="relative rounded-xl border border-slate-200 bg-white px-3 py-2 space-y-1.5 shrink-0">
+        {missingDocLabels.length > 0 && (
+          <span
+            data-testid="missing-docs-bang"
+            title={missingDocLabels.join(' · ')}
+            className="absolute top-2 right-2 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-rose-600 text-3xl font-black leading-none text-white shadow-md"
+          >
+            !
+          </span>
+        )}
+        <div className={`flex flex-wrap items-start justify-between gap-2 ${missingDocLabels.length > 0 ? 'pr-14' : ''}`}>
           <div className="min-w-0">
             <h3 className="text-lg font-extrabold text-slate-950 break-words">{dossier.vendorName}</h3>
             <p className="text-sm text-slate-700 break-words">{dossier.scopeSummary}</p>
@@ -928,11 +950,16 @@ export const VendorDossierWorkspace: React.FC<{
               setPhonePane(id);
               if (id !== 'PO') setRightPane(id);
             }}
-            className={`min-h-[40px] px-3 rounded-lg text-sm font-bold cursor-pointer ${
+            className={`relative min-h-[40px] px-3 rounded-lg text-sm font-bold cursor-pointer ${
               phonePane === id ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'
             }`}
           >
             {label}
+            {((id === 'ACCEPTANCE' && missingAcceptance) || (id === 'CONTRACT' && missingContract)) && (
+              <span className="absolute -top-1 -right-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-xs font-black text-white">
+                !
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -946,11 +973,16 @@ export const VendorDossierWorkspace: React.FC<{
                 key={id}
                 type="button"
                 onClick={() => setRightPane(id)}
-                className={`min-h-[36px] px-2.5 rounded-lg text-sm font-bold cursor-pointer ${
+                className={`relative min-h-[36px] px-2.5 rounded-lg text-sm font-bold cursor-pointer ${
                   rightPane === id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'
                 }`}
               >
                 {label}
+                {((id === 'ACCEPTANCE' && missingAcceptance) || (id === 'CONTRACT' && missingContract)) && (
+                  <span className="absolute -top-1 -right-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-xs font-black text-white">
+                    !
+                  </span>
+                )}
               </button>
             ))}
           </div>

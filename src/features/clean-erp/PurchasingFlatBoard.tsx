@@ -24,7 +24,7 @@ import {
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { calculateProjectFinancials, getLocalDateStr } from '../../utils/calculations';
 import { calculateLockedPoTaxBreakdown } from '../../utils/poTaxFormula';
-import { resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
+import { needsFormalContract, resolveLaborTncnRateForPo } from '../../utils/purchaseOrders';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { updateDuAnDirect } from '../../services/nikkohStore';
 import { extractCccdFromImages } from '../../services/cccdOcrService';
@@ -206,6 +206,7 @@ interface SinglePoMetrics {
   daysToDelivery: number | null;
   docs: Record<DocSlotKey, StoredPoDocItem[]>;
   missingRequiredDocs: boolean;
+  missingDocLabels: string[];
   isWaitingDirectorApproval: boolean;
   pendingAddendumId?: string;
   executiveStatusLabel: string;
@@ -241,6 +242,7 @@ interface FlatBoardRow {
   paidNetLabor: number;
   paidTncnLabor: number;
   missingRequiredDocs: boolean;
+  missingDocLabels: string[];
   isWaitingDirectorApproval: boolean;
   pendingApprovalPo?: PurchaseOrder;
   pendingAddendumId?: string;
@@ -548,6 +550,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           paidNetLabor: 0,
           paidTncnLabor: 0,
           missingRequiredDocs: true,
+          missingDocLabels: ['Chưa lập PO'],
           isWaitingDirectorApproval: false,
           executiveStatusLabel: resolveProposalCustody(prop).currentStageLabel,
           needsMyAction: isStaffPurchasingMode && prop.status === 'PENDING_PURCHASING',
@@ -601,6 +604,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           paidNetLabor: 0,
           paidTncnLabor: 0,
           missingRequiredDocs: true,
+          missingDocLabels: ['Chưa lập PO'],
           isWaitingDirectorApproval: false,
           executiveStatusLabel: 'Chưa lập PO',
           needsMyAction: true,
@@ -669,15 +673,8 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       const paidNetLabor = isLabor ? Math.round(laborNetPortion * paidRatio) : 0;
       const paidTncnLabor = isLabor ? Math.max(0, paidAmount - paidNetLabor) : 0;
 
-      // Lịch giao hàng dự kiến (lấy từ po.poDate + paymentDays hoặc ngày PO)
-      const firstDueDays = (po.installments ?? []).find((i) => !i.isPaid)?.paymentDays;
-      let deliveryDate: string | undefined = po.poDate?.slice(0, 10);
-      if (deliveryDate && typeof firstDueDays === 'number' && firstDueDays > 0) {
-        const ms = Date.parse(`${deliveryDate}T00:00:00Z`);
-        if (Number.isFinite(ms)) {
-          deliveryDate = new Date(ms + firstDueDays * 86_400_000).toISOString().slice(0, 10);
-        }
-      }
+      // Hạn giao lấy từ ngày kết thúc trên PO. PO đã chi hết thì không báo trễ giao.
+      const deliveryDate = (po.endDate || '').trim().slice(0, 10) || undefined;
       const dLeft = remainingAmount > 0 ? daysUntil(deliveryDate) : null;
       const deliveryStatus: SinglePoMetrics['deliveryStatus'] =
         dLeft === null
@@ -705,9 +702,14 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           (d) => d.category === 'LIQUIDATION_OTHER' && !d.fileName.startsWith('[PXK]')
         ),
       };
-      const missingRequiredDocs =
-        (grossTotal > 5_000_000 && docs.HD.length === 0 && !po.skipContract) ||
-        (paidAmount > 0 && docs.NT.length === 0);
+      const missingDocLabels: string[] = [];
+      if (needsFormalContract(grossTotal, po.partnerType, po.skipContract) && docs.HD.length === 0) {
+        missingDocLabels.push(po.partnerType === 'LABOR' ? 'Thiếu HĐ giao khoán' : 'Thiếu hợp đồng');
+      }
+      if (paidAmount > 0 && docs.NT.length === 0) {
+        missingDocLabels.push('Thiếu nghiệm thu');
+      }
+      const missingRequiredDocs = missingDocLabels.length > 0;
 
       // Duy nhất 1 nút việc tiếp theo
       const unpaidInstIdx = (po.installments ?? []).findIndex((i) => !i.isPaid);
@@ -805,6 +807,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         daysToDelivery: dLeft,
         docs,
         missingRequiredDocs,
+        missingDocLabels,
         isWaitingDirectorApproval,
         pendingAddendumId: pendingAddendum?.id,
         executiveStatusLabel,
@@ -871,6 +874,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         paidNetLabor: sorted.reduce((s, m) => s + m.paidNetLabor, 0),
         paidTncnLabor: sorted.reduce((s, m) => s + m.paidTncnLabor, 0),
         missingRequiredDocs: sorted.some((m) => m.missingRequiredDocs),
+        missingDocLabels: Array.from(new Set(sorted.flatMap((m) => m.missingDocLabels))),
         isWaitingDirectorApproval: Boolean(waitingApprovalMember),
         pendingApprovalPo: waitingApprovalMember?.po,
         pendingAddendumId: waitingApprovalMember?.pendingAddendumId,
@@ -961,6 +965,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         docs: selectedRow.members[0]?.docs ?? { HD: [], PLHD: [], NT: [], TL: [], PXK: [] },
         needsMyAction: selectedRow.needsMyAction,
         missingRequiredDocs: selectedRow.missingRequiredDocs,
+        missingDocLabels: selectedRow.missingDocLabels,
         deliveryStatus: selectedRow.deliveryStatus,
         waitingLabel: selectedRow.waitingLabel,
         nextActionLabel: selectedRow.nextActionLabel,
@@ -1594,7 +1599,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                             : row.deliveryStatus === 'SOON'
                             ? 'Sắp đến hạn'
                             : row.missingRequiredDocs
-                            ? 'Thiếu hồ sơ'
+                            ? row.missingDocLabels.join(' · ') || 'Thiếu hồ sơ'
                             : row.nextActionLabel || 'Cần xử lý'}
                         </span>
                       )}
