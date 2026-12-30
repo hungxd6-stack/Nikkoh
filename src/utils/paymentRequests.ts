@@ -66,6 +66,42 @@ export interface UpsertPaymentRequestPayload {
   finalSettlementNote?: string;
 }
 
+/**
+ * Lưu quyết toán chỉ được đổi tổng phải trả.
+ * Phiếu đã PAID giữ nguyên số đã chi; phần chênh còn lại để lập ĐNTT đợt tiếp theo.
+ */
+export function buildFinalSettlementSaveUpdates(args: {
+  paymentRequest: Pick<PaymentRequest, 'status'>;
+  finalSettlementAmount: number | null;
+  finalSettlementNote: string;
+  totalFinalSettlement: number;
+  thisTimePayment: number;
+}): UpsertPaymentRequestPayload {
+  const updates: UpsertPaymentRequestPayload = {
+    finalSettlementAmount: args.finalSettlementAmount,
+    finalSettlementNote: args.finalSettlementNote,
+    contractTotalAmount: args.totalFinalSettlement,
+  };
+  if (args.paymentRequest.status !== 'PAID') {
+    updates.requestedAmount = args.thisTimePayment;
+    updates.actualPaymentAmount = args.thisTimePayment;
+  }
+  return updates;
+}
+
+/** Khi lưu quyết toán trên phiếu đã chi, bỏ số tiền đợt này khỏi payload. */
+export function stripPaidSettlementAmountOverrides(
+  status: PaymentRequest['status'] | undefined,
+  updates: UpsertPaymentRequestPayload
+): UpsertPaymentRequestPayload {
+  const isSettlementSave =
+    updates.finalSettlementAmount !== undefined || updates.finalSettlementNote !== undefined;
+  if (status !== 'PAID' || !isSettlementSave) return updates;
+  const { requestedAmount: _requestedAmount, actualPaymentAmount: _actualPaymentAmount, ...rest } =
+    updates;
+  return rest;
+}
+
 export interface ConfirmPaymentRequestPaidPayload {
   paidAmount: number;
   paidDate: string;
@@ -1576,7 +1612,17 @@ export function computeFinalSettlementDnttBreakdown(
     warrantyRetentionAmount,
     warrantyRetentionPercent,
     warrantyMonths,
-    thisTimePayment: computedThisTime,
+    thisTimePayment:
+      paymentRequest.status === 'PAID'
+        ? Math.max(
+            0,
+            Math.round(
+              isLabor
+                ? paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0
+                : currentEquivalentGross
+            )
+          )
+        : computedThisTime,
     remainingUnpaidAfterThis,
   };
 }

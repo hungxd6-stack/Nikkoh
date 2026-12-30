@@ -20,6 +20,7 @@ import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
+  buildFinalSettlementSaveUpdates,
   buildPaymentRequestPdfFilename,
   computeFinalSettlementDnttBreakdown,
   computePoDnttRemainingSummary,
@@ -961,27 +962,37 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    const res = await onSaveDetails(paymentRequest.id, {
-      finalSettlementAmount: cleanAmt,
-      finalSettlementNote: cleanNote,
-      contractTotalAmount: preview.totalFinalSettlement,
-      requestedAmount: preview.thisTimePayment,
-      actualPaymentAmount: preview.thisTimePayment,
-    });
+    const keepPaidAmount = paymentRequest.status === 'PAID';
+    const res = await onSaveDetails(
+      paymentRequest.id,
+      buildFinalSettlementSaveUpdates({
+        paymentRequest,
+        finalSettlementAmount: cleanAmt,
+        finalSettlementNote: cleanNote,
+        totalFinalSettlement: preview.totalFinalSettlement,
+        thisTimePayment: preview.thisTimePayment,
+      })
+    );
     setSaving(false);
     if (!res.ok) {
       setErrorMsg(res.error || 'Không thể lưu giá trị nghiệm thu quyết toán.');
       return;
     }
     setContractTotalAmount(preview.totalFinalSettlement);
-    setRequestedAmount(preview.thisTimePayment);
-    setActualPaymentAmount(preview.thisTimePayment);
-    setAcctPayAmount(preview.thisTimePayment);
+    if (!keepPaidAmount) {
+      setRequestedAmount(preview.thisTimePayment);
+      setActualPaymentAmount(preview.thisTimePayment);
+      setAcctPayAmount(preview.thisTimePayment);
+    }
     setSettlementDirty(false);
     setSuccessMsg(
-      `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
-        cleanAmt
-      )} và tự động đồng bộ Tổng HĐ / Quyết toán & Công nợ trên Bảng KT-02.`
+      keepPaidAmount
+        ? `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
+            cleanAmt
+          )}. Số đã thanh toán của đợt này giữ nguyên; phần chênh còn lại lập ĐNTT đợt tiếp theo.`
+        : `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
+            cleanAmt
+          )} và tự động đồng bộ Tổng HĐ / Quyết toán & Công nợ trên Bảng KT-02.`
     );
   };
 
@@ -999,13 +1010,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    const res = await onSaveDetails(paymentRequest.id, {
-      finalSettlementAmount: null,
-      finalSettlementNote: '',
-      contractTotalAmount: preview.totalFinalSettlement,
-      requestedAmount: preview.thisTimePayment,
-      actualPaymentAmount: preview.thisTimePayment,
-    });
+    const keepPaidAmount = paymentRequest.status === 'PAID';
+    const res = await onSaveDetails(
+      paymentRequest.id,
+      buildFinalSettlementSaveUpdates({
+        paymentRequest,
+        finalSettlementAmount: null,
+        finalSettlementNote: '',
+        totalFinalSettlement: preview.totalFinalSettlement,
+        thisTimePayment: preview.thisTimePayment,
+      })
+    );
     setSaving(false);
     if (!res.ok) {
       setErrorMsg(res.error || 'Không thể đặt lại giá trị theo HĐ gốc.');
@@ -1014,11 +1029,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSettlementInputAmount(preview.baseContractAmount);
     setSettlementInputNote('');
     setContractTotalAmount(preview.totalFinalSettlement);
-    setRequestedAmount(preview.thisTimePayment);
-    setActualPaymentAmount(preview.thisTimePayment);
-    setAcctPayAmount(preview.thisTimePayment);
+    if (!keepPaidAmount) {
+      setRequestedAmount(preview.thisTimePayment);
+      setActualPaymentAmount(preview.thisTimePayment);
+      setAcctPayAmount(preview.thisTimePayment);
+    }
     setSettlementDirty(false);
-    setSuccessMsg('Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc và đồng bộ Bảng KT-02.');
+    setSuccessMsg(
+      keepPaidAmount
+        ? 'Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc. Số đã thanh toán của đợt này giữ nguyên.'
+        : 'Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc và đồng bộ Bảng KT-02.'
+    );
   };
 
   const acctRemainderPreview = useMemo(() => {
@@ -2029,6 +2050,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </p>
                   <p className="text-[11px] text-indigo-800/90 mt-0.5">
                     Dùng khi khối lượng thực tế của hạng mục trong HĐ gốc tăng/giảm (không cần Phụ lục HĐ &amp; không cần PO mới). Tự động cập nhật Tổng HĐ / Quyết toán &amp; Công nợ trên KT-02.
+                    {isPaid
+                      ? ' Phiếu này đã thanh toán: số đã chi giữ nguyên, phần chênh còn lại lập ĐNTT đợt tiếp theo.'
+                      : ''}
                   </p>
                 </div>
                 <div className="text-right font-mono-tabular text-[11px] shrink-0">
@@ -2149,6 +2173,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     {formatNumberPlain(settlementBreakdown.thisTimePayment)} VND
                   </strong>
                 </span>
+                {isPaid && settlementBreakdown.remainingUnpaidAfterThis > 0 && (
+                  <span>
+                    <span className="font-sans text-slate-600">Còn lại chưa chi: </span>
+                    <strong className="text-amber-800">
+                      {formatNumberPlain(settlementBreakdown.remainingUnpaidAfterThis)} VND
+                    </strong>
+                  </span>
+                )}
               </div>
             </div>
           )}

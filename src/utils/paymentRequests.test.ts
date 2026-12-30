@@ -4,11 +4,13 @@ import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
 import { computeKt02RowMetrics } from './kt02';
 import { applyDnttTierApproval } from './documentApprovals';
 import {
+  buildFinalSettlementSaveUpdates,
   completePaymentRequest,
   computeFinalSettlementDnttBreakdown,
   computePoDnttRemainingSummary,
   confirmPaymentRequestPaid,
   createAdHocPaymentRequest,
+  stripPaidSettlementAmountOverrides,
   syncPaymentRequestsWithPurchaseOrders,
   upsertPaymentRequestDetails,
 } from './paymentRequests';
@@ -764,6 +766,72 @@ test('createAdHocPaymentRequest handles LABOR Net <-> 10% TNCN <-> Gross split a
   assert.equal(bd.isMultiInstallmentView, true);
   assert.equal(bd.priorPaidTotal, 50_000_000);
   assert.equal(bd.remainingUnpaidAfterThis, 30_000_000);
+});
+
+test('saving a higher final settlement on a PAID dntt keeps the paid amount and leaves the difference unpaid', () => {
+  const paidReq = {
+    id: 'pr-ph-d1',
+    poId: 'po-ph',
+    installmentId: 'inst-1',
+    installmentOrder: 1,
+    installmentLabel: 'Đợt 1 - QUYẾT TOÁN',
+    status: 'PAID' as const,
+    requestedAmount: 4_813_992,
+    actualPaymentAmount: 4_813_992,
+    isLaborTncnContract: false,
+  };
+  const po = mkPo({
+    id: 'po-ph',
+    preTaxAmount: 4_457_400,
+    vatPercent: 8,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    finalSettlementAmount: 19_399_096,
+    finalSettlementNote: 'Căn cứ Biên bản nghiệm thu khối lượng thực tế',
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1 - QUYẾT TOÁN',
+        percent: 100,
+        amount: 4_813_992,
+        dueCondition: 'Quyết toán',
+        isPaid: true,
+        paidDate: '2026-12-07',
+        linkedPaymentRequestId: 'pr-ph-d1',
+      },
+    ],
+  });
+  const project = mkProject([po]);
+  project.paymentRequests = [paidReq as any];
+
+  const payload = buildFinalSettlementSaveUpdates({
+    paymentRequest: paidReq,
+    finalSettlementAmount: 19_399_096,
+    finalSettlementNote: 'Căn cứ Biên bản nghiệm thu khối lượng thực tế',
+    totalFinalSettlement: 19_399_096,
+    thisTimePayment: 19_399_096,
+  });
+  assert.equal(payload.requestedAmount, undefined);
+  assert.equal(payload.actualPaymentAmount, undefined);
+  assert.equal(payload.finalSettlementAmount, 19_399_096);
+
+  const stripped = stripPaidSettlementAmountOverrides('PAID', {
+    finalSettlementAmount: 19_399_096,
+    requestedAmount: 19_399_096,
+    actualPaymentAmount: 19_399_096,
+  });
+  assert.equal(stripped.requestedAmount, undefined);
+  assert.equal(stripped.actualPaymentAmount, undefined);
+
+  const bd = computeFinalSettlementDnttBreakdown(project, po, paidReq as any);
+  assert.equal(bd.totalFinalSettlement, 19_399_096);
+  assert.equal(bd.thisTimePayment, 4_813_992);
+  assert.equal(bd.remainingUnpaidAfterThis, 14_585_104);
+
+  const remaining = computePoDnttRemainingSummary(project, po);
+  assert.equal(remaining.paidGrossTotal, 4_813_992);
+  assert.equal(remaining.availableAmount, 14_585_104);
+  assert.equal(isPoFullyPaid(po, project.paymentRequests), false);
 });
 
 

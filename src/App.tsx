@@ -258,6 +258,7 @@ import {
   CreateAdHocPaymentRequestPayload,
   UpsertPaymentRequestPayload,
   accountantApprovePaymentRequestForPrint,
+  stripPaidSettlementAmountOverrides,
   accountantReturnPaymentRequestToPurchasing,
   completePaymentRequest,
   confirmPaymentRequestPaid,
@@ -6514,11 +6515,12 @@ export default function App() {
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.',
       };
     }
+    const safeUpdates = stripPaidSettlementAmountOverrides(existingReq?.status, updates);
     const res = upsertPaymentRequestDetails(
       synced.paymentRequests,
       currentUser,
       requestId,
-      updates,
+      safeUpdates,
       undefined,
       synced.purchaseOrders
     );
@@ -6538,40 +6540,46 @@ export default function App() {
           ? nextPurchaseOrders.find((p) => p.id === targetPo.parentPoId) ?? targetPo
           : targetPo;
 
-      const isClearingSettlement = updates.finalSettlementAmount === null;
+      const isClearingSettlement = safeUpdates.finalSettlementAmount === null;
       const hasSettlementUpdate =
-        updates.finalSettlementAmount !== undefined ||
-        updates.finalSettlementNote !== undefined;
+        safeUpdates.finalSettlementAmount !== undefined ||
+        safeUpdates.finalSettlementNote !== undefined;
+      const paidSettlementOnly =
+        targetReq.status === 'PAID' &&
+        hasSettlementUpdate &&
+        safeUpdates.actualPaymentAmount === undefined &&
+        safeUpdates.requestedAmount === undefined;
 
       const nextSettlementAmt = hasSettlementUpdate
         ? isClearingSettlement
           ? undefined
-          : typeof updates.finalSettlementAmount === 'number' &&
-            Number.isFinite(updates.finalSettlementAmount) &&
-            updates.finalSettlementAmount >= 0
-          ? Math.round(updates.finalSettlementAmount)
+          : typeof safeUpdates.finalSettlementAmount === 'number' &&
+            Number.isFinite(safeUpdates.finalSettlementAmount) &&
+            safeUpdates.finalSettlementAmount >= 0
+          ? Math.round(safeUpdates.finalSettlementAmount)
           : rootPo.finalSettlementAmount
         : rootPo.finalSettlementAmount;
 
       const nextSettlementNote = hasSettlementUpdate
-        ? updates.finalSettlementNote !== undefined
-          ? updates.finalSettlementNote.trim() || undefined
+        ? safeUpdates.finalSettlementNote !== undefined
+          ? safeUpdates.finalSettlementNote.trim() || undefined
           : isClearingSettlement
           ? undefined
           : rootPo.finalSettlementNote
         : rootPo.finalSettlementNote;
 
       // Đồng bộ số tiền / tỷ lệ / ngày thanh toán / số UNC từ ĐNTT về đúng đợt trên PO (kể cả đợt ĐÃ THANH TOÁN)
-      const instAmountForPo =
-        targetReq.isLaborTncnContract &&
-        typeof targetReq.laborGrossAmount === 'number' &&
-        targetReq.laborGrossAmount > 0
+      const instAmountForPo = paidSettlementOnly
+        ? undefined
+        : targetReq.isLaborTncnContract &&
+          typeof targetReq.laborGrossAmount === 'number' &&
+          targetReq.laborGrossAmount > 0
           ? targetReq.laborGrossAmount
           : targetReq.status === 'PAID'
           ? targetReq.actualPaymentAmount
-          : updates.actualPaymentAmount !== undefined
+          : safeUpdates.actualPaymentAmount !== undefined
           ? targetReq.actualPaymentAmount
-          : updates.requestedAmount !== undefined
+          : safeUpdates.requestedAmount !== undefined
           ? targetReq.requestedAmount
           : undefined;
 
@@ -6595,15 +6603,15 @@ export default function App() {
                       ? Math.round(instAmountForPo)
                       : inst.amount,
                   percent:
-                    updates.installmentPercent !== undefined
+                    safeUpdates.installmentPercent !== undefined
                       ? targetReq.installmentPercent
                       : inst.percent,
                   paidDate:
-                    updates.paidDate !== undefined
+                    safeUpdates.paidDate !== undefined
                       ? targetReq.paidDate || inst.paidDate
                       : inst.paidDate,
                   voucherNumber:
-                    updates.voucherNumber !== undefined
+                    safeUpdates.voucherNumber !== undefined
                       ? targetReq.voucherNumber
                       : inst.voucherNumber,
                 };
