@@ -469,7 +469,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         {embedded && (
           <div
             data-testid="contract-embedded-5btn-toolbar"
-            className="no-print px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2"
+            className="no-print px-3 sm:px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 nikkoh-phone-hide-po-edit"
           >
             <span className="text-xs font-extrabold text-slate-800">
               {templateType === 'HDGKTG'

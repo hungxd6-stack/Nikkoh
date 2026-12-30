@@ -29,6 +29,11 @@ import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { updateDuAnDirect } from '../../services/nikkohStore';
 import { extractCccdFromImages } from '../../services/cccdOcrService';
 import { listPoVaultDocs } from '../../utils/projectProgress';
+import {
+  resolvePoWorkflowCustody,
+  resolveProposalCustody,
+  type PoWorkflowCustody,
+} from '../../utils/poWorkflowCustody';
 
 import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
 
@@ -125,6 +130,7 @@ interface SinglePoMetrics {
   nextActionBtnClass: string;
   nextActionMode: PurchasingBoardOpenAction['mode'] | 'SETTLEMENT_MODAL' | 'NONE';
   waitingLabel: string;
+  custody: PoWorkflowCustody;
 }
 
 interface FlatBoardRow {
@@ -160,6 +166,7 @@ interface FlatBoardRow {
   nextActionBtnClass: string;
   nextActionMode: PurchasingBoardOpenAction['mode'] | 'SETTLEMENT_MODAL' | 'NONE';
   waitingLabel: string;
+  custody: PoWorkflowCustody;
   rootPo?: PurchaseOrder;
   primaryBasePo?: PurchaseOrder;
   proposal?: FieldPoProposal;
@@ -401,11 +408,20 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
 
     const rows: FlatBoardRow[] = [];
 
-    // 1 & 2: Chỉ hiển thị hàng chờ lập PO trong chế độ nhân viên Purchasing
-    if (isStaffPurchasingMode) {
-      // 1. Đề xuất hiện trường đã được PM duyệt -> Chờ Purchasing lập PO ngay
+    // 1 & 2: Hàng chờ đề xuất / lập PO — hiện cho mọi vai trò để thấy ai đang giữ hồ sơ
+    {
+      // 1. Đề xuất hiện trường chưa thành PO
       for (const prop of project.fieldPoProposals ?? []) {
-        if (prop.status !== 'PENDING_PURCHASING') continue;
+        if (
+          prop.status !== 'PENDING_PURCHASING' &&
+          prop.status !== 'PENDING_PM_APPROVAL' &&
+          prop.status !== 'PENDING_PM_ADVANCE_APPROVAL' &&
+          prop.status !== 'NEEDS_SUPPLEMENT' &&
+          prop.status !== 'PM_REVISION_REQUESTED'
+        ) {
+          continue;
+        }
+        if (!isStaffPurchasingMode && prop.linkedPoId) continue;
         const isLabor = prop.targetType === 'LABOR';
         rows.push({
           rowKey: `prop-${prop.id}`,
@@ -432,12 +448,13 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           paidTncnLabor: 0,
           missingRequiredDocs: true,
           isWaitingDirectorApproval: false,
-          executiveStatusLabel: 'Chờ Purchasing lập PO',
-          needsMyAction: true,
+          executiveStatusLabel: resolveProposalCustody(prop).currentStageLabel,
+          needsMyAction: isStaffPurchasingMode && prop.status === 'PENDING_PURCHASING',
           nextActionLabel: 'Lập PO ngay',
           nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
           nextActionMode: 'CREATE_FROM_PROPOSAL',
-          waitingLabel: '',
+          waitingLabel: resolveProposalCustody(prop).currentStageLabel,
+          custody: resolveProposalCustody(prop),
           proposal: prop,
           members: [],
         });
@@ -490,6 +507,14 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           nextActionBtnClass: 'bg-slate-900 hover:bg-slate-800 text-white',
           nextActionMode: 'CREATE_FROM_CONTRACTOR',
           waitingLabel: '',
+          custody: {
+            proposedByName: 'Dự toán dự án',
+            proposedByRoleLabel: 'PM',
+            poCreatedByName: '',
+            currentStageLabel: 'Chờ Purchasing lập PO',
+            currentHolderRoleLabel: 'Purchasing',
+            currentHolderName: '',
+          },
           contractor: ctr,
           members: [],
         });
@@ -682,6 +707,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         nextActionBtnClass,
         nextActionMode,
         waitingLabel,
+        custody: resolvePoWorkflowCustody(po, project),
       };
 
       const groupKey = normalizeVendorGroupKey(po.partnerName) || po.id;
@@ -749,6 +775,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         nextActionBtnClass: urgentActionMember.nextActionBtnClass,
         nextActionMode: urgentActionMember.nextActionMode,
         waitingLabel: urgentActionMember.waitingLabel,
+        custody: urgentActionMember.custody,
         rootPo: (isExecutiveMode ? waitingApprovalMember?.po : undefined) ?? urgentActionMember.po,
         primaryBasePo: primary.po,
         members: sorted,
@@ -1316,13 +1343,16 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           </div>
           {isStaffPurchasingMode && (
             <>
+              <p className="md:hidden w-full text-sm text-slate-600">
+                Trên điện thoại chỉ xem hồ sơ PO. Lập và sửa PO làm trên máy tính.
+              </p>
               <button
                 type="button"
                 onClick={() => {
                   setPriceHistoryQuery('');
                   setShowPriceHistoryModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
               >
                 <History className="w-3.5 h-3.5" />
                 <span>Giá cũ</span>
@@ -1340,7 +1370,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                   });
                   setShowCccdModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
               >
                 <IdCard className="w-3.5 h-3.5" />
                 <span>Scan CCCD / MST</span>
@@ -1349,7 +1379,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 type="button"
                 data-testid="purchasing-create-po-btn"
                 onClick={() => onOpenPoWorkspace({ mode: 'CREATE_PO' })}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-extrabold cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-extrabold cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tạo PO mới</span>
@@ -1446,6 +1476,30 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                         </div>
                       </div>
                       <p className="text-base text-slate-800 leading-snug break-words">{row.scopeSummary}</p>
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 space-y-1">
+                        <p className="text-sm text-slate-800 break-words">
+                          Đề xuất: <span className="font-bold">{row.custody.proposedByName}</span>
+                          {row.custody.proposedByRoleLabel
+                            ? ` · ${row.custody.proposedByRoleLabel}`
+                            : ''}
+                        </p>
+                        {row.custody.poCreatedByName ? (
+                          <p className="text-sm text-slate-800 break-words">
+                            Lập PO: <span className="font-bold">{row.custody.poCreatedByName}</span>
+                          </p>
+                        ) : null}
+                        <p className="text-sm text-slate-900 break-words">
+                          Hồ sơ đang ở:{' '}
+                          <span className="font-extrabold">
+                            {row.custody.currentHolderRoleLabel || '—'}
+                            {row.custody.currentHolderName
+                              ? ` · ${row.custody.currentHolderName}`
+                              : ''}
+                          </span>
+                          {' · '}
+                          {row.custody.currentStageLabel}
+                        </p>
+                      </div>
                       <p className="text-sm text-slate-600">
                         Giao hàng: {row.deliveryDate ? formatDateVN(row.deliveryDate) : 'Chưa đặt lịch'}
                         {row.deliveryStatus === 'OVERDUE' ? ' · Trễ giao' : ''}
@@ -1562,14 +1616,27 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                   ) : (
                     <div className="flex flex-col gap-2">
                       {row.nextActionMode !== 'NONE' ? (
-                        <button
-                          type="button"
-                          data-testid={`clean-po-next-action-${row.rowKey}`}
-                          onClick={() => void triggerRowNextAction(row)}
-                          className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg text-sm font-extrabold cursor-pointer ${row.nextActionBtnClass}`}
-                        >
-                          {row.nextActionLabel}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`clean-po-next-action-${row.rowKey}`}
+                            onClick={() => void triggerRowNextAction(row)}
+                            className={`hidden md:block w-full min-h-[44px] py-2.5 px-3 rounded-lg text-sm font-extrabold cursor-pointer ${row.nextActionBtnClass}`}
+                          >
+                            {row.nextActionLabel}
+                          </button>
+                          {row.rootPo && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenPoWorkspace({ mode: 'EDIT_PO', poId: row.rootPo!.id })
+                              }
+                              className="md:hidden w-full min-h-[44px] py-2.5 px-3 rounded-lg border border-slate-300 bg-white text-sm font-bold text-blue-700 cursor-pointer"
+                            >
+                              Xem hồ sơ PO
+                            </button>
+                          )}
+                        </>
                       ) : (
                         <p className="text-sm font-semibold text-slate-600">{row.waitingLabel}</p>
                       )}
@@ -1578,7 +1645,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                           type="button"
                           disabled={busyPoId === row.primaryBasePo.id}
                           onClick={() => void handleQuickCreateVariationPo(row)}
-                          className="w-full min-h-[44px] py-2 px-3 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-sm font-extrabold cursor-pointer disabled:opacity-60"
+                          className="hidden md:block w-full min-h-[44px] py-2 px-3 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-sm font-extrabold cursor-pointer disabled:opacity-60"
                         >
                           + Phát sinh
                         </button>
@@ -1602,6 +1669,18 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                           <p className="text-sm text-slate-700 break-words">{sub.po.workScope || '—'}</p>
                           <p className="text-sm tabular-nums text-slate-800">
                             {formatVND(sub.baseGrossTotal)} · Đã chi {formatVND(sub.paidAmount)} · Còn {formatVND(sub.remainingAmount)}
+                          </p>
+                          <p className="text-sm text-slate-800 break-words">
+                            Đề xuất: <span className="font-bold">{sub.custody.proposedByName}</span>
+                            {' · '}Hồ sơ đang ở:{' '}
+                            <span className="font-bold">
+                              {sub.custody.currentHolderRoleLabel}
+                              {sub.custody.currentHolderName
+                                ? ` · ${sub.custody.currentHolderName}`
+                                : ''}
+                            </span>
+                            {' · '}
+                            {sub.custody.currentStageLabel}
                           </p>
                           {renderDocDropCell(sub)}
                         </div>

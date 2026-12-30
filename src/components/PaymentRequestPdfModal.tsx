@@ -3476,10 +3476,16 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     : undefined);
 
                 const isAcctSigned = Boolean(
-                  paymentRequest.accountantApproval || isAccountantSigned
+                  paymentRequest.accountantApproval ||
+                    isAccountantSigned ||
+                    (isPaid && (paymentRequest.paidByName || paymentRequest.accountantApprovedByName))
                 );
                 const acctSignedName =
-                  paymentRequest.accountantApproval?.userName || acctName || '';
+                  paymentRequest.accountantApproval?.userName ||
+                  acctName ||
+                  paymentRequest.accountantApprovedByName ||
+                  paymentRequest.paidByName ||
+                  '';
                 const acctSignedAt =
                   paymentRequest.accountantApproval?.signedAt ||
                   paymentRequest.accountantApprovedAt ||
@@ -3494,7 +3500,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
                 const isDirSigned = Boolean(
                   paymentRequest.directorApproval ||
-                    (showDirectorApprovedStamp && linkedPoForLock?.directorApproval)
+                    (showDirectorApprovedStamp && linkedPoForLock?.directorApproval) ||
+                    (isPaid && paymentRequest.directorApproval)
                 );
                 const effectiveDirApproval =
                   paymentRequest.directorApproval ||
@@ -3528,7 +3535,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   Boolean(onApproveDnttTier);
                 const canAccountantSignBox =
                   !isUnsavedDraft &&
-                  !isAcctSigned &&
+                  !paymentRequest.accountantApproval &&
+                  !isAccountantSigned &&
                   currentUser.role === 'ACCOUNTANT' &&
                   Boolean(onApproveDnttTier);
                 const canDirectorSignBox =
@@ -3536,8 +3544,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   !paymentRequest.directorApproval &&
                   canApproveAsDirector(currentUser) &&
                   Boolean(onApproveDnttTier) &&
-                  (canDirectorApproveNow || isDirectorOriginatedDntt) &&
-                  (isOverPoLimitWaitingDirector || !isDirSigned);
+                  (canDirectorApproveNow || isDirectorOriginatedDntt || isPaid);
 
                 return (
                   <div className="space-y-3 pt-2 border-t border-slate-200">
@@ -3645,7 +3652,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                             </button>
                           ) : (
                             <span className="no-print text-[10.5px] italic text-slate-400">
-                              Chờ PM xác nhận
+                              {isPaid ? 'Đã thanh toán' : 'Chờ PM xác nhận'}
                             </span>
                           )}
                         </div>
@@ -3811,7 +3818,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                             </div>
                           ) : (
                             <span className="no-print text-[10.5px] italic text-slate-400">
-                              {!isRequesterSigned
+                              {isPaid
+                                ? 'Đã thanh toán · chờ đóng dấu bổ sung'
+                                : !isRequesterSigned
                                 ? 'Chờ Purchasing & Kế toán xác nhận'
                                 : !isAcctSigned
                                 ? 'Chờ Kế toán xác nhận hồ sơ'

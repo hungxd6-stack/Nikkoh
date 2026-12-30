@@ -67,6 +67,10 @@
     line-height: 1.15;
     text-align: center;
   }
+
+  .nikkoh-phone-hide-po-edit {
+    display: none !important;
+  }
 }
 
 .tabular-nums {

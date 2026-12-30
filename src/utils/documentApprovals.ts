@@ -315,10 +315,10 @@ export function canAccountantSignDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveDnttAsAccountant(user)) return false;
-  if (req.status === 'DRAFT' || req.status === 'PAID') return false;
+  if (req.status === 'DRAFT') return false;
   if (!isDnttPurchasingSigned(req)) return false;
   if (isDnttAccountantSigned(req)) return false;
-  if (isDnttDirectorApproved(req)) return false;
+  if (req.status !== 'PAID' && isDnttDirectorApproved(req)) return false;
   return true;
 }
 
@@ -339,7 +339,7 @@ export function canDirectorApproveDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveAsDirector(user)) return false;
-  if (req.status === 'DRAFT' || req.status === 'PAID') return false;
+  if (req.status === 'DRAFT') return false;
   if (isDnttDirectorApproved(req)) return false;
   return isDnttPurchasingSigned(req);
 }

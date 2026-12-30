@@ -903,8 +903,8 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       className="max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-28 md:pb-8"
     >
       {/* SINGLE-ROW CLEAN BASE.VN HEADER BAR */}
-      <header className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+      <header className="no-print bg-white border border-slate-200 rounded-xl px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 overflow-hidden">
+        <div className="flex items-start sm:items-center gap-3 min-w-0 w-full sm:flex-1">
           <button
             type="button"
             data-testid="clean-workspace-back-btn"
@@ -931,7 +931,8 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               <span className="font-bold text-slate-700">{project.code}</span>
               {' · '}
               {project.client}
-              {' · '}
+            </p>
+            <p className="text-sm text-slate-500 break-words tabular-nums">
               {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
               {' · '}
               <span className="font-semibold text-blue-700">{getRoleShortLabel(role)}</span>
@@ -940,13 +941,13 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
         </div>
 
         {/* Strict role-isolated header actions */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {(isExecutive || isAccountant) && (
             <button
               type="button"
               data-testid="open-client-billing-workbench-btn"
               onClick={() => setShowBillingWorkbench(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer transition-colors flex-1 sm:flex-none"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>HĐ &amp; Quyết Toán CĐT</span>
@@ -956,7 +957,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             <button
               type="button"
               onClick={onOpenEditModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer transition-colors flex-1 sm:flex-none"
             >
               <Pencil className="w-3.5 h-3.5" />
               <span>Sửa dự án</span>
@@ -966,7 +967,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             <button
               type="button"
               onClick={onOpenClosureModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer transition-colors flex-1 sm:flex-none"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>Đóng & Chốt dự án</span>
@@ -1330,7 +1331,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 type="button"
                 data-testid={`clean-exec-tab-${tab.id}`}
                 onClick={() => setExecTab(tab.id)}
-                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-3 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors whitespace-normal break-words ${
                   execTab === tab.id
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'

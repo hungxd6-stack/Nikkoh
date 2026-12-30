@@ -66,6 +66,7 @@ import {
   UnifiedPoTabId,
 } from '../utils/unifiedPoWorkspace';
 import { ZoomableDocumentViewport } from './ZoomableDocumentViewport';
+import { VendorDossierDropzone } from './VendorDossierDropzone';
 import {
   canDirectlyCreateAddendumPo,
   canEditOrDeletePoContract as checkCanEditOrDeletePoContract,
@@ -576,10 +577,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       !isPoNeedsSupplement(effectivePo) &&
       canSubmitDocumentForApproval(currentUser, project, users)
   );
-  const poSubmitBlockedReason =
-    showPurchasingChecklistPanel && !allChecklistChecked
-      ? 'Vui lòng hoàn thành Checklist kiểm tra 3 bước của Purchasing (3/3) trước khi Chốt & Gửi duyệt PO.'
-      : null;
+  const poSubmitBlockedReason = null;
 
   const toggleChecklistStep = (idx: 0 | 1 | 2) => {
     setChecklistByPoId((prev) => {
@@ -613,7 +611,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       setIsEditingMode(false);
       setBanner({
         type: 'ok',
-        text: 'Đã chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO). Vui lòng kiểm tra Checklist 3 bước bên dưới rồi bấm "✓ Chốt & Gửi duyệt PO".',
+        text: 'Đã chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO). Kiểm tra nội dung rồi bấm gửi duyệt.',
       });
     } finally {
       setConvertingPrBusy(false);
@@ -1775,6 +1773,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             </div>
           )}
 
+        <div className="md:hidden no-print mx-3 mt-3 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm text-slate-700">
+          Trên điện thoại chỉ xem hồ sơ. Lập và sửa PO thực hiện trên máy tính.
+        </div>
+
         {/* Cảnh báo mềm khi có >= 2 PO cùng nhà thầu (chưa bị gắn cờ) */}
         {effectivePo &&
           !isPoCancelled &&
@@ -1876,7 +1878,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </span>
                 </div>
                 <p className="text-[11px] text-indigo-900">
-                  Bước 1: Bấm <strong>⚡ Tạo PO</strong> để chính thức tiếp nhận Phiếu Yêu Cầu thành Đơn Đặt Hàng (PO) và mở Checklist kiểm tra 3 bước trước khi gửi Giám đốc duyệt.
+                  Bước 1: Bấm <strong>⚡ Tạo PO</strong> để tiếp nhận Phiếu Yêu Cầu thành Đơn Đặt Hàng (PO), rồi gửi Giám đốc duyệt.
                 </p>
               </div>
               {canConvertPrNow && !isPoNeedsSupplement(effectivePo) && (
@@ -1895,136 +1897,42 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           </div>
         )}
 
-        {/* CHECKLIST KIỂM TRA 3 BƯỚC CỦA PURCHASING (Bắt buộc tick 3/3 trước khi Chốt & Gửi duyệt PO) */}
-        {activeTab === 'PO' && showPurchasingChecklistPanel && editingPo && effectivePo && (
-          <div
-            data-testid="purchasing-3step-checklist-panel"
-            className="no-print max-w-5xl mx-auto mt-3 px-3 sm:px-0"
-          >
-            <div className="rounded-xl border border-amber-300 bg-amber-50/90 overflow-hidden shadow-xs">
-              <div className="px-4 py-2.5 bg-amber-100/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-amber-800 shrink-0" />
-                  <span className="text-xs font-extrabold text-amber-950">
-                    Checklist kiểm tra 3 bước của Purchasing (Trước khi Chốt &amp; Gửi duyệt PO)
-                  </span>
-                </div>
-                <span
-                  data-testid="purchasing-checklist-progress"
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular ${
-                    allChecklistChecked
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-white border border-amber-300 text-amber-900'
-                  }`}
-                >
-                  {checklistCheckedCount}/3 bước
-                </span>
-              </div>
-
-              <div className="p-4 space-y-2.5 text-xs">
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-1"
-                    checked={checklistSteps[0]}
-                    onChange={() => toggleChecklistStep(0)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 1: Đối chiếu hồ sơ đối tác, {taxOrCccdLabel}, tài khoản ngân hàng &amp; file báo giá
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      {effectivePo.partnerName} · {taxOrCccdLabel}: {taxOrCccdValue} · STK:{' '}
-                      {effectivePo.bankAccountNumber || 'Chưa có'} ({effectivePo.bankName || 'Chưa có'}) · Đính kèm:{' '}
-                      {attachments.length > 0 ? `${attachments.length} tệp` : 'Chưa đính kèm'}
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-2"
-                    checked={checklistSteps[1]}
-                    onChange={() => toggleChecklistStep(1)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 2: Kiểm tra đơn giá, VAT / Thuế TNCN, khối lượng &amp; điều kiện thanh toán
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      Giá trị sau thuế: <strong className="font-mono-tabular">{formatVND(fin?.totalAmount ?? 0)}</strong> ·{' '}
-                      {effectivePoPaidFromAdvance
-                        ? 'Chi từ Tạm ứng công trường (không lập ĐNTT)'
-                        : `${installments.length} đợt thanh toán`}{' '}
-                      · {fin?.needsContract ? 'Có lập Hợp đồng' : 'Miễn Hợp đồng'}
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-3"
-                    checked={checklistSteps[2]}
-                    onChange={() => toggleChecklistStep(2)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 3: Xác nhận không lập trùng PO cùng nhà thầu &amp; phù hợp phạm vi dự toán
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      {siblingActivePos.length > 0
-                        ? `⚠️ Lưu ý: Đã phát hiện ${siblingActivePos.length} PO khác cùng nhà thầu trong dự án — hãy xác nhận đây là đơn tách riêng hợp lệ trước khi duyệt.`
-                        : 'Chưa phát hiện PO trùng nhà thầu trong dự án.'}
-                    </div>
-                  </div>
-                </label>
-
-                {onCompletePo && (
-                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-amber-900">
-                      {allChecklistChecked
-                        ? '✓ Đã đủ 3/3 bước kiểm tra — sẵn sàng gửi Giám đốc duyệt PO.'
-                        : 'Vui lòng tick đủ cả 3 bước kiểm tra để mở khóa nút "✓ Chốt & Gửi duyệt PO".'}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="purchasing-checklist-submit-btn"
-                      disabled={!allChecklistChecked || busyAction !== null}
-                      onClick={async () => {
-                        if (!allChecklistChecked) return;
-                        setBanner(null);
-                        setBusyAction('SUBMIT');
-                        try {
-                          const res = await onCompletePo(editingPo.id);
-                          if (!res.ok) {
-                            setBanner({
-                              type: 'err',
-                              text: res.error || 'Không thể chốt & gửi duyệt PO.',
-                            });
-                          } else {
-                            setIsEditingMode(false);
-                            setBanner({
-                              type: 'ok',
-                              text: 'Đã hoàn tất Checklist 3 bước, chốt PO và chuyển thẳng Giám đốc phê duyệt.',
-                            });
-                          }
-                        } finally {
-                          setBusyAction(null);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>✓ Chốt &amp; Gửi duyệt PO</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+        {activeTab === 'PO' && showPurchasingChecklistPanel && editingPo && onCompletePo && (
+          <div className="no-print max-w-5xl mx-auto mt-3 px-3 sm:px-0 hidden md:block">
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-slate-700">
+                Kiểm tra PO rồi gửi Giám đốc duyệt. Không cần tick checklist 3 bước.
+              </p>
+              <button
+                type="button"
+                data-testid="purchasing-checklist-submit-btn"
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  setBanner(null);
+                  setBusyAction('SUBMIT');
+                  try {
+                    const res = await onCompletePo(editingPo.id);
+                    if (!res.ok) {
+                      setBanner({
+                        type: 'err',
+                        text: res.error || 'Không thể gửi duyệt PO.',
+                      });
+                    } else {
+                      setIsEditingMode(false);
+                      setBanner({
+                        type: 'ok',
+                        text: 'Đã gửi PO cho Giám đốc phê duyệt.',
+                      });
+                    }
+                  } finally {
+                    setBusyAction(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold cursor-pointer disabled:opacity-45"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Gửi duyệt PO</span>
+              </button>
             </div>
           </div>
         )}
@@ -2034,7 +1942,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           <div
             className={
               activeTab === 'PO' && isEditingMode
-                ? 'block no-print max-w-5xl mx-auto my-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden'
+                ? 'nikkoh-phone-hide-po-edit block no-print max-w-5xl mx-auto my-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden'
                 : 'hidden no-print'
             }
           >
@@ -2135,6 +2043,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 : 'hidden'
             }
           >
+            <VendorDossierDropzone
+              project={project}
+              po={effectivePo}
+              currentUser={currentUser}
+              canUpload={canEditOrDeletePoContract}
+            />
             {/* Thanh chọn nhanh 3 hồ sơ pháp lý ngay trong Tab HỢP ĐỒNG & PHỤ LỤC */}
             <div className="no-print max-w-5xl mx-auto mt-3 mb-2 px-3 sm:px-0 flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1 shadow-xs">
@@ -3851,7 +3765,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           {/* Nhóm trái: Nhập mới / Lưu / Sửa / Điều chỉnh PO / Hủy bỏ / Xóa */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 nikkoh-phone-hide-po-edit">
             {!isPoCancelled && !isPoEditActionLocked && canEditOrDeletePoContract ? (
               <>
                 {onCreateNewPo && (

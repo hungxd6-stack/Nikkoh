@@ -508,7 +508,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                 return (
                   <div
                     key={recKey}
-                    className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-2.5 py-1.5"
+                    className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 bg-white border border-amber-200 rounded-lg px-2.5 py-2 min-w-0"
                   >
                     <div className="min-w-0 flex flex-wrap items-center gap-1.5">
                       <span
@@ -527,7 +527,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                         ({rec.referenceCode} · {formatDateVN(rec.transactionDate)})
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                       <span className="font-mono-tabular font-bold text-rose-800">
                         {formatVND(rec.amount)}
                       </span>
@@ -535,7 +535,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                         <button
                           type="button"
                           onClick={() => handleOpenDnttForPo(guidance.matchedPo!.id)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer"
+                          className="hidden md:inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
                         >
                           <span>💰 Lập ĐNTT bổ sung</span>
                         </button>
@@ -544,7 +544,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                         <button
                           type="button"
                           onClick={() => onJumpToPurchaseOrdersTab()}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold cursor-pointer"
+                          className="hidden md:inline-flex items-center gap-1 min-h-[36px] px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
                         >
                           <span>+ Tạo PO bổ sung</span>
                         </button>
@@ -1051,7 +1051,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                         row.matchedPoInstallmentId
                                       )
                                     }
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
+                                    className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
                                   >
                                     <span>💰 Lập ĐNTT bổ sung</span>
                                   </button>
@@ -1061,7 +1061,7 @@ export const ProjectBankReceiptDropzone: React.FC<ProjectBankReceiptDropzoneProp
                                     <button
                                       type="button"
                                       onClick={() => onJumpToPurchaseOrdersTab()}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                                      className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
                                     >
                                       <span>+ Tạo PO bổ sung</span>
                                     </button>
