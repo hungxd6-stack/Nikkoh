@@ -18,6 +18,8 @@ import {
   formatPoDisplayNumber,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   LaborWorkItemInput,
+  laborUnitPriceFromNet,
+  syncLaborUnitPriceAndNet,
 } from '../utils/purchaseOrders';
 import {
   isLaborPoEligibleForUnder5mTncnRelief,
@@ -69,6 +71,7 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
         quantity: it.quantity,
         unit: it.unit,
         acceptanceCriteria: it.acceptanceCriteria,
+        unitPriceNet: it.unitPriceNet || laborUnitPriceFromNet(it.netAmount, it.quantity),
         netAmount: it.netAmount,
         deadline: it.deadline,
       }));
@@ -85,6 +88,7 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
         name: po.workScope || 'Nhân công thi công',
         quantity: 1,
         unit: 'Gói',
+        unitPriceNet: laborUnitPriceFromNet(inferredNet, 1),
         netAmount: inferredNet,
       },
     ];
@@ -115,7 +119,7 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
     patch: Partial<LaborWorkItemInput>
   ) => {
     setLaborItems((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+      prev.map((item, i) => (i === idx ? syncLaborUnitPriceAndNet(item, patch) : item))
     );
   };
 
@@ -127,6 +131,7 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
         name: '',
         quantity: 1,
         unit: 'Gói',
+        unitPriceNet: 0,
         netAmount: 0,
       },
     ]);
@@ -292,58 +297,72 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
                 {laborItems.map((item, idx) => (
                   <div
                     key={item.id || idx}
-                    className="grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 rounded-lg p-2"
+                    className="space-y-2 bg-white border border-slate-200 rounded-lg p-2"
                   >
-                    <input
-                      type="text"
-                      value={item.name}
-                      onChange={(e) =>
-                        handleLaborItemChange(idx, { name: e.target.value })
-                      }
-                      placeholder="Tên hạng mục..."
-                      className="col-span-4 px-2.5 py-1.5 rounded border border-slate-300 text-slate-900 font-medium"
-                    />
-                    <input
-                      type="number"
-                      min={0.1}
-                      step="any"
-                      value={item.quantity}
-                      onChange={(e) =>
-                        handleLaborItemChange(idx, {
-                          quantity: Number(e.target.value) || 1,
-                        })
-                      }
-                      className="col-span-2 px-2 py-1.5 rounded border border-slate-300 font-mono-tabular text-center"
-                    />
-                    <input
-                      type="text"
-                      value={item.unit}
-                      onChange={(e) =>
-                        handleLaborItemChange(idx, { unit: e.target.value })
-                      }
-                      placeholder="ĐVT"
-                      className="col-span-2 px-2 py-1.5 rounded border border-slate-300 text-center"
-                    />
-                    <div className="col-span-3">
+                    <div className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        value={item.name}
+                        onChange={(e) =>
+                          handleLaborItemChange(idx, { name: e.target.value })
+                        }
+                        placeholder="Tên hạng mục..."
+                        className="col-span-11 px-2.5 py-1.5 rounded border border-slate-300 text-slate-900 font-medium"
+                      />
+                      <div className="col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={laborItems.length <= 1}
+                          onClick={() => handleRemoveLaborItem(idx)}
+                          aria-label="Xóa dòng hạng mục"
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <input
+                        type="number"
+                        min={0.1}
+                        step="any"
+                        value={item.quantity}
+                        onChange={(e) =>
+                          handleLaborItemChange(idx, {
+                            quantity: Number(e.target.value) || 1,
+                          })
+                        }
+                        aria-label={`Khối lượng hạng mục ${idx + 1}`}
+                        className="px-2 py-1.5 rounded border border-slate-300 font-mono-tabular text-center"
+                      />
+                      <input
+                        type="text"
+                        value={item.unit}
+                        onChange={(e) =>
+                          handleLaborItemChange(idx, { unit: e.target.value })
+                        }
+                        placeholder="ĐVT"
+                        aria-label={`Đơn vị tính hạng mục ${idx + 1}`}
+                        className="px-2 py-1.5 rounded border border-slate-300 text-center"
+                      />
+                      <CurrencyInput
+                        data-testid={`po-adjust-labor-unit-${idx}`}
+                        value={item.unitPriceNet ?? laborUnitPriceFromNet(item.netAmount, item.quantity)}
+                        onChangeValue={(val) =>
+                          handleLaborItemChange(idx, { unitPriceNet: val })
+                        }
+                        aria-label={`Đơn giá Net hạng mục ${idx + 1}`}
+                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-tabular font-bold text-right text-slate-900"
+                      />
                       <CurrencyInput
                         data-testid={`po-adjust-labor-net-${idx}`}
                         value={item.netAmount}
                         onChangeValue={(val) =>
                           handleLaborItemChange(idx, { netAmount: val })
                         }
+                        aria-label={`Thành tiền Net hạng mục ${idx + 1}`}
                         className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-tabular font-bold text-right text-slate-900"
                       />
-                    </div>
-                    <div className="col-span-1 flex justify-end">
-                      <button
-                        type="button"
-                        disabled={laborItems.length <= 1}
-                        onClick={() => handleRemoveLaborItem(idx)}
-                        aria-label="Xóa dòng hạng mục"
-                        className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   </div>
                 ))}

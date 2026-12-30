@@ -30,7 +30,9 @@ import {
   calculateLaborNetToGross,
   DEFAULT_CCCD_ISSUE_PLACE,
   LaborWorkItemInput,
+  laborUnitPriceFromNet,
   suggestAcceptanceCriteria,
+  syncLaborUnitPriceAndNet,
   validateLaborPoFields,
 } from '../utils/purchaseOrders';
 import {
@@ -67,6 +69,7 @@ const createEmptyLaborRow = (idx: number): DraftLaborRow => ({
   quantity: 1,
   unit: 'm2',
   acceptanceCriteria: '',
+  unitPriceNet: 0,
   netAmount: 0,
   criteriaTouched: false,
 });
@@ -216,13 +219,18 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
         quantity: it.quantity,
         unit: it.unit,
         acceptanceCriteria: it.acceptanceCriteria,
+        unitPriceNet: it.unitPriceNet || laborUnitPriceFromNet(it.netAmount, it.quantity),
         netAmount: it.netAmount,
         deadline: it.deadline,
         criteriaTouched: Boolean(it.acceptanceCriteria),
       }));
     }
     return savedDraft?.laborWorkItems && savedDraft.laborWorkItems.length > 0
-      ? savedDraft.laborWorkItems
+      ? savedDraft.laborWorkItems.map((row) => ({
+          ...row,
+          unitPriceNet:
+            row.unitPriceNet || laborUnitPriceFromNet(row.netAmount, row.quantity),
+        }))
       : [createEmptyLaborRow(1)];
   });
 
@@ -361,7 +369,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     setLaborRows((prev) =>
       prev.map((row) => {
         if (row.id !== id) return row;
-        const next = { ...row, ...patch };
+        const next = syncLaborUnitPriceAndNet(row, patch);
         if (patch.name !== undefined && !next.criteriaTouched) {
           next.acceptanceCriteria = patch.name.trim()
             ? suggestAcceptanceCriteria(patch.name)
@@ -487,6 +495,8 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               quantity: it.quantity || 1,
               unit: it.unit || 'gói',
               acceptanceCriteria: suggestAcceptanceCriteria(it.name),
+              unitPriceNet:
+                it.unitPrice || laborUnitPriceFromNet(it.totalAmount, it.quantity || 1),
               netAmount: it.totalAmount,
               criteriaTouched: false,
             }))
@@ -1226,8 +1236,8 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                         key={row.id}
                         className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
                       >
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                          <div className="sm:col-span-5">
+                        <div className="flex items-start gap-2">
+                          <div className="min-w-0 flex-1">
                             <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
                               #{idx + 1} Tên hạng mục công việc *
                             </label>
@@ -1243,7 +1253,18 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-semibold"
                             />
                           </div>
-                          <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            disabled={laborRows.length <= 1}
+                            onClick={() => handleRemoveLaborRow(row.id)}
+                            className="mt-4 p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+                            title="Xóa hạng mục"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
                               Khối lượng *
                             </label>
@@ -1260,7 +1281,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular"
                             />
                           </div>
-                          <div className="sm:col-span-1">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
                               ĐVT *
                             </label>
@@ -1276,9 +1297,22 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                               className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white"
                             />
                           </div>
-                          <div className="sm:col-span-3">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                              Thành tiền thực trả (Net - VNĐ) *
+                              Đơn giá Net (VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              value={row.unitPriceNet ?? laborUnitPriceFromNet(row.netAmount, row.quantity)}
+                              onChangeValue={(val) =>
+                                handleLaborRowChange(row.id, { unitPriceNet: val })
+                              }
+                              placeholder="VD: 140.000"
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                              Thành tiền Net (VNĐ) *
                             </label>
                             <CurrencyInput
                               value={row.netAmount}
@@ -1288,17 +1322,6 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                               placeholder="VD: 1.000.000"
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
                             />
-                          </div>
-                          <div className="sm:col-span-1 flex justify-end">
-                            <button
-                              type="button"
-                              disabled={laborRows.length <= 1}
-                              onClick={() => handleRemoveLaborRow(row.id)}
-                              className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
-                              title="Xóa hạng mục"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
                           </div>
                         </div>
 

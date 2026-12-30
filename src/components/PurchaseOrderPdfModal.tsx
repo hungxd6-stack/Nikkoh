@@ -875,6 +875,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         <th className="border border-slate-400 px-2 py-1 text-left">Hạng mục công việc</th>
                         <th className="border border-slate-400 px-1.5 py-1 text-center w-12">KL</th>
                         <th className="border border-slate-400 px-1.5 py-1 text-center w-12">ĐVT</th>
+                        <th className="border border-slate-400 px-2 py-1 text-right w-24">Đơn giá Net</th>
                         <th className="border border-slate-400 px-2 py-1 text-right w-24">Thực trả (Net)</th>
                         <th className="border border-slate-400 px-2 py-1 text-right w-24">Giá trị Gross</th>
                       </tr>
@@ -886,6 +887,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           <td className="border border-slate-400 px-2 py-1 font-medium">{item.name}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center font-mono-tabular">{item.quantity}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center">{item.unit}</td>
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular">
+                            {(item.unitPriceNet || (item.quantity > 0 ? Math.round(item.netAmount / item.quantity) : 0)).toLocaleString('en-US')}
+                          </td>
                           <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular relative">
                             <span>{item.netAmount.toLocaleString('en-US')}</span>
                             {idx === 0 &&

@@ -1642,6 +1642,7 @@ export interface LaborWorkItem {
   quantity: number;
   unit: string;
   acceptanceCriteria: string;
+  unitPriceNet?: number;
   netAmount: number;
   grossAmount: number;
   unitPriceGross: number;

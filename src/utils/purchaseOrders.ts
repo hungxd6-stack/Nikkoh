@@ -206,8 +206,74 @@ export interface LaborWorkItemInput {
   quantity: number;
   unit: string;
   acceptanceCriteria?: string;
+  unitPriceNet?: number;
   netAmount: number;
   deadline?: string;
+}
+
+export function laborUnitPriceFromNet(netAmount: number, quantity: number): number {
+  const qty = Number(quantity);
+  const net = Math.max(0, Math.round(Number(netAmount) || 0));
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  return Math.round(net / qty);
+}
+
+export function laborNetFromUnitPrice(unitPriceNet: number, quantity: number): number {
+  const qty = Number(quantity);
+  const price = Math.max(0, Math.round(Number(unitPriceNet) || 0));
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  return Math.round(price * qty);
+}
+
+export function syncLaborUnitPriceAndNet<
+  T extends { quantity: number; netAmount: number; unitPriceNet?: number },
+>(row: T, patch: Partial<T>): T {
+  const next = { ...row, ...patch };
+  const qty = Math.max(0, Number(next.quantity) || 0);
+
+  if (patch.unitPriceNet !== undefined) {
+    const unitPriceNet = Math.max(0, Math.round(Number(patch.unitPriceNet) || 0));
+    return {
+      ...next,
+      unitPriceNet,
+      netAmount: laborNetFromUnitPrice(unitPriceNet, qty),
+    };
+  }
+
+  if (patch.netAmount !== undefined) {
+    const netAmount = Math.max(0, Math.round(Number(patch.netAmount) || 0));
+    return {
+      ...next,
+      netAmount,
+      unitPriceNet: laborUnitPriceFromNet(netAmount, qty),
+    };
+  }
+
+  if (patch.quantity !== undefined) {
+    const currentUnit =
+      typeof row.unitPriceNet === 'number' && row.unitPriceNet > 0
+        ? Math.round(row.unitPriceNet)
+        : laborUnitPriceFromNet(row.netAmount, row.quantity);
+    if (currentUnit > 0) {
+      return {
+        ...next,
+        unitPriceNet: currentUnit,
+        netAmount: laborNetFromUnitPrice(currentUnit, qty),
+      };
+    }
+    return {
+      ...next,
+      unitPriceNet: laborUnitPriceFromNet(next.netAmount, qty),
+    };
+  }
+
+  return {
+    ...next,
+    unitPriceNet:
+      typeof next.unitPriceNet === 'number' && next.unitPriceNet > 0
+        ? Math.round(next.unitPriceNet)
+        : laborUnitPriceFromNet(next.netAmount, qty),
+  };
 }
 
 export interface LaborNetToGrossResult {
@@ -288,7 +354,12 @@ export function calculateLaborNetToGross(
 ): LaborNetToGrossResult {
   const sanitized = rawItems.map((item, idx) => {
     const qty = Math.max(0, Number(item.quantity) || 0);
+    const quantity = qty > 0 ? qty : 1;
     const netAmount = Math.max(0, Math.round(Number(item.netAmount) || 0));
+    const unitPriceNet =
+      typeof item.unitPriceNet === 'number' && item.unitPriceNet > 0
+        ? Math.round(item.unitPriceNet)
+        : laborUnitPriceFromNet(netAmount, quantity);
     const trimmedName = (item.name || '').trim();
     const criteria =
       (item.acceptanceCriteria || '').trim() ||
@@ -296,9 +367,10 @@ export function calculateLaborNetToGross(
     return {
       id: item.id || `labor-item-${idx + 1}`,
       name: trimmedName,
-      quantity: qty > 0 ? qty : 1,
+      quantity,
       unit: (item.unit || '').trim() || 'm2',
       acceptanceCriteria: criteria,
+      unitPriceNet,
       netAmount,
       deadline: item.deadline?.trim() || undefined,
     };

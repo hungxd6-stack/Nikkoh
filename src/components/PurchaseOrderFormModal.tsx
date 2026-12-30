@@ -39,8 +39,10 @@ import {
   getContractTemplateLabel,
   getPartnerTypeLabel,
   LaborWorkItemInput,
+  laborUnitPriceFromNet,
   needsFormalContract,
   suggestAcceptanceCriteria,
+  syncLaborUnitPriceAndNet,
   suggestContractNumber,
   suggestPartnerCode,
   suggestPoNumber,
@@ -402,6 +404,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     quantity: 1,
     unit: 'm2',
     acceptanceCriteria: '',
+    unitPriceNet: 0,
     netAmount: 0,
     criteriaTouched: false,
   });
@@ -414,6 +417,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
         quantity: it.quantity,
         unit: it.unit,
         acceptanceCriteria: it.acceptanceCriteria || suggestAcceptanceCriteria(it.name),
+        unitPriceNet: it.unitPriceNet || laborUnitPriceFromNet(it.netAmount, it.quantity),
         netAmount: it.netAmount,
         criteriaTouched: true,
       }));
@@ -425,25 +429,39 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
         quantity: it.quantity,
         unit: it.unit,
         acceptanceCriteria: it.acceptanceCriteria || suggestAcceptanceCriteria(it.name),
+        unitPriceNet: it.unitPriceNet || laborUnitPriceFromNet(it.netAmount, it.quantity),
         netAmount: it.netAmount,
         criteriaTouched: true,
       }));
     }
     if (savedDraft?.laborRows && savedDraft.laborRows.length > 0) {
-      return savedDraft.laborRows;
+      return savedDraft.laborRows.map((row) => ({
+        ...row,
+        unitPriceNet:
+          row.unitPriceNet || laborUnitPriceFromNet(row.netAmount, row.quantity),
+      }));
     }
     if (editingPo?.partnerType === 'LABOR') {
       if (editingPo.hdgktgData?.boqItems && editingPo.hdgktgData.boqItems.length > 0) {
-        return editingPo.hdgktgData.boqItems.map((b, idx) => ({
-          id: b.id || `labor-row-${idx + 1}`,
-          name: b.name || editingPo.workScope || '',
-          quantity: b.quantity || 1,
-          unit: b.unit || 'Gói',
-          acceptanceCriteria: b.acceptanceCriteria || suggestAcceptanceCriteria(b.name || ''),
-          netAmount: Math.round((b.amount || 0) * 0.9),
-          criteriaTouched: true,
-        }));
+        return editingPo.hdgktgData.boqItems.map((b, idx) => {
+          const netAmount = Math.round((b.amount || 0) * 0.9);
+          const quantity = b.quantity || 1;
+          return {
+            id: b.id || `labor-row-${idx + 1}`,
+            name: b.name || editingPo.workScope || '',
+            quantity,
+            unit: b.unit || 'Gói',
+            acceptanceCriteria: b.acceptanceCriteria || suggestAcceptanceCriteria(b.name || ''),
+            unitPriceNet: laborUnitPriceFromNet(netAmount, quantity),
+            netAmount,
+            criteriaTouched: true,
+          };
+        });
       }
+      const fallbackNet =
+        typeof editingPo.laborTotalNet === 'number' && editingPo.laborTotalNet > 0
+          ? editingPo.laborTotalNet
+          : Math.round((editingPo.preTaxAmount || 0) * 0.9);
       return [
         {
           id: 'labor-row-1',
@@ -451,15 +469,18 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           quantity: 1,
           unit: 'Gói',
           acceptanceCriteria: suggestAcceptanceCriteria(editingPo.workScope || ''),
-          netAmount:
-            typeof editingPo.laborTotalNet === 'number' && editingPo.laborTotalNet > 0
-              ? editingPo.laborTotalNet
-              : Math.round((editingPo.preTaxAmount || 0) * 0.9),
+          unitPriceNet: laborUnitPriceFromNet(fallbackNet, 1),
+          netAmount: fallbackNet,
           criteriaTouched: false,
         },
       ];
     }
     if (prefillFieldProposal?.targetType === 'LABOR') {
+      const fallbackNet =
+        typeof prefillFieldProposal.laborTotalNet === 'number' &&
+        prefillFieldProposal.laborTotalNet > 0
+          ? prefillFieldProposal.laborTotalNet
+          : Math.round((prefillFieldProposal.amount || 0) * 0.9);
       return [
         {
           id: 'labor-row-1',
@@ -467,11 +488,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           quantity: 1,
           unit: 'Gói',
           acceptanceCriteria: suggestAcceptanceCriteria(prefillFieldProposal.workScope || ''),
-          netAmount:
-            typeof prefillFieldProposal.laborTotalNet === 'number' &&
-            prefillFieldProposal.laborTotalNet > 0
-              ? prefillFieldProposal.laborTotalNet
-              : Math.round((prefillFieldProposal.amount || 0) * 0.9),
+          unitPriceNet: laborUnitPriceFromNet(fallbackNet, 1),
+          netAmount: fallbackNet,
           criteriaTouched: false,
         },
       ];
@@ -911,7 +929,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const handleLaborRowChange = (id: string, patch: Partial<DraftLaborRow>) => {
     const nextRows = laborRows.map((row) => {
       if (row.id !== id) return row;
-      const merged: DraftLaborRow = { ...row, ...patch };
+      const merged: DraftLaborRow = syncLaborUnitPriceAndNet(row, patch);
       if (patch.acceptanceCriteria !== undefined) {
         merged.criteriaTouched = true;
       } else if (patch.name !== undefined && !merged.criteriaTouched) {
@@ -1282,6 +1300,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             quantity: it.quantity || 1,
             unit: it.unit || 'gói',
             acceptanceCriteria: suggestAcceptanceCriteria(it.name),
+            unitPriceNet:
+              it.unitPrice || laborUnitPriceFromNet(it.totalAmount, it.quantity || 1),
             netAmount: it.totalAmount,
             criteriaTouched: false,
           }));
@@ -2362,7 +2382,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] font-semibold text-slate-600">
-                      Tải ảnh CCCD 2 mặt rồi bấm đọc tự động (hỗ trợ 1 hoặc 2 mặt):
+                      Tải ảnh CCCD 2 mặt rồi bấm đọc. Máy lấy thông tin từ mã QR trên thẻ:
                     </span>
                     <button
                       type="button"
@@ -2437,7 +2457,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         <img
                           src={partnerIdCardFrontUrl}
                           alt="CCCD Mặt trước"
-                          className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
+                          className="h-40 w-full object-contain rounded border border-slate-200 bg-slate-50"
                         />
                       ) : (
                         <p className="text-[11px] text-rose-700">Chưa tải ảnh CCCD mặt trước.</p>
@@ -2473,7 +2493,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         <img
                           src={partnerIdCardBackUrl}
                           alt="CCCD Mặt sau"
-                          className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
+                          className="h-40 w-full object-contain rounded border border-slate-200 bg-slate-50"
                         />
                       ) : (
                         <p className="text-[11px] text-rose-700">Chưa tải ảnh CCCD mặt sau.</p>
@@ -2513,7 +2533,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-slate-600">
-                    Nhập nhiều hạng mục công việc theo số tiền <strong>thực trả cho thợ (Net)</strong>. Hệ thống tự quy đổi <strong>Thuế TNCN 10%</strong> và <strong>Giá trị Hợp đồng Gross</strong>.
+                    Điền <strong>đơn giá Net</strong> hoặc <strong>thành tiền Net</strong> — ô còn lại tự tính theo khối lượng. Hệ thống tự quy đổi <strong>Thuế TNCN 10%</strong> và <strong>Giá trị Hợp đồng Gross</strong>.
                   </p>
                   <button
                     type="button"
@@ -2535,8 +2555,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         data-testid={`po-labor-row-${idx}`}
                         className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2"
                       >
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
-                          <div className="sm:col-span-5">
+                        <div className="flex items-start gap-2">
+                          <div className="min-w-0 flex-1">
                             <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                               #{idx + 1} Tên hạng mục công việc *
                             </label>
@@ -2550,7 +2570,19 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-semibold"
                             />
                           </div>
-                          <div className="sm:col-span-2">
+                          {laborRows.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveLaborRow(row.id)}
+                              aria-label={`Xóa hạng mục ${idx + 1}`}
+                              className="mt-4 p-1.5 rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-start">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                               Khối lượng *
                             </label>
@@ -2567,7 +2599,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular"
                             />
                           </div>
-                          <div className="sm:col-span-2">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                               Đơn vị tính *
                             </label>
@@ -2581,29 +2613,31 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
                             />
                           </div>
-                          <div className="sm:col-span-2">
+                          <div>
                             <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                              Thực trả (Net - VNĐ) *
+                              Đơn giá Net (VNĐ) *
                             </label>
                             <CurrencyInput
+                              data-testid={`po-labor-unit-price-${idx}`}
+                              value={row.unitPriceNet ?? laborUnitPriceFromNet(row.netAmount, row.quantity)}
+                              onChangeValue={(val) =>
+                                handleLaborRowChange(row.id, { unitPriceNet: val })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Thành tiền Net (VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              data-testid={`po-labor-net-amount-${idx}`}
                               value={row.netAmount}
                               onChangeValue={(val) =>
                                 handleLaborRowChange(row.id, { netAmount: val })
                               }
                               className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
                             />
-                          </div>
-                          <div className="sm:col-span-1 flex items-end justify-end pt-4">
-                            {laborRows.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveLaborRow(row.id)}
-                                aria-label={`Xóa hạng mục ${idx + 1}`}
-                                className="p-1.5 rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
                           </div>
                         </div>
 

@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateLaborNetToGross,
+  laborNetFromUnitPrice,
+  laborUnitPriceFromNet,
+  syncLaborUnitPriceAndNet,
   completeLinkedContract,
   completePurchaseOrder,
   computeHdgktgLiquidation,
@@ -442,6 +445,29 @@ test('PO and Other Expense permissions respect role boundaries', () => {
   assert.equal(canCreateOtherExpense(actorPm, project), true);
   assert.equal(canCreateOtherExpense(actorSupervisor, project), true);
   assert.equal(canCreateOtherExpense(actorAccountant, project), true);
+});
+
+test('syncLaborUnitPriceAndNet fills total from unit price and unit price from total', () => {
+  const fromUnit = syncLaborUnitPriceAndNet(
+    { quantity: 31, netAmount: 0, unitPriceNet: 0 },
+    { unitPriceNet: 140_000 }
+  );
+  assert.equal(fromUnit.netAmount, 4_340_000);
+  assert.equal(fromUnit.unitPriceNet, 140_000);
+
+  const fromTotal = syncLaborUnitPriceAndNet(
+    { quantity: 31, netAmount: 0, unitPriceNet: 0 },
+    { netAmount: 2_480_000 }
+  );
+  assert.equal(fromTotal.unitPriceNet, 80_000);
+  assert.equal(fromTotal.netAmount, 2_480_000);
+
+  const fromQty = syncLaborUnitPriceAndNet(fromUnit, { quantity: 10 });
+  assert.equal(fromQty.unitPriceNet, 140_000);
+  assert.equal(fromQty.netAmount, 1_400_000);
+
+  assert.equal(laborUnitPriceFromNet(4_340_000, 31), 140_000);
+  assert.equal(laborNetFromUnitPrice(80_000, 31), 2_480_000);
 });
 
 test('calculateLaborNetToGross exempts TNCN for Net < 5,000,000đ and applies 10% for Net >= 5,000,000đ', () => {

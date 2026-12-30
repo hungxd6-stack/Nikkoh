@@ -24,6 +24,8 @@ import type {
 import {
   calculateLaborNetToGross,
   LaborWorkItemInput,
+  laborUnitPriceFromNet,
+  syncLaborUnitPriceAndNet,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
 import {
@@ -100,6 +102,7 @@ function makeEmptyLaborItem(): LaborWorkItemInput {
     name: '',
     unit: 'gói',
     quantity: 1,
+    unitPriceNet: 0,
     netAmount: 0,
   };
 }
@@ -530,6 +533,8 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
               name: it.name,
               unit: it.unit || 'gói',
               quantity: it.quantity || 1,
+              unitPriceNet:
+                it.unitPrice || laborUnitPriceFromNet(it.totalAmount, it.quantity || 1),
               netAmount: it.totalAmount,
             }))
           );
@@ -670,7 +675,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
     patch: Partial<LaborWorkItemInput>
   ) => {
     setLaborItems((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+      prev.map((item, i) => (i === idx ? syncLaborUnitPriceAndNet(item, patch) : item))
     );
   };
 
@@ -1321,12 +1326,13 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
                 </div>
 
                 <div className="overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="w-full min-w-[560px] text-xs">
+                  <table className="w-full min-w-[680px] text-xs">
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
                         <th className="px-2.5 py-2 text-left font-semibold">Hạng mục</th>
                         <th className="w-16 px-2 py-2 text-center font-semibold">ĐVT</th>
                         <th className="w-16 px-2 py-2 text-right font-semibold">SL</th>
+                        <th className="w-32 px-2 py-2 text-right font-semibold">Đơn giá Net</th>
                         <th className="w-36 px-2 py-2 text-right font-semibold">Thành tiền Net (VNĐ)</th>
                         <th className="w-8 px-1 py-2"></th>
                       </tr>
@@ -1367,6 +1373,20 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
                                 })
                               }
                               className="w-full rounded border border-slate-200 px-1.5 py-1 text-right text-xs"
+                            />
+                          </td>
+                          <td className="p-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              value={item.unitPriceNet || laborUnitPriceFromNet(item.netAmount, item.quantity) || ''}
+                              onChange={(e) =>
+                                updateLaborItem(idx, {
+                                  unitPriceNet: Number(e.target.value) || 0,
+                                })
+                              }
+                              placeholder="0"
+                              className="w-full rounded border border-slate-200 px-1.5 py-1 text-right text-xs font-semibold"
                             />
                           </td>
                           <td className="p-1.5">
