@@ -113,6 +113,11 @@ interface PaymentRequestPdfModalProps {
   ) =>
     | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
     | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
+  onOpenAddendumDraft?: (prefill?: {
+    deltaGross: number;
+    workScope?: string;
+    note?: string;
+  }) => void;
   embedded?: boolean;
   isUnsavedDraft?: boolean;
   isPoApprovedForDntt?: boolean;
@@ -346,6 +351,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   siblingPaymentRequests,
   onSelectSiblingRequest,
   onCreateAdHocPaymentRequest,
+  onOpenAddendumDraft,
   embedded = false,
   isUnsavedDraft = false,
   isPoApprovedForDntt,
@@ -1007,11 +1013,22 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   ]);
 
   const standaloneRemainingSummary = useMemo(
-    () =>
-      !embedded && linkedPo
-        ? computePoDnttRemainingSummary(project, linkedPo)
-        : null,
-    [embedded, linkedPo, project]
+    () => (linkedPo ? computePoDnttRemainingSummary(project, linkedPo) : null),
+    [linkedPo, project]
+  );
+  const settlementDeltaGross = settlementBreakdown.volumeAdjustmentDelta;
+  const canCreateSupplementDocs = Boolean(
+    linkedPo &&
+      !linkedPo.isPaidFromAdvance &&
+      (currentUser.role === 'SUPER_ADMIN' ||
+        currentUser.role === 'ACCOUNTANT' ||
+        currentUser.role === 'PURCHASING')
+  );
+  const supplementDnttAmount = Math.max(
+    0,
+    standaloneRemainingSummary?.availableAmount ||
+      settlementBreakdown.remainingUnpaidAfterThis ||
+      0
   );
 
   const amountInWords = useMemo(
@@ -2189,10 +2206,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     Nghiệm thu Quyết toán Thực tế — Tăng / Giảm khối lượng HĐ gốc (Trường hợp A)
                   </p>
                   <p className="text-[11px] text-indigo-800/90 mt-0.5">
-                    Dùng khi khối lượng thực tế của hạng mục trong HĐ gốc tăng/giảm (không cần Phụ lục HĐ &amp; không cần PO mới). Tự động cập nhật Tổng HĐ / Quyết toán &amp; Công nợ trên KT-02.
-                    {isPaid
-                      ? ' Phiếu này đã thanh toán: số đã chi giữ nguyên, phần chênh còn lại lập ĐNTT đợt tiếp theo.'
-                      : ''}
+                    Khi quyết toán lệch hợp đồng, lập PO bổ sung / Phụ lục hoặc ĐNTT bổ sung cho phần chênh. Số đã chi của đợt cũ giữ nguyên.
                   </p>
                 </div>
                 <div className="text-right font-mono-tabular text-[11px] shrink-0">
@@ -2322,6 +2336,81 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </span>
                 )}
               </div>
+              {canCreateSupplementDocs && settlementDeltaGross !== 0 && (
+                <div
+                  data-testid="dntt-settlement-supplement-actions"
+                  className="flex flex-wrap items-center gap-2 pt-1"
+                >
+                  <p className="w-full text-[11px] font-semibold text-indigo-950">
+                    Quyết toán lệch HĐ gốc {formatVND(settlementDeltaGross)}. Chọn hồ sơ bổ sung:
+                  </p>
+                  {onOpenAddendumDraft && (
+                    <button
+                      type="button"
+                      data-testid="dntt-create-addendum-btn"
+                      disabled={saving}
+                      onClick={() =>
+                        onOpenAddendumDraft({
+                          deltaGross: settlementDeltaGross,
+                          workScope: `Điều chỉnh khối lượng theo nghiệm thu quyết toán ${formatVND(
+                            settlementBreakdown.actualBaseAcceptanceAmount
+                          )}`,
+                          note:
+                            settlementInputNote.trim() ||
+                            'Căn cứ Biên bản nghiệm thu khối lượng thực tế',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>Lập PO bổ sung / Phụ lục</span>
+                    </button>
+                  )}
+                  {onCreateAdHocPaymentRequest && linkedPo && (
+                    <button
+                      type="button"
+                      data-testid="dntt-create-supplement-dntt-btn"
+                      disabled={saving || supplementDnttAmount <= 0}
+                      onClick={async () => {
+                        const nextSeq = standaloneRemainingSummary?.nextSequenceNumber || 2;
+                        setSaving(true);
+                        setErrorMsg(null);
+                        const res = await onCreateAdHocPaymentRequest(linkedPo.id, {
+                          label: `Đợt ${nextSeq} - Bổ sung quyết toán`,
+                          amount: supplementDnttAmount,
+                          reason: `Thanh toán phần chênh quyết toán ${formatVND(settlementDeltaGross)}`,
+                          requestDate: todayIso,
+                        });
+                        setSaving(false);
+                        if (!res.ok) {
+                          setErrorMsg(res.error || 'Không thể lập ĐNTT bổ sung.');
+                          return;
+                        }
+                        if (res.paymentRequest && onSelectSiblingRequest) {
+                          onSelectSiblingRequest(res.paymentRequest.id);
+                        }
+                        setSuccessMsg(
+                          `Đã tạo ĐNTT bổ sung ${formatVND(
+                            res.paymentRequest?.requestedAmount || supplementDnttAmount
+                          )}.`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Lập ĐNTT bổ sung
+                        {supplementDnttAmount > 0 ? ` (${formatVND(supplementDnttAmount)})` : ''}
+                      </span>
+                    </button>
+                  )}
+                  {supplementDnttAmount <= 0 && (
+                    <p className="w-full text-[11px] text-amber-800">
+                      Phần còn lại đang bằng 0 vì số đã chi của đợt này đang bằng giá trị quyết toán. Cần trả số đã chi về đúng số đã thanh toán thực tế rồi mới lập ĐNTT bổ sung.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

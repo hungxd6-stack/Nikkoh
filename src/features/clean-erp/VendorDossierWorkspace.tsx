@@ -368,6 +368,41 @@ export const VendorDossierWorkspace: React.FC<{
     </div>
   );
 
+  const startAddendumDraft = (prefill?: {
+    deltaGross?: number;
+    workScope?: string;
+    note?: string;
+  }) => {
+    if (!po) return;
+    const dnttAmount = selectedRequest
+      ? selectedRequest.actualPaymentAmount || selectedRequest.requestedAmount || 0
+      : 0;
+    const vatPercent = po.vatPercent || 0;
+    const deltaGross = typeof prefill?.deltaGross === 'number' ? prefill.deltaGross : null;
+    const preTaxFromDelta =
+      deltaGross !== null
+        ? Math.round(deltaGross / Math.max(0.01, 1 + vatPercent / 100))
+        : null;
+    setAddendumDraft({
+      workScope:
+        prefill?.workScope ||
+        selectedRequest?.note ||
+        po.workScope ||
+        'Điều chỉnh phạm vi / giá trị theo PO và ĐNTT đang mở',
+      preTaxAmount: preTaxFromDelta ?? (po.preTaxAmount || dnttAmount),
+      vatPercent,
+      note:
+        prefill?.note ||
+        (selectedRequest
+          ? `Căn cứ ĐNTT ${selectedRequest.requestNumber} · ${selectedRequest.installmentLabel || ''}`.trim()
+          : `Căn cứ PO ${po.poNumber}`),
+    });
+    setRightPane('ADDENDUM');
+    setPhonePane('ADDENDUM');
+    setAddendumEditing(true);
+    setDraftingAddendum(true);
+  };
+
   const dnttSheet = (
     <div className="flex flex-col min-h-0 h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-white">
@@ -426,6 +461,7 @@ export const VendorDossierWorkspace: React.FC<{
               siblingPaymentRequests={requests}
               onSelectSiblingRequest={setSelectedRequestId}
               onCreateAdHocPaymentRequest={onCreateAdHocDntt}
+              onOpenAddendumDraft={startAddendumDraft}
             />
           </ZoomableDocumentViewport>
         )}
@@ -467,26 +503,6 @@ export const VendorDossierWorkspace: React.FC<{
       empty: 'Chưa có biên bản nghiệm thu. Kéo thả file vào đây để AI đọc và đối chiếu.',
       files: dossier.docs.NT,
     },
-  };
-
-  const startAddendumDraft = () => {
-    if (!po) return;
-    const dnttAmount = selectedRequest
-      ? selectedRequest.actualPaymentAmount || selectedRequest.requestedAmount || 0
-      : 0;
-    setAddendumDraft({
-      workScope:
-        selectedRequest?.note ||
-        po.workScope ||
-        'Điều chỉnh phạm vi / giá trị theo PO và ĐNTT đang mở',
-      preTaxAmount: po.preTaxAmount || dnttAmount,
-      vatPercent: po.vatPercent || 0,
-      note: selectedRequest
-        ? `Căn cứ ĐNTT ${selectedRequest.requestNumber} · ${selectedRequest.installmentLabel || ''}`.trim()
-        : `Căn cứ PO ${po.poNumber}`,
-    });
-    setAddendumEditing(true);
-    setDraftingAddendum(true);
   };
 
   const contractDraftSheet = () => {

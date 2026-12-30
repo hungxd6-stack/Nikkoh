@@ -431,6 +431,18 @@ export const ClientBillingWorkbenchModal: React.FC<ClientBillingWorkbenchModalPr
       : Number(finalClaimInput.replace(/[^\d]/g, '')) || 0;
   const isExceedingCeiling = enteredFinalClaim > finalRemainingReceivable;
 
+  const taxCodeBadge = useMemo(() => {
+    const clean = clientTaxCodeInput.trim();
+    if (!clean) return null;
+    if (/^\d{10}-\d{3}$/.test(clean)) {
+      return { label: 'Chi nhánh (MST 13 số)', tone: 'text-amber-800 bg-amber-50 border-amber-200' };
+    }
+    if (/^\d{10}$/.test(clean)) {
+      return { label: 'Công ty Mẹ (MST 10 số)', tone: 'text-emerald-800 bg-emerald-50 border-emerald-200' };
+    }
+    return { label: 'MST chưa đúng chuẩn 10 hoặc 13 số', tone: 'text-rose-800 bg-rose-50 border-rose-200' };
+  }, [clientTaxCodeInput]);
+
   if (!isOpen) return null;
 
   // ============================================================================
@@ -780,18 +792,6 @@ export const ClientBillingWorkbenchModal: React.FC<ClientBillingWorkbenchModalPr
       setSavingSettlement(false);
     }
   };
-
-  const taxCodeBadge = useMemo(() => {
-    const clean = clientTaxCodeInput.trim();
-    if (!clean) return null;
-    if (/^\d{10}-\d{3}$/.test(clean)) {
-      return { label: 'Chi nhánh (MST 13 số)', tone: 'text-amber-800 bg-amber-50 border-amber-200' };
-    }
-    if (/^\d{10}$/.test(clean)) {
-      return { label: 'Công ty Mẹ (MST 10 số)', tone: 'text-emerald-800 bg-emerald-50 border-emerald-200' };
-    }
-    return { label: 'MST chưa đúng chuẩn 10 hoặc 13 số', tone: 'text-rose-800 bg-rose-50 border-rose-200' };
-  }, [clientTaxCodeInput]);
 
   return (
     <div
