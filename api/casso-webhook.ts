@@ -1,8 +1,8 @@
-import { normalizeCassoPayload } from '../src/utils/cassoBankSync';
+import { normalizeCassoPayload } from './_cassoNormalize';
 import {
   rememberWebhookTransactions,
   verifyCassoWebhookToken,
-} from '../src/server/cassoClient';
+} from './_cassoClient';
 
 interface VercelLikeRequest {
   method?: string;
@@ -18,22 +18,29 @@ interface VercelLikeResponse {
 }
 
 export default async function handler(req: VercelLikeRequest, res: VercelLikeResponse) {
-  if (req.method === 'GET') {
-    res.status(200).json({ ok: true, service: 'casso-webhook' });
-    return;
-  }
+  try {
+    if (req.method === 'GET') {
+      res.status(200).json({ ok: true, service: 'casso-webhook' });
+      return;
+    }
 
-  if (req.method !== 'POST') {
-    res.status(405).json({ ok: false, error: 'Method not allowed' });
-    return;
-  }
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Method not allowed' });
+      return;
+    }
 
-  if (!verifyCassoWebhookToken(req.headers || {})) {
-    res.status(401).json({ error: 401, message: 'Invalid secure token' });
-    return;
-  }
+    if (!verifyCassoWebhookToken(req.headers || {})) {
+      res.status(401).json({ error: 401, message: 'Invalid secure token' });
+      return;
+    }
 
-  const transactions = normalizeCassoPayload(req.body, 'WEBHOOK');
-  rememberWebhookTransactions(transactions);
-  res.status(200).json({ error: 0, success: true, received: transactions.length });
+    const transactions = normalizeCassoPayload(req.body, 'WEBHOOK');
+    rememberWebhookTransactions(transactions);
+    res.status(200).json({ error: 0, success: true, received: transactions.length });
+  } catch (err) {
+    res.status(400).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Webhook Casso lỗi.',
+    });
+  }
 }

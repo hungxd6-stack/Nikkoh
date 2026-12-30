@@ -98,35 +98,58 @@ export function BankTransactionInboxModal({
     return true;
   });
 
+  const readJson = async (res: Response) => {
+    const text = await res.text();
+    try {
+      return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      throw new Error(
+        res.ok
+          ? 'Máy chủ đồng bộ trả về dữ liệu không đọc được.'
+          : `Máy chủ đồng bộ lỗi HTTP ${res.status}.`
+      );
+    }
+  };
+
   const refreshStatus = async () => {
     try {
       const res = await fetch('/api/bank-sync');
-      const data = (await res.json()) as BankSyncStatus & {
+      const data = (await readJson(res)) as BankSyncStatus & {
         ok?: boolean;
+        error?: string;
         webhookTransactions?: BankStatementTransaction[];
       };
-      if (data?.ok !== false) {
+      if (!res.ok || data?.ok === false) {
         setStatus({
-          configured: Boolean(data.configured),
-          mode: data.mode || 'none',
-          webhookConfigured: Boolean(data.webhookConfigured),
-          bankAccountConfigured: Boolean(data.bankAccountConfigured),
+          configured: false,
+          mode: 'none',
+          webhookConfigured: false,
+          bankAccountConfigured: false,
         });
-        if (Array.isArray(data.webhookTransactions) && data.webhookTransactions.length > 0) {
-          setItems((prev) => {
-            const next = mergeBankTransactions(prev, data.webhookTransactions || []);
-            saveBankTxInbox(next);
-            return next;
-          });
-        }
+        setMessage(data.error || `Máy chủ đồng bộ lỗi HTTP ${res.status}.`);
+        return;
       }
-    } catch {
+      setStatus({
+        configured: Boolean(data.configured),
+        mode: data.mode || 'none',
+        webhookConfigured: Boolean(data.webhookConfigured),
+        bankAccountConfigured: Boolean(data.bankAccountConfigured),
+      });
+      if (Array.isArray(data.webhookTransactions) && data.webhookTransactions.length > 0) {
+        setItems((prev) => {
+          const next = mergeBankTransactions(prev, data.webhookTransactions || []);
+          saveBankTxInbox(next);
+          return next;
+        });
+      }
+    } catch (err) {
       setStatus({
         configured: false,
         mode: 'none',
         webhookConfigured: false,
         bankAccountConfigured: false,
       });
+      setMessage(err instanceof Error ? err.message : 'Không gọi được máy chủ đồng bộ ngân hàng.');
     }
   };
 
@@ -148,7 +171,7 @@ export function BankTransactionInboxModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forceSync: true }),
       });
-      const data = (await res.json()) as {
+      const data = (await readJson(res)) as {
         ok?: boolean;
         error?: string;
         note?: string;
@@ -167,8 +190,8 @@ export function BankTransactionInboxModal({
           `Đã lấy ${data.transactions?.length || 0} giao dịch 14 ngày gần nhất. Kiểm tra từng dòng rồi mới ghi sổ.`
       );
       await refreshStatus();
-    } catch {
-      setMessage('Không gọi được máy chủ đồng bộ ngân hàng.');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Không gọi được máy chủ đồng bộ ngân hàng.');
     } finally {
       setBusy(false);
     }

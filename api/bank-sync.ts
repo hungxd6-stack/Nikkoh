@@ -2,7 +2,7 @@ import {
   getCassoStatus,
   getRememberedWebhookTransactions,
   pullCassoTransactions,
-} from '../src/server/cassoClient';
+} from './_cassoClient';
 
 interface VercelLikeRequest {
   method?: string;
@@ -20,26 +20,26 @@ interface VercelLikeResponse {
 export default async function handler(req: VercelLikeRequest, res: VercelLikeResponse) {
   res.setHeader('Cache-Control', 'no-store');
 
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return;
-  }
-
-  if (req.method === 'GET') {
-    res.status(200).json({
-      ok: true,
-      ...getCassoStatus(),
-      webhookTransactions: getRememberedWebhookTransactions(),
-    });
-    return;
-  }
-
-  if (req.method !== 'POST') {
-    res.status(405).json({ ok: false, error: 'Method not allowed' });
-    return;
-  }
-
   try {
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    if (req.method === 'GET') {
+      res.status(200).json({
+        ok: true,
+        ...getCassoStatus(),
+        webhookTransactions: getRememberedWebhookTransactions(),
+      });
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Method not allowed' });
+      return;
+    }
+
     const body = (req.body ?? {}) as {
       fromDate?: string;
       toDate?: string;

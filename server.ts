@@ -11,14 +11,14 @@ import {
   QUOTATION_VISION_PROMPT,
   parseGeminiJsonText,
 } from './src/utils/aiDocumentParser';
-import { normalizeCassoPayload } from './src/utils/cassoBankSync';
+import { normalizeCassoPayload } from './api/_cassoNormalize';
 import {
   getCassoStatus,
   getRememberedWebhookTransactions,
   pullCassoTransactions,
   rememberWebhookTransactions,
   verifyCassoWebhookToken,
-} from './src/server/cassoClient';
+} from './api/_cassoClient';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
