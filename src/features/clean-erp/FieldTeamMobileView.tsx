@@ -2617,7 +2617,11 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
           onClick={() => setPmArea('actions')}
           className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold text-left cursor-pointer transition-colors ${
             pmArea === 'actions'
-              ? 'bg-slate-900 text-white'
+              ? pmTotalActionCount > 0
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-900 text-white'
+              : pmTotalActionCount > 0
+              ? 'bg-amber-100 text-amber-950 border border-amber-400 hover:bg-amber-200'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
@@ -2674,10 +2678,14 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
         <div className="space-y-4">
           {/* 1A. Yêu cầu Vật tư / Nhân công thực tế từ Giám sát công trường */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+            <div className={`px-4 py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 ${
+              pmPendingFieldProposals.length > 0
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}>
               <div className="flex items-center gap-2">
-                <Wrench className="w-4 h-4 text-blue-700" />
-                <h3 className="text-sm font-bold text-slate-900">
+                <Wrench className={`w-4 h-4 ${pmPendingFieldProposals.length > 0 ? 'text-amber-700' : 'text-blue-700'}`} />
+                <h3 className={`text-sm font-bold ${pmPendingFieldProposals.length > 0 ? 'text-amber-950' : 'text-slate-900'}`}>
                   Yêu cầu Vật tư / Nhân công chờ PM duyệt ({pmPendingFieldProposals.length})
                 </h3>
               </div>
@@ -2917,10 +2925,28 @@ export const FieldTeamMobileView: React.FC<FieldTeamMobileViewProps> = ({
 
           {/* 1C. Xác nhận Nghiệm thu Khối lượng */}
           <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+            <div className={`px-4 py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 ${
+              pmPendingAcceptanceItems.pendingRecords.length +
+                pmPendingAcceptanceItems.activePosNeedingAcceptance.length >
+              0
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-slate-50 border-slate-200'
+            }`}>
               <div className="flex items-center gap-2">
-                <ClipboardCheck className="w-4 h-4 text-emerald-700" />
-                <h3 className="text-sm font-bold text-slate-900">
+                <ClipboardCheck className={`w-4 h-4 ${
+                  pmPendingAcceptanceItems.pendingRecords.length +
+                    pmPendingAcceptanceItems.activePosNeedingAcceptance.length >
+                  0
+                    ? 'text-amber-700'
+                    : 'text-emerald-700'
+                }`} />
+                <h3 className={`text-sm font-bold ${
+                  pmPendingAcceptanceItems.pendingRecords.length +
+                    pmPendingAcceptanceItems.activePosNeedingAcceptance.length >
+                  0
+                    ? 'text-amber-950'
+                    : 'text-slate-900'
+                }`}>
                   Xác nhận Nghiệm thu Khối lượng (
                   {pmPendingAcceptanceItems.pendingRecords.length +
                     pmPendingAcceptanceItems.activePosNeedingAcceptance.length}

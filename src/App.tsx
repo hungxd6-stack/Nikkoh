@@ -11662,7 +11662,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-3.5 sm:p-6 max-w-[1380px] w-full mx-auto">
+        <main className="flex-1 p-2 sm:p-3 w-full mx-auto">
           {activePartnerProject ? (
             <ProjectDetailWorkspace
               project={activePartnerProject}

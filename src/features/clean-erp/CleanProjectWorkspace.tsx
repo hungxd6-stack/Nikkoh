@@ -738,6 +738,11 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   const [purchView, setPurchView] = useState<'board' | 'settlement'>('board');
   // Supervisor / PM post-settlement read-only toggle
   const [fieldView, setFieldView] = useState<'field' | 'po' | 'settlement'>('field');
+  const isPoBoardOpen =
+    (isPurchasing && purchView !== 'settlement') ||
+    (isPm && fieldView === 'po') ||
+    (isAccountant && accTab === 'purchaseOrders') ||
+    (isExecutive && execTab === 'purchaseOrders');
   // 3-Step Client Billing Workbench Modal (Accountant, Super Admin, Project Director)
   const [showBillingWorkbench, setShowBillingWorkbench] = useState(false);
 
@@ -900,7 +905,11 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   return (
     <div
       data-testid="clean-erp-project-workspace"
-      className="max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-28 md:pb-8"
+      className={
+        isPoBoardOpen
+          ? 'w-full px-2 md:px-3 py-2 space-y-2 pb-20 md:pb-3'
+          : 'max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-28 md:pb-8'
+      }
     >
       {/* SINGLE-ROW CLEAN BASE.VN HEADER BAR */}
       <header className="no-print bg-white border border-slate-200 rounded-xl px-3 sm:px-4 py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 overflow-hidden">
@@ -1104,7 +1113,17 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 project={project}
                 allProjects={allProjects}
                 currentUser={currentUser}
+                users={users}
+                companyLogoUrl={companyLogoUrl}
                 isReadOnlyBoard={true}
+                onCompletePurchaseOrder={props.onCompletePurchaseOrder}
+                onCompletePaymentRequest={props.onCompletePaymentRequest}
+                onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
+                onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
+                onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
+                onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
+                onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+                onUpsertPaymentRequest={props.onUpsertPaymentRequest}
                 onOpenPoWorkspace={(action) => {
                   if (action.poId) {
                     onOpenPoWorkspaceModal({
@@ -1184,6 +1203,16 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               project={project}
               allProjects={allProjects}
               currentUser={currentUser}
+              users={users}
+              companyLogoUrl={companyLogoUrl}
+              onCompletePurchaseOrder={props.onCompletePurchaseOrder}
+              onCompletePaymentRequest={props.onCompletePaymentRequest}
+              onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
+              onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
+              onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
+              onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
+              onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+              onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
                   const initialTab: UnifiedPoTabId =
@@ -1271,8 +1300,17 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               project={project}
               allProjects={allProjects}
               currentUser={currentUser}
+              users={users}
+              companyLogoUrl={companyLogoUrl}
               isReadOnlyBoard={true}
               onUpsertPaymentRequest={props.onUpsertPaymentRequest}
+              onCompletePurchaseOrder={props.onCompletePurchaseOrder}
+              onCompletePaymentRequest={props.onCompletePaymentRequest}
+              onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
+              onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
+              onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
+              onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
+              onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
                   onOpenPoWorkspaceModal({
@@ -1383,7 +1421,17 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               project={project}
               allProjects={allProjects}
               currentUser={currentUser}
+              users={users}
+              companyLogoUrl={companyLogoUrl}
               isExecutiveMode={true}
+              onCompletePurchaseOrder={props.onCompletePurchaseOrder}
+              onCompletePaymentRequest={props.onCompletePaymentRequest}
+              onApprovePaymentRequestTier={props.onApprovePaymentRequestTier}
+              onAccountantApprovePaymentRequestPrint={props.onAccountantApprovePaymentRequestPrint}
+              onAccountantReturnPaymentRequest={props.onAccountantReturnPaymentRequest}
+              onConfirmPaymentRequestPaid={props.onConfirmPaymentRequestPaid}
+              onCreateAdHocPaymentRequest={props.onCreateAdHocPaymentRequest}
+              onUpsertPaymentRequest={props.onUpsertPaymentRequest}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
                   onOpenPoWorkspaceModal({

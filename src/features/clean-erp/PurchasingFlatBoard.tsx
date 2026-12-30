@@ -97,9 +97,63 @@ export interface PurchasingFlatBoardProps {
     rootPoId: string,
     addendumId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  users?: UserAccount[];
+  companyLogoUrl?: string;
+  onCompletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompletePaymentRequest?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePaymentRequestTier?: (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApprovePaymentRequestPrint?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPaymentRequestPaid?: (
+    projectId: string,
+    requestId: string,
+    payload: import('../../utils/paymentRequests').ConfirmPaymentRequestPaidPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: import('../../types/nikkoh').PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: import('../../types/nikkoh').PaymentRequest;
+      };
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: import('../../utils/paymentRequests').CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        paymentRequest?: import('../../types/nikkoh').PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        paymentRequest?: import('../../types/nikkoh').PaymentRequest;
+      };
 }
 
-type DocSlotKey = 'HD' | 'PLHD' | 'NT' | 'TL';
+type DocSlotKey = 'HD' | 'PLHD' | 'NT' | 'TL' | 'PXK';
 
 interface StoredPoDocItem {
   id: string;
@@ -208,6 +262,9 @@ function inferSlotFromFileName(name: string): {
   if (norm.includes('phu luc') || norm.includes('plhd') || norm.includes('phat sinh')) {
     return { category: 'SIGNED_CONTRACT', prefix: '[PLHĐ]' };
   }
+  if (norm.includes('phieu xuat') || norm.includes('pxk') || norm.includes('xuat kho')) {
+    return { category: 'LIQUIDATION_OTHER', prefix: '[PXK]' };
+  }
   return { category: 'SIGNED_CONTRACT' };
 }
 
@@ -231,6 +288,15 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
   onApprovePurchaseOrderTier,
   onRequestPoMissingInfo,
   onApproveInlineAddendumByDirector,
+  users = [],
+  companyLogoUrl,
+  onCompletePurchaseOrder,
+  onCompletePaymentRequest,
+  onApprovePaymentRequestTier,
+  onAccountantApprovePaymentRequestPrint,
+  onAccountantReturnPaymentRequest,
+  onConfirmPaymentRequestPaid,
+  onCreateAdHocPaymentRequest,
 }) => {
   const isStaffPurchasingMode = !isExecutiveMode && !isReadOnlyBoard;
   const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>(
@@ -608,7 +674,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           (d) => d.category === 'SIGNED_CONTRACT' && d.fileName.startsWith('[PLHĐ]')
         ),
         NT: poDocs.filter((d) => d.category === 'ACCEPTANCE'),
-        TL: poDocs.filter((d) => d.category === 'LIQUIDATION_OTHER'),
+        PXK: poDocs.filter(
+          (d) => d.category === 'LIQUIDATION_OTHER' && d.fileName.startsWith('[PXK]')
+        ),
+        TL: poDocs.filter(
+          (d) => d.category === 'LIQUIDATION_OTHER' && !d.fileName.startsWith('[PXK]')
+        ),
       };
       const missingRequiredDocs =
         (grossTotal > 5_000_000 && docs.HD.length === 0 && !po.skipContract) ||
@@ -863,7 +934,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         paidAmount: selectedRow.paidAmount,
         remainingAmount: selectedRow.remainingAmount,
         po: selectedRow.rootPo ?? selectedRow.primaryBasePo ?? selectedRow.members[0]?.po,
-        docs: selectedRow.members[0]?.docs ?? { HD: [], PLHD: [], NT: [], TL: [] },
+        docs: selectedRow.members[0]?.docs ?? { HD: [], PLHD: [], NT: [], TL: [], PXK: [] },
+        needsMyAction: selectedRow.needsMyAction,
+        missingRequiredDocs: selectedRow.missingRequiredDocs,
+        deliveryStatus: selectedRow.deliveryStatus,
+        waitingLabel: selectedRow.waitingLabel,
+        nextActionLabel: selectedRow.nextActionLabel,
       }
     : null;
 
@@ -1321,7 +1397,11 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
               onClick={() => setFilterMode('MY_TASKS')}
               className={`min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold cursor-pointer whitespace-nowrap transition-colors ${
                 filterMode === 'MY_TASKS'
-                  ? 'bg-slate-900 text-white'
+                  ? filterCounts.myTasks > 0
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-900 text-white'
+                  : filterCounts.myTasks > 0
+                  ? 'bg-amber-100 text-amber-950 border border-amber-400 hover:bg-amber-200'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
@@ -1348,7 +1428,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             onClick={() => setFilterMode('DUE_OR_MISSING_DOCS')}
             className={`min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold cursor-pointer whitespace-nowrap transition-colors ${
               filterMode === 'DUE_OR_MISSING_DOCS'
-                ? 'bg-amber-600 text-white'
+                ? 'bg-rose-600 text-white'
+                : filterCounts.dueOrMissing > 0
+                ? 'bg-rose-100 text-rose-900 border border-rose-400 hover:bg-rose-200'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
@@ -1430,7 +1512,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       )}
 
       {/* THANH VENDOR + TỜ HỒ SƠ: PC chia đôi PO và ĐNTT, điện thoại xem từng tờ */}
-      <div className="rounded-xl border border-slate-300 bg-white overflow-hidden">
+      <div className="rounded-xl border border-slate-300 bg-white overflow-hidden min-h-[70vh]">
         {visibleRows.length === 0 ? (
           <div className="p-10 text-center space-y-2.5">
             <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
@@ -1452,8 +1534,8 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)]">
-            <div className="border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50 max-h-[220px] md:max-h-[78vh] overflow-auto">
+          <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)] min-h-[70vh]">
+            <div className="border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50 max-h-[220px] md:max-h-[calc(100vh-12rem)] overflow-auto">
               <div className="flex md:flex-col gap-1 p-2 overflow-x-auto md:overflow-x-visible">
                 {visibleRows.map((row) => {
                   const active = (selectedRowKey ?? visibleRows[0]?.rowKey) === row.rowKey;
@@ -1463,24 +1545,48 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       type="button"
                       data-testid={`vendor-rail-${row.rowKey}`}
                       onClick={() => setSelectedRowKey(row.rowKey)}
-                      className={`min-w-[180px] md:min-w-0 text-left rounded-lg px-3 py-2 cursor-pointer ${
-                        active ? 'bg-slate-900 text-white' : 'bg-white text-slate-800 border border-slate-200'
+                      className={`min-w-[180px] md:min-w-0 text-left rounded-lg px-3 py-2 cursor-pointer border ${
+                        active
+                          ? row.deliveryStatus === 'OVERDUE'
+                            ? 'bg-rose-700 text-white border-rose-700'
+                            : row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-slate-900 text-white border-slate-900'
+                          : row.deliveryStatus === 'OVERDUE'
+                          ? 'bg-rose-50 text-rose-950 border-rose-400'
+                          : row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON'
+                          ? 'bg-amber-50 text-amber-950 border-amber-400'
+                          : 'bg-white text-slate-800 border-slate-200'
                       }`}
                     >
                       <span className="block text-sm font-extrabold break-words">{row.vendorName}</span>
-                      <span className={`block text-xs mt-0.5 break-words ${active ? 'text-slate-200' : 'text-slate-600'}`}>
+                      <span className={`block text-xs mt-0.5 break-words ${active && row.deliveryStatus !== 'OVERDUE' && !(row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON') ? 'text-slate-200' : 'opacity-90'}`}>
                         {row.custody.currentHolderRoleLabel || '—'} · {row.custody.currentStageLabel}
                       </span>
+                      {(row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'OVERDUE' || row.deliveryStatus === 'SOON') && (
+                        <span className="block text-[11px] font-extrabold mt-1">
+                          {row.deliveryStatus === 'OVERDUE'
+                            ? 'Trễ giao'
+                            : row.deliveryStatus === 'SOON'
+                            ? 'Sắp đến hạn'
+                            : row.missingRequiredDocs
+                            ? 'Thiếu hồ sơ'
+                            : row.nextActionLabel || 'Cần xử lý'}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
-            <div className="p-3 md:p-4 min-w-0 bg-slate-50">
+            <div className="p-2 md:p-3 min-w-0 bg-slate-50 min-h-[70vh]">
               {selectedDossier && (
                 <VendorDossierWorkspace
                   project={project}
                   dossier={selectedDossier}
+                  currentUser={currentUser}
+                  users={users}
+                  companyLogoUrl={companyLogoUrl}
                   canEditPo={Boolean(isStaffPurchasingMode && onUpsertPurchaseOrder)}
                   canEditDntt={Boolean(
                     onUpsertPaymentRequest &&
@@ -1488,6 +1594,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                         currentUser.role === 'ACCOUNTANT' ||
                         currentUser.role === 'SUPER_ADMIN')
                   )}
+                  canUploadDocs={isStaffPurchasingMode || currentUser.role === 'ACCOUNTANT' || currentUser.role === 'SUPER_ADMIN'}
                   onSavePo={
                     onUpsertPurchaseOrder
                       ? (payload) => onUpsertPurchaseOrder(project.id, payload)
@@ -1498,12 +1605,53 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       ? (requestId, updates) => onUpsertPaymentRequest(project.id, requestId, updates)
                       : undefined
                   }
-                  onOpenFull={(mode, poId) =>
-                    onOpenPoWorkspace({
-                      mode: mode === 'DNTT' ? 'DNTT' : mode === 'CONTRACT' ? 'CONTRACT' : 'EDIT_PO',
-                      poId,
-                    })
+                  onCompletePo={
+                    onCompletePurchaseOrder
+                      ? (poId) => onCompletePurchaseOrder(project.id, poId)
+                      : undefined
                   }
+                  onApprovePoTier={
+                    onApprovePurchaseOrderTier
+                      ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
+                      : undefined
+                  }
+                  onCompleteDntt={
+                    onCompletePaymentRequest
+                      ? (requestId) => onCompletePaymentRequest(project.id, requestId)
+                      : undefined
+                  }
+                  onApproveDnttTier={
+                    onApprovePaymentRequestTier
+                      ? (requestId, tier) => onApprovePaymentRequestTier(project.id, requestId, tier)
+                      : undefined
+                  }
+                  onAccountantApproveDnttPrint={
+                    onAccountantApprovePaymentRequestPrint
+                      ? (requestId) => onAccountantApprovePaymentRequestPrint(project.id, requestId)
+                      : undefined
+                  }
+                  onAccountantReturnDntt={
+                    onAccountantReturnPaymentRequest
+                      ? (requestId, reason) => onAccountantReturnPaymentRequest(project.id, requestId, reason)
+                      : undefined
+                  }
+                  onConfirmDnttPaid={
+                    onConfirmPaymentRequestPaid
+                      ? (requestId, payload) => onConfirmPaymentRequestPaid(project.id, requestId, payload)
+                      : undefined
+                  }
+                  onCreateAdHocDntt={
+                    onCreateAdHocPaymentRequest
+                      ? (poId, payload) => onCreateAdHocPaymentRequest(project.id, poId, payload)
+                      : undefined
+                  }
+                  onUploadDocs={(po, files, slot) => {
+                    if (slot === 'HD') return handleUploadPoDocs(po, files, 'SIGNED_CONTRACT');
+                    if (slot === 'PLHD') return handleUploadPoDocs(po, files, 'SIGNED_CONTRACT', '[PLHĐ]');
+                    if (slot === 'PXK') return handleUploadPoDocs(po, files, 'LIQUIDATION_OTHER', '[PXK]');
+                    if (slot === 'NT') return handleUploadPoDocs(po, files, 'ACCEPTANCE');
+                    return handleUploadPoDocs(po, files, 'LIQUIDATION_OTHER');
+                  }}
                   onCreatePo={
                     isStaffPurchasingMode
                       ? () => {
