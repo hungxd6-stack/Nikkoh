@@ -203,6 +203,7 @@ import {
 } from './utils/poInlineAddendums';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import { GlobalBankReceiptModal } from './features/bank-receipt-import/GlobalBankReceiptModal';
+import { BankTransactionInboxModal } from './features/bank-receipt-import/BankTransactionInboxModal';
 import {
   softDeleteKt02Entry,
   softDeleteOtherExpense,
@@ -844,6 +845,7 @@ export default function App() {
   const [showAiTraining, setShowAiTraining] = useState(false);
   const [showStandaloneDocCheck, setShowStandaloneDocCheck] = useState(false);
   const [showGlobalBankReceiptModal, setShowGlobalBankReceiptModal] = useState(false);
+  const [showBankTransactionInbox, setShowBankTransactionInbox] = useState(false);
   const [contractHubProjectId, setContractHubProjectId] = useState<string | null>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
@@ -11456,6 +11458,13 @@ export default function App() {
             badge: 0,
             onClick: () => setShowGlobalBankReceiptModal(true),
           },
+          {
+            id: 'bank-statement',
+            label: 'Sao kê NH',
+            icon: Landmark,
+            badge: 0,
+            onClick: () => setShowBankTransactionInbox(true),
+          },
         ]
       : []),
   ];
@@ -13040,6 +13049,19 @@ export default function App() {
             onAddExpense={handleAddExpense}
             onKt02AddInstallment={handleKt02AddInstallment}
             onKt02AccountantUpsert={handleKt02AccountantUpsert}
+          />
+        )}
+
+      {showBankTransactionInbox &&
+        (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') && (
+          <BankTransactionInboxModal
+            projects={state.projects}
+            currentUser={currentUser}
+            onClose={() => setShowBankTransactionInbox(false)}
+            onAddExpense={handleAddExpense}
+            onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
+            onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
+            onKt02AddInstallment={handleKt02AddInstallment}
           />
         )}
 

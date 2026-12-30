@@ -11,6 +11,14 @@ import {
   QUOTATION_VISION_PROMPT,
   parseGeminiJsonText,
 } from './src/utils/aiDocumentParser';
+import { normalizeCassoPayload } from './src/utils/cassoBankSync';
+import {
+  getCassoStatus,
+  getRememberedWebhookTransactions,
+  pullCassoTransactions,
+  rememberWebhookTransactions,
+  verifyCassoWebhookToken,
+} from './src/server/cassoClient';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -354,6 +362,53 @@ async function startServer() {
         error: `Không thể đọc file báo giá lúc này: ${message}`,
       });
     }
+  });
+
+  app.get('/api/bank-sync', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ...getCassoStatus(),
+      webhookTransactions: getRememberedWebhookTransactions(),
+    });
+  });
+
+  app.post('/api/bank-sync', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        fromDate?: string;
+        toDate?: string;
+        forceSync?: boolean;
+      };
+      const result = await pullCassoTransactions({
+        fromDate: body.fromDate,
+        toDate: body.toDate,
+        forceSync: body.forceSync !== false,
+      });
+      res.json({
+        ok: true,
+        ...getCassoStatus(),
+        ...result,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Không lấy được sao kê Casso.',
+      });
+    }
+  });
+
+  app.get('/api/casso-webhook', (_req, res) => {
+    res.json({ ok: true, service: 'casso-webhook' });
+  });
+
+  app.post('/api/casso-webhook', (req, res) => {
+    if (!verifyCassoWebhookToken(req.headers as Record<string, unknown>)) {
+      return res.status(401).json({ error: 401, message: 'Invalid secure token' });
+    }
+    const transactions = normalizeCassoPayload(req.body, 'WEBHOOK');
+    rememberWebhookTransactions(transactions);
+    return res.json({ error: 0, success: true, received: transactions.length });
   });
 
   if (!IS_PROD) {
