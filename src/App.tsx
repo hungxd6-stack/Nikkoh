@@ -11235,13 +11235,6 @@ export default function App() {
     (t) => t.actionItem?.tab === 'schedule'
   ).length;
 
-  const formatDateCompactShortVN = (iso?: string): string => {
-    if (!iso) return '--/--/--';
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
-    if (!m) return formatDateVN(iso);
-    return `${m[3]}/${m[2]}/${m[1].slice(2)}`;
-  };
-
   const canOpenClientContractHubAction = canAccessClientContractHub(currentUser);
   const canOpenDocCheckAction =
     currentUser.role === 'SUPER_ADMIN' ||
@@ -12438,29 +12431,29 @@ export default function App() {
                   }`}
                 >
                   <div className="space-y-1">
-                    <h1 className="text-xl md:text-2xl font-extrabold text-slate-950 leading-tight">
+                    <h1 className="text-2xl md:text-3xl font-extrabold text-slate-950 leading-tight">
                       Dự án
                     </h1>
-                    <p className="text-sm text-slate-600">
+                    <p className="text-sm md:text-base font-semibold text-slate-700">
                       {getHeaderRoleDisplayTitle(currentUser.role)} · xem việc cần làm trước, rồi mở dự án.
                     </p>
                   </div>
                   <div className="grid grid-cols-3 gap-2">
-                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
-                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Đang chạy</p>
-                      <p className="text-lg md:text-2xl font-extrabold text-slate-950 tabular-nums mt-0.5">
+                    <div className="rounded-xl border border-slate-300 bg-white px-3 py-3 md:px-4 md:py-3.5">
+                      <p className="text-xs md:text-sm font-bold text-slate-600">Đang chạy</p>
+                      <p className="text-2xl md:text-3xl font-extrabold text-slate-950 tabular-nums mt-0.5">
                         {mobileActiveList.length}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
-                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Quá hạn</p>
-                      <p className={`text-lg md:text-2xl font-extrabold tabular-nums mt-0.5 ${overdueRunning.length > 0 ? 'text-rose-700' : 'text-slate-950'}`}>
+                    <div className={`rounded-xl border px-3 py-3 md:px-4 md:py-3.5 ${overdueRunning.length > 0 ? 'border-rose-300 bg-rose-50' : 'border-slate-300 bg-white'}`}>
+                      <p className="text-xs md:text-sm font-bold text-slate-600">Quá hạn</p>
+                      <p className={`text-2xl md:text-3xl font-extrabold tabular-nums mt-0.5 ${overdueRunning.length > 0 ? 'text-rose-700' : 'text-slate-950'}`}>
                         {overdueRunning.length}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 md:px-4 md:py-3">
-                      <p className="text-[11px] md:text-xs font-semibold text-slate-500">Cảnh báo</p>
-                      <p className={`text-lg md:text-2xl font-extrabold tabular-nums mt-0.5 ${homeAlertCount > 0 ? 'text-amber-700' : 'text-slate-950'}`}>
+                    <div className={`rounded-xl border px-3 py-3 md:px-4 md:py-3.5 ${homeAlertCount > 0 ? 'border-amber-300 bg-amber-50' : 'border-slate-300 bg-white'}`}>
+                      <p className="text-xs md:text-sm font-bold text-slate-600">Cảnh báo</p>
+                      <p className={`text-2xl md:text-3xl font-extrabold tabular-nums mt-0.5 ${homeAlertCount > 0 ? 'text-amber-800' : 'text-slate-950'}`}>
                         {homeAlertCount}
                       </p>
                     </div>
@@ -12624,13 +12617,26 @@ export default function App() {
                     return (
                       <div className="space-y-2">
                         {overdueRunning.length > 0 && (
-                          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-950">
-                            <p className="font-extrabold leading-snug">
+                          <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-3 text-sm text-rose-950">
+                            <p className="font-extrabold leading-snug text-base">
                               {overdueRunning.length} dự án đã quá ngày kết thúc nhưng vẫn đang chạy
                             </p>
-                            <p className="mt-1 leading-relaxed break-words">
-                              {overdueRunning.map((p) => p.name).join(' · ')}. Cần đóng dự án hoặc gia hạn lịch.
-                            </p>
+                            <ul className="mt-2 space-y-1.5">
+                              {overdueRunning.map((p) => (
+                                <li key={p.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => openProjectById(p.id, { initialTab: 'overview' })}
+                                    className="w-full min-h-[44px] text-left font-bold hover:underline cursor-pointer break-words"
+                                  >
+                                    {p.name}
+                                    <span className="block text-sm font-semibold text-rose-800">
+                                      Hết hạn {formatDateVN(p.endDate)} · mở để đóng hoặc gia hạn
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
                           </div>
                         )}
                         {directorWork.length > 0 && (
@@ -12668,19 +12674,20 @@ export default function App() {
                       </p>
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-slate-200 bg-white overflow-hidden divide-y divide-slate-200">
+                    <div className="space-y-3">
                       {activeMobileProjects.map((p) => {
                         const hasScheduleAlert = shouldUserAcknowledgeScheduleChangeAlert(
                           currentUser,
                           p
                         );
-                        const totalCardAlerts = computeProjectRollupAlerts(
+                        const rollup = computeProjectRollupAlerts(
                           p,
                           currentUser,
                           state.acceptanceRecords,
                           state.users,
                           { hasScheduleChangeAlert: hasScheduleAlert }
-                        ).projectGrandTotalAlerts;
+                        );
+                        const totalCardAlerts = rollup.projectGrandTotalAlerts;
                         const isExecutiveViewer =
                           currentUser.role === 'SUPER_ADMIN' ||
                           currentUser.role === 'PROJECT_DIRECTOR';
@@ -12697,14 +12704,24 @@ export default function App() {
                         const leadPmName =
                           state.users.find((u) => u.id === p.leadPmId)?.name || 'Chưa gán';
                         const progressPct = resolveProjectProgressPercent(p);
+                        const projectOverdue =
+                          p.stage !== 'COMPLETED' && isProjectPastEndDate(p.endDate);
                         const progressStale =
-                          p.stage !== 'COMPLETED' &&
-                          progressPct <= 0 &&
-                          isProjectPastEndDate(p.endDate);
+                          p.stage !== 'COMPLETED' && progressPct <= 0;
                         const canSeeContractVal = canViewFinancialProjectTotals(currentUser, p);
                         const contractVal = canSeeContractVal
                           ? calculateProjectFinancials(p).effectiveContractValue
                           : 0;
+                        const workChips = [
+                          rollup.poTabCount > 0 ? `PO ${rollup.poTabCount}` : null,
+                          rollup.contractTabCount > 0 ? `Hợp đồng ${rollup.contractTabCount}` : null,
+                          rollup.dnttTabCount > 0 ? `ĐNTT ${rollup.dnttTabCount}` : null,
+                          rollup.scheduleAlerts > 0 ? `Tiến độ ${rollup.scheduleAlerts}` : null,
+                          rollup.expensesAlerts > 0 ? `Chi phí ${rollup.expensesAlerts}` : null,
+                          rollup.clientCashflowAlerts > 0 ? `Thu CĐT ${rollup.clientCashflowAlerts}` : null,
+                          rollup.materialsAlerts > 0 ? `Vật tư ${rollup.materialsAlerts}` : null,
+                          rollup.handoverAlerts > 0 ? `Nghiệm thu ${rollup.handoverAlerts}` : null,
+                        ].filter((label): label is string => Boolean(label));
 
                         return (
                           <div
@@ -12719,18 +12736,18 @@ export default function App() {
                                 openProjectById(p.id, { initialTab: 'overview' });
                               }
                             }}
-                            className={`relative w-full text-left bg-white px-3.5 py-3.5 md:px-4 md:py-4 hover:bg-slate-50 active:bg-slate-100 cursor-pointer space-y-2 ${
-                              hasScheduleAlert || (execAlertSummary && execAlertSummary.redGroupCount > 0)
-                                ? 'border-l-4 border-l-rose-500'
-                                : 'border-l-4 border-l-transparent'
+                            className={`relative w-full text-left rounded-xl border px-3.5 py-3.5 md:px-5 md:py-4 hover:bg-slate-50 active:bg-slate-100 cursor-pointer space-y-3 ${
+                              projectOverdue || hasScheduleAlert || (execAlertSummary && execAlertSummary.redGroupCount > 0)
+                                ? 'border-rose-300 bg-rose-50/70'
+                                : 'border-slate-300 bg-white'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1">
-                                <h2 className="text-base md:text-lg font-extrabold text-slate-950 leading-snug break-words">
+                                <h2 className="text-lg md:text-xl font-extrabold text-slate-950 leading-snug break-words">
                                   {p.name}
                                 </h2>
-                                <p className="text-sm text-slate-600 mt-0.5 break-words">
+                                <p className="text-sm md:text-base font-semibold text-slate-700 mt-1 break-words">
                                   {p.code}
                                   {p.client ? ` · ${p.client}` : ''}
                                 </p>
@@ -12738,41 +12755,85 @@ export default function App() {
                               {effectiveCardAlerts > 0 && (
                                 <span
                                   data-testid={`mobile-project-card-badge-${p.id}`}
-                                  className="shrink-0 min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-xs font-extrabold leading-none flex items-center justify-center tabular-nums"
+                                  className="shrink-0 inline-flex items-center min-h-[32px] px-2.5 rounded-full bg-rose-600 text-white text-sm font-extrabold tabular-nums"
                                 >
-                                  {effectiveCardAlerts > 99 ? '99+' : effectiveCardAlerts}
+                                  {effectiveCardAlerts > 99 ? '99+' : effectiveCardAlerts} việc
                                 </span>
                               )}
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm text-slate-700">
-                              <p>
-                                <span className="font-semibold text-slate-500">PIC: </span>
-                                <span className="font-bold text-slate-900 break-words">{leadPmName}</span>
-                              </p>
-                              <p className="tabular-nums">
-                                <span className="font-semibold text-slate-500">Tiến độ: </span>
-                                {formatDateCompactShortVN(p.startDate)} – {formatDateCompactShortVN(p.endDate)}
-                                {' · '}
-                                <strong className="text-slate-950">{progressPct}%</strong>
-                                {progressStale && (
-                                  <span className="ml-1 font-extrabold text-rose-700">chưa cập nhật</span>
-                                )}
-                              </p>
-                            </div>
-                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  p.stage === 'COMPLETED' ? 'bg-emerald-500' : 'bg-sky-600'
-                                }`}
-                                style={{ width: `${Math.min(100, Math.max(0, progressPct))}%` }}
-                              />
+                            <div className="flex flex-wrap gap-1.5">
+                              {p.stage === 'COMPLETED' ? (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-emerald-600 text-white text-xs md:text-sm font-extrabold">
+                                  Hoàn thành
+                                </span>
+                              ) : projectOverdue ? (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs md:text-sm font-extrabold">
+                                  Quá hạn
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-800 text-white text-xs md:text-sm font-extrabold">
+                                  Đang chạy
+                                </span>
+                              )}
+                              {progressStale && (
+                                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 text-xs md:text-sm font-extrabold">
+                                  Tiến độ chưa cập nhật
+                                </span>
+                              )}
                             </div>
 
-                            {canSeeContractVal && (
-                              <p className="text-sm font-bold text-slate-900 tabular-nums">
-                                Giá trị HĐ: {formatVND(contractVal)}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm md:text-base">
+                              <p className="rounded-lg bg-white/80 border border-slate-200 px-3 py-2">
+                                <span className="block text-xs font-bold text-slate-500">PIC</span>
+                                <span className="font-extrabold text-slate-950 break-words">{leadPmName}</span>
                               </p>
+                              <p className="rounded-lg bg-white/80 border border-slate-200 px-3 py-2 tabular-nums">
+                                <span className="block text-xs font-bold text-slate-500">Lịch thi công</span>
+                                <span className="font-extrabold text-slate-950">
+                                  {formatDateVN(p.startDate)} – {formatDateVN(p.endDate)}
+                                </span>
+                              </p>
+                              {canSeeContractVal && (
+                                <p className="rounded-lg bg-white/80 border border-slate-200 px-3 py-2 tabular-nums sm:col-span-2">
+                                  <span className="block text-xs font-bold text-slate-500">Giá trị HĐ</span>
+                                  <span className="font-extrabold text-slate-950">{formatVND(contractVal)}</span>
+                                </p>
+                              )}
+                            </div>
+
+                            <div>
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <p className="text-sm font-bold text-slate-700">Tiến độ thi công</p>
+                                <p className="text-sm md:text-base font-extrabold text-slate-950 tabular-nums">
+                                  {progressPct}%
+                                </p>
+                              </div>
+                              <div className="w-full h-3 rounded-full bg-slate-200 border border-slate-300 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    p.stage === 'COMPLETED'
+                                      ? 'bg-emerald-500'
+                                      : projectOverdue
+                                      ? 'bg-rose-600'
+                                      : 'bg-sky-600'
+                                  }`}
+                                  style={{ width: `${Math.min(100, Math.max(progressPct > 0 ? 4 : 0, progressPct))}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            {workChips.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {workChips.map((label) => (
+                                  <span
+                                    key={label}
+                                    className="inline-flex items-center px-2.5 py-1 rounded-md bg-white border border-rose-200 text-rose-800 text-xs md:text-sm font-extrabold"
+                                  >
+                                    {label}
+                                  </span>
+                                ))}
+                              </div>
                             )}
 
                             {execAlertSummary && execAlertSummary.homeBadges.length > 0 && (
@@ -12783,17 +12844,17 @@ export default function App() {
                                 {execAlertSummary.homeBadges.slice(0, 4).map((badge) => (
                                   <span
                                     key={badge.id}
-                                    className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-bold leading-snug border ${
+                                    className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs md:text-sm font-bold leading-snug border ${
                                       badge.tone === 'red'
-                                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                                        ? 'bg-white border-rose-300 text-rose-800'
+                                        : 'bg-white border-amber-300 text-amber-900'
                                     }`}
                                   >
                                     {badge.label}
                                   </span>
                                 ))}
                                 {execAlertSummary.homeBadges.length > 4 && (
-                                  <span className="inline-flex items-center px-2 py-1 rounded-md text-xs font-bold bg-slate-50 border border-slate-200 text-slate-700">
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs md:text-sm font-bold bg-white border border-slate-300 text-slate-700">
                                     +{execAlertSummary.homeBadges.length - 4} cảnh báo khác
                                   </span>
                                 )}
@@ -12801,7 +12862,7 @@ export default function App() {
                             )}
 
                             {hasScheduleAlert && (
-                              <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-sm font-bold text-rose-800">
+                              <div className="flex items-start gap-1.5 px-2.5 py-2 rounded-lg bg-white border border-rose-300 text-sm font-bold text-rose-800">
                                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                                 <span>Vừa đổi lịch khởi công — chạm để xác nhận</span>
                               </div>
