@@ -1062,7 +1062,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
 
   const renderDocDropCell = (metric: SinglePoMetrics | undefined) => {
     if (!metric) {
-      return <span className="text-[11px] text-slate-400">Chưa lập PO</span>;
+      return <span className="text-sm text-slate-500">Chưa lập PO</span>;
     }
     const po = metric.po;
     const isOver = dragOverPoId === po.id;
@@ -1074,16 +1074,16 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       prefix?: string;
       files: StoredPoDocItem[];
     }> = [
-      { key: 'HD', label: 'HĐ', category: 'SIGNED_CONTRACT', files: metric.docs.HD },
+      { key: 'HD', label: 'Hợp đồng', category: 'SIGNED_CONTRACT', files: metric.docs.HD },
       {
         key: 'PLHD',
-        label: 'PLHĐ',
+        label: 'Phụ lục',
         category: 'SIGNED_CONTRACT',
         prefix: '[PLHĐ]',
         files: metric.docs.PLHD,
       },
-      { key: 'NT', label: 'NT', category: 'ACCEPTANCE', files: metric.docs.NT },
-      { key: 'TL', label: 'TL', category: 'LIQUIDATION_OTHER', files: metric.docs.TL },
+      { key: 'NT', label: 'Nghiệm thu', category: 'ACCEPTANCE', files: metric.docs.NT },
+      { key: 'TL', label: 'Thanh lý', category: 'LIQUIDATION_OTHER', files: metric.docs.TL },
     ];
 
     if (!isStaffPurchasingMode) {
@@ -1097,15 +1097,15 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 href={slot.files[0].fileUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold"
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-sm font-bold"
               >
-                <Check className="w-2.5 h-2.5 shrink-0" />
+                <Check className="w-3.5 h-3.5 shrink-0" />
                 <span>{slot.label}</span>
               </a>
             ) : (
               <span
                 key={slot.key}
-                className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-400 text-[10px] font-medium"
+                className="inline-flex items-center min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 text-sm font-medium"
               >
                 {slot.label}
               </span>
@@ -1142,7 +1142,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         title="Kéo thả file scan HĐ, PLHĐ, Nghiệm thu, Thanh lý trực tiếp vào đây"
       >
         {isBusy ? (
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 py-1">
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-blue-700 py-1">
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span>Đang tải...</span>
           </div>
@@ -1169,19 +1169,19 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       }}
                     />
                     {hasFiles ? (
-                      <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-50 text-emerald-800 text-[10px] font-bold">
+                      <span className="inline-flex items-center rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 text-sm font-bold">
                         <a
                           href={slot.files[0].fileUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 hover:bg-emerald-100"
+                          className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 hover:bg-emerald-100"
                         >
-                          <Check className="w-2.5 h-2.5 shrink-0" />
+                          <Check className="w-3.5 h-3.5 shrink-0" />
                           <span>{slot.label}</span>
                         </a>
                         <label
                           htmlFor={inputId}
-                          className="px-1 py-0.5 border-l border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                          className="min-h-[40px] px-2.5 py-1.5 border-l border-emerald-200 hover:bg-emerald-100 cursor-pointer"
                           title={`Tải thêm ${slot.label}`}
                         >
                           +
@@ -1190,9 +1190,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                     ) : (
                       <label
                         htmlFor={inputId}
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-300 bg-white hover:border-slate-500 text-slate-600 text-[10px] font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:border-slate-500 text-slate-700 text-sm font-semibold cursor-pointer"
                       >
-                        <Upload className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                        <Upload className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span>{slot.label}</span>
                       </label>
                     )}
@@ -1200,14 +1200,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 );
               })}
             </div>
-            <p className="text-[10px] text-slate-500 truncate">
-              {metric.docs.HD.length > 0 ? 'HĐ đủ' : 'Thiếu HĐ'}
+            <p className="text-sm text-slate-700 leading-relaxed">
+              {metric.docs.HD.length > 0 ? 'Hợp đồng đủ' : 'Thiếu hợp đồng'}
               {' · '}
-              {metric.docs.PLHD.length > 0 ? 'PL đủ' : 'PL —'}
+              {metric.docs.NT.length > 0 ? 'Nghiệm thu đủ' : 'Thiếu nghiệm thu'}
               {' · '}
-              {metric.docs.NT.length > 0 ? 'NT đủ' : 'Thiếu NT'}
-              {' · '}
-              {metric.docs.TL.length > 0 ? 'TL đủ' : 'Thiếu TL'}
+              {metric.docs.TL.length > 0 ? 'Thanh lý đủ' : 'Thiếu thanh lý'}
             </p>
           </div>
         )}
@@ -1224,7 +1222,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       >
         <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200">
           <div className="px-4 py-3.5">
-            <p className="text-xs font-semibold text-slate-500">
+            <p className="text-sm font-semibold text-slate-600">
               Ngân sách Vật tư &amp; Thầu phụ được duyệt
             </p>
             <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-1">
@@ -1232,16 +1230,16 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             </p>
           </div>
           <div className="px-4 py-3.5">
-            <p className="text-xs font-semibold text-slate-500">Tổng giá trị đã chốt PO</p>
+            <p className="text-sm font-semibold text-slate-600">Tổng giá trị đã chốt PO</p>
             <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-1">
               {formatVND(budgetKpis.committedTotal)}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            <p className="text-sm text-slate-600 mt-0.5 tabular-nums">
               {budgetKpis.poCount} đơn đặt hàng đang theo dõi
             </p>
           </div>
           <div className="px-4 py-3.5">
-            <p className="text-xs font-semibold text-slate-500">Ngân sách khả dụng còn lại</p>
+            <p className="text-sm font-semibold text-slate-600">Ngân sách khả dụng còn lại</p>
             <p
               className={`text-xl font-extrabold tabular-nums mt-1 ${
                 budgetKpis.remainingBudget < 0 ? 'text-rose-700' : 'text-emerald-700'
@@ -1249,7 +1247,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             >
               {formatVND(budgetKpis.remainingBudget)}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">
+            <p className="text-sm text-slate-600 mt-0.5">
               {budgetKpis.remainingBudget < 0
                 ? 'Vượt hạn mức dự toán mua hàng'
                 : 'Trong hạn mức dự toán duyệt'}
@@ -1259,14 +1257,14 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       </div>
 
       {/* THANH LỌC 1 CHẠM + CÔNG CỤ NHANH */}
-      <div className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {!isReadOnlyBoard && (
             <button
               type="button"
               data-testid="purchasing-filter-my-tasks"
               onClick={() => setFilterMode('MY_TASKS')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+              className={`min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold cursor-pointer whitespace-nowrap transition-colors ${
                 filterMode === 'MY_TASKS'
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -1281,7 +1279,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             type="button"
             data-testid="purchasing-filter-all"
             onClick={() => setFilterMode('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold cursor-pointer whitespace-nowrap transition-colors ${
               filterMode === 'ALL'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -1293,7 +1291,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
             type="button"
             data-testid="purchasing-filter-due"
             onClick={() => setFilterMode('DUE_OR_MISSING_DOCS')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-sm font-bold cursor-pointer whitespace-nowrap transition-colors ${
               filterMode === 'DUE_OR_MISSING_DOCS'
                 ? 'bg-amber-600 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -1306,14 +1304,14 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 sm:flex-none sm:w-56">
+          <div className="relative w-full sm:w-56">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm mã PO, nhà cung cấp..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+              className="w-full min-h-[40px] pl-8 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
             />
           </div>
           {isStaffPurchasingMode && (
@@ -1324,7 +1322,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                   setPriceHistoryQuery('');
                   setShowPriceHistoryModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
               >
                 <History className="w-3.5 h-3.5" />
                 <span>Giá cũ</span>
@@ -1342,7 +1340,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                   });
                   setShowCccdModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-700 cursor-pointer whitespace-nowrap"
               >
                 <IdCard className="w-3.5 h-3.5" />
                 <span>Scan CCCD / MST</span>
@@ -1351,7 +1349,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 type="button"
                 data-testid="purchasing-create-po-btn"
                 onClick={() => onOpenPoWorkspace({ mode: 'CREATE_PO' })}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-extrabold cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Tạo PO mới</span>
@@ -1363,7 +1361,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
 
       {feedback && (
         <div
-          className={`px-4 py-2.5 rounded-xl border text-xs font-semibold ${
+          className={`px-4 py-2.5 rounded-xl border text-sm font-semibold ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-rose-50 border-rose-200 text-rose-900'
@@ -1373,7 +1371,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         </div>
       )}
 
-      {/* BẢNG PHẲNG CHUẨN EXCEL (PC: w-full table-fixed KHÔNG TRÀN NGANG · MOBILE: THẺ 1 CHẠM) */}
+      {/* DANH SÁCH PO DẠNG THẺ: CHỮ LỚN, MỖI GÓI THẦU MỘT KHỐI */}
       <div className="rounded-xl border border-slate-300 bg-white overflow-hidden">
         {visibleRows.length === 0 ? (
           <div className="p-10 text-center space-y-2.5">
@@ -1389,7 +1387,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterMode('ALL')}
-                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-800 cursor-pointer"
               >
                 Xem tất cả {flatRows.length} gói thầu
               </button>
@@ -1397,78 +1395,91 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
           </div>
         ) : (
           <>
-            {/* MOBILE & TABLET CARDS */}
-            <div className="block lg:hidden divide-y divide-slate-200">
-              {visibleRows.map((row) => (
-                <div key={`m-${row.rowKey}`} className="p-4 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-mono text-[11px] font-bold text-slate-500">
-                        {row.codeSummary} · {row.partnerTypeLabel}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-sm font-extrabold text-slate-900 break-words">
-                          {row.vendorName}
-                        </p>
-                        {row.variationCount > 0 && (
-                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-gradient-to-r from-orange-500 to-purple-600 text-white text-[10px] font-extrabold shadow-xs tabular-nums">
-                            <Zap className="w-2.5 h-2.5 shrink-0" />
-                            <span>
-                              +{row.variationCount} PHÁT SINH ({row.variationAmount >= 0 ? '+' : ''}
+            <div className="divide-y divide-slate-200">
+              {visibleRows.map((row) => {
+                const isExpandable =
+                  row.kind === 'VENDOR_GROUP' &&
+                  (row.members.length > 1 || row.variationCount > 0);
+                const isExpanded = Boolean(expandedKeys[row.rowKey]);
+                return (
+                <div
+                  key={`m-${row.rowKey}`}
+                  data-testid={`clean-po-row-${row.rowKey}`}
+                  className="p-4 md:p-5 space-y-3"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex items-start gap-2">
+                        {isExpandable ? (
+                          <button
+                            type="button"
+                            data-testid={`expand-po-group-${row.rowKey}`}
+                            onClick={() =>
+                              setExpandedKeys((p) => ({
+                                ...p,
+                                [row.rowKey]: !p[row.rowKey],
+                              }))
+                            }
+                            className="mt-1 min-h-[40px] min-w-[40px] rounded-lg border border-slate-300 bg-white text-slate-700 cursor-pointer shrink-0"
+                            aria-label="Xổ danh sách PO gốc và phát sinh"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4 mx-auto" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 mx-auto" />
+                            )}
+                          </button>
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-600 break-words">
+                            {row.codeSummary} · {row.partnerTypeLabel}
+                          </p>
+                          <h3 className="text-xl font-extrabold text-slate-950 leading-snug break-words mt-0.5">
+                            {row.vendorName}
+                          </h3>
+                          {row.variationCount > 0 && (
+                            <p className="text-sm font-bold text-orange-700 mt-1">
+                              +{row.variationCount} phát sinh ({row.variationAmount >= 0 ? '+' : ''}
                               {formatVND(row.variationAmount)})
-                            </span>
-                          </span>
-                        )}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-base text-slate-800 leading-snug break-words">{row.scopeSummary}</p>
+                      <p className="text-sm text-slate-600">
+                        Giao hàng: {row.deliveryDate ? formatDateVN(row.deliveryDate) : 'Chưa đặt lịch'}
+                        {row.deliveryStatus === 'OVERDUE' ? ' · Trễ giao' : ''}
+                        {row.deliveryStatus === 'SOON' ? ' · Sắp đến hạn' : ''}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 min-w-0 flex sm:block items-baseline justify-between gap-3">
+                          <p className="text-sm text-slate-600">Giá trị chốt</p>
+                          <p className="text-base font-extrabold text-slate-950 tabular-nums whitespace-nowrap">{formatVND(row.grossTotal)}</p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 min-w-0 flex sm:block items-baseline justify-between gap-3">
+                          <p className="text-sm text-slate-600">Đã chi</p>
+                          <p className="text-base font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">{formatVND(row.paidAmount)}</p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 min-w-0 flex sm:block items-baseline justify-between gap-3">
+                          <p className="text-sm text-slate-600">Còn lại</p>
+                          <p className="text-base font-extrabold text-slate-950 tabular-nums whitespace-nowrap">{formatVND(row.remainingAmount)}</p>
+                        </div>
+                      </div>
+                      {row.isLabor && (
+                        <p className="text-sm text-slate-700 tabular-nums">
+                          Tổ thợ: công NET {formatVND(row.laborNetPortion)} · TNCN nộp hộ {formatVND(row.laborTncnPortion)}
+                        </p>
+                      )}
+                      <div>
+                        <p className="text-sm font-semibold text-slate-700 mb-1.5">Hồ sơ</p>
+                        {renderDocDropCell(row.members[0])}
                       </div>
                     </div>
-                    {row.deliveryStatus === 'OVERDUE' && (
-                      <span className="text-[11px] font-bold text-rose-700 shrink-0">
-                        Trễ giao
-                      </span>
-                    )}
-                    {row.deliveryStatus === 'SOON' && (
-                      <span className="text-[11px] font-bold text-amber-700 shrink-0">
-                        Sắp hạn
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-700">{row.scopeSummary}</p>
-                  <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs tabular-nums">
-                    <div>
-                      <p className="text-[11px] text-slate-500">Giá trị chốt</p>
-                      <p className="font-extrabold text-slate-900">{formatVND(row.grossTotal)}</p>
-                      {row.variationCount > 0 ? (
-                        <>
-                          <p className="text-[10px] text-slate-600">
-                            Gốc: {formatVND(row.rootBaseAmount)}
-                          </p>
-                          <p className="text-[10px] font-bold text-orange-600">
-                            Phát sinh: {row.variationAmount >= 0 ? '+' : ''}
-                            {formatVND(row.variationAmount)}
-                          </p>
-                        </>
-                      ) : (
-                        <p className="text-[10px] text-slate-500">NET: {formatVND(row.netTotal)}</p>
-                      )}
-                    </div>
-                    <div className="text-right">
-                      <p className="text-[11px] text-slate-500">Đã chi / Còn lại</p>
-                      <p className="font-bold text-emerald-700">{formatVND(row.paidAmount)}</p>
-                      <p className="text-[10px] text-slate-600">
-                        Còn: {formatVND(row.remainingAmount)}
-                      </p>
-                    </div>
-                  </div>
-                  {row.isLabor && (
-                    <p className="text-[11px] text-slate-600 tabular-nums">
-                      Tổ thợ: Công NET <strong>{formatVND(row.laborNetPortion)}</strong> · Thuế TNCN nộp hộ{' '}
-                      <strong>{formatVND(row.laborTncnPortion)}</strong>
-                    </p>
-                  )}
+                    <div className="w-full lg:w-[240px] shrink-0 space-y-2">
                   {isExecutiveMode ? (
                     row.isWaitingDirectorApproval && row.pendingApprovalPo ? (
                       <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 gap-2">
                           <button
                             type="button"
                             disabled={busyPoId === row.pendingApprovalPo.id}
@@ -1478,9 +1489,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                                 row.pendingAddendumId
                               )
                             }
-                            className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                            className="min-h-[44px] py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold cursor-pointer disabled:opacity-60"
                           >
-                            ✅ Chấp thuận PO
+                            Chấp thuận PO
                           </button>
                           <button
                             type="button"
@@ -1489,24 +1500,24 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                               setReturningPoId(row.pendingApprovalPo!.id);
                               setReturnReason('');
                             }}
-                            className="py-2 px-3 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold cursor-pointer"
+                            className="min-h-[44px] py-2.5 px-3 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-sm font-extrabold cursor-pointer"
                           >
-                            ↩️ Từ chối
+                            Từ chối
                           </button>
                         </div>
                         {returningPoId === row.pendingApprovalPo.id && (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-col gap-2">
                             <input
                               type="text"
                               value={returnReason}
                               onChange={(e) => setReturnReason(e.target.value)}
                               placeholder="Nhập lý do từ chối..."
-                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+                              className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-base text-slate-900"
                             />
                             <button
                               type="button"
                               onClick={() => void handleExecutiveSubmitReturn(row.pendingApprovalPo!)}
-                              className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                              className="min-h-[44px] px-3 py-2 rounded-lg bg-rose-600 text-white text-sm font-bold cursor-pointer"
                             >
                               Gửi
                             </button>
@@ -1514,17 +1525,17 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                         )}
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-600">
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold text-slate-700">
                           {row.executiveStatusLabel}
-                        </span>
+                        </p>
                         {row.rootPo && (
                           <button
                             type="button"
                             onClick={() =>
                               onOpenPoWorkspace({ mode: 'EDIT_PO', poId: row.rootPo!.id })
                             }
-                            className="font-bold text-blue-700 hover:underline cursor-pointer"
+                            className="text-sm font-bold text-blue-700 hover:underline cursor-pointer"
                           >
                             Xem PO / ĐNTT
                           </button>
@@ -1532,649 +1543,76 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       </div>
                     )
                   ) : isReadOnlyBoard ? (
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-600">
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold text-slate-700">
                         {row.executiveStatusLabel}
-                      </span>
+                      </p>
                       {row.rootPo && (
                         <button
                           type="button"
                           onClick={() =>
                             onOpenPoWorkspace({ mode: 'DNTT', poId: row.rootPo!.id })
                           }
-                          className="font-bold text-blue-700 hover:underline cursor-pointer"
+                          className="text-sm font-bold text-blue-700 hover:underline cursor-pointer"
                         >
                           Mở PO / ĐNTT
                         </button>
                       )}
                     </div>
                   ) : (
-                    <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-2">
                       {row.nextActionMode !== 'NONE' ? (
                         <button
                           type="button"
+                          data-testid={`clean-po-next-action-${row.rowKey}`}
                           onClick={() => void triggerRowNextAction(row)}
-                          className={`w-full py-2.5 px-3 rounded-lg text-xs font-extrabold cursor-pointer ${row.nextActionBtnClass}`}
+                          className={`w-full min-h-[44px] py-2.5 px-3 rounded-lg text-sm font-extrabold cursor-pointer ${row.nextActionBtnClass}`}
                         >
                           {row.nextActionLabel}
                         </button>
                       ) : (
-                        <p className="text-xs font-semibold text-slate-500">{row.waitingLabel}</p>
+                        <p className="text-sm font-semibold text-slate-600">{row.waitingLabel}</p>
                       )}
                       {row.kind === 'VENDOR_GROUP' && row.primaryBasePo && (
                         <button
                           type="button"
                           disabled={busyPoId === row.primaryBasePo.id}
                           onClick={() => void handleQuickCreateVariationPo(row)}
-                          className="w-full py-1.5 px-3 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          className="w-full min-h-[44px] py-2 px-3 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-sm font-extrabold cursor-pointer disabled:opacity-60"
                         >
                           + Phát sinh
                         </button>
                       )}
                     </div>
                   )}
-                </div>
-              ))}
-            </div>
-
-            {/* PC FLAT EXCEL TABLE: w-full table-fixed, KHÔNG TRÀN NGANG, KHÔNG CẮT CHỮ ĐẦU DÒNG */}
-            <div className="hidden lg:block w-full">
-              <table className="w-full table-fixed border-collapse text-left text-xs text-slate-900 bg-white">
-                <thead>
-                  <tr className="bg-slate-100 border-b border-slate-300 text-[11px] font-bold text-slate-700">
-                    <th className="py-2.5 px-3 border-r border-slate-200 w-[22%]">
-                      Mã &amp; Nhà cung cấp / Tổ thợ
-                    </th>
-                    <th className="py-2.5 px-3 border-r border-slate-200 w-[19%]">
-                      Hạng mục &amp; Lịch giao
-                    </th>
-                    <th className="py-2.5 px-3 border-r border-slate-200 text-right w-[14%]">
-                      Giá trị Chốt
-                    </th>
-                    <th className="py-2.5 px-3 border-r border-slate-200 text-right w-[15%]">
-                      Đã chi / Còn lại
-                    </th>
-                    <th className="py-2.5 px-3 border-r border-slate-200 w-[16%]">
-                      Hồ sơ đủ / thiếu
-                    </th>
-                    <th className="py-2.5 px-3 text-right w-[14%]">
-                      {isExecutiveMode
-                        ? 'Hành động'
-                        : isReadOnlyBoard
-                        ? 'Trạng thái / In phiếu'
-                        : 'Việc tiếp theo'}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {visibleRows.map((row) => {
-                    const isExpandable =
-                      row.kind === 'VENDOR_GROUP' &&
-                      (row.members.length > 1 || row.variationCount > 0);
-                    const isExpanded = Boolean(expandedKeys[row.rowKey]);
-                    const primaryMember = row.members[0];
-                    const paidPct =
-                      row.grossTotal > 0
-                        ? Math.min(100, Math.round((row.paidAmount / row.grossTotal) * 100))
-                        : 0;
-
-                    return (
-                      <React.Fragment key={row.rowKey}>
-                        <tr
-                          data-testid={`clean-po-row-${row.rowKey}`}
-                          className="hover:bg-slate-50/80 transition-colors align-top bg-white"
+                    </div>
+                  </div>
+                  {isExpandable && isExpanded && (
+                    <div className="ml-0 md:ml-10 space-y-2">
+                      {row.members.map((sub, idx) => (
+                        <div
+                          key={sub.po.id}
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 space-y-2"
                         >
-                          {/* CỘT 1: MÃ & NHÀ CUNG CẤP / TỔ THỢ + NHÃN PHÁT SINH NỔI BẬT */}
-                          <td className="py-2.5 px-3 border-r border-slate-200 break-words">
-                            <div className="flex items-start gap-1.5">
-                              {isExpandable ? (
-                                <button
-                                  type="button"
-                                  data-testid={`expand-po-group-${row.rowKey}`}
-                                  onClick={() =>
-                                    setExpandedKeys((p) => ({
-                                      ...p,
-                                      [row.rowKey]: !p[row.rowKey],
-                                    }))
-                                  }
-                                  className="mt-0.5 p-0.5 rounded border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-700 cursor-pointer shrink-0"
-                                  aria-label="Xổ danh sách PO Gốc & PO Phát sinh"
-                                >
-                                  {isExpanded ? (
-                                    <ChevronDown className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <ChevronRight className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              ) : null}
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (row.rootPo) {
-                                        onOpenPoWorkspace({
-                                          mode: 'EDIT_PO',
-                                          poId: row.rootPo.id,
-                                        });
-                                      } else {
-                                        void triggerRowNextAction(row);
-                                      }
-                                    }}
-                                    className="font-mono text-[11px] font-bold text-blue-800 hover:underline cursor-pointer text-left break-all"
-                                  >
-                                    {row.codeSummary}
-                                  </button>
-                                  <span className="text-[10px] text-slate-500">
-                                    · {row.partnerTypeLabel}
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <p className="text-xs font-extrabold text-slate-900 leading-snug break-words">
-                                    {row.vendorName}
-                                  </p>
-                                  {row.variationCount > 0 && (
-                                    <button
-                                      type="button"
-                                      data-testid={`variation-badge-${row.rowKey}`}
-                                      onClick={() =>
-                                        setExpandedKeys((p) => ({
-                                          ...p,
-                                          [row.rowKey]: !p[row.rowKey],
-                                        }))
-                                      }
-                                      title="Bấm để xổ chi tiết PO Gốc & các PO Phát sinh"
-                                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-gradient-to-r from-orange-500 to-purple-600 hover:from-orange-600 hover:to-purple-700 text-white text-[10px] font-extrabold shadow-xs cursor-pointer tabular-nums transition-colors"
-                                    >
-                                      <Zap className="w-2.5 h-2.5 shrink-0" />
-                                      <span>
-                                        +{row.variationCount} PHÁT SINH (
-                                        {row.variationAmount >= 0 ? '+' : ''}
-                                        {formatVND(row.variationAmount)})
-                                      </span>
-                                    </button>
-                                  )}
-                                </div>
-                                {isStaffPurchasingMode && (
-                                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPriceHistoryQuery(row.vendorName);
-                                        setShowPriceHistoryModal(true);
-                                      }}
-                                      className="text-slate-500 hover:text-slate-900 hover:underline cursor-pointer"
-                                    >
-                                      Giá cũ
-                                    </button>
-                                    {row.isLabor && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setCccdTargetPo(row.rootPo ?? null);
-                                          setCccdResult({
-                                            fullName: row.rootPo?.partnerName || row.vendorName,
-                                            idNumber: row.rootPo?.partnerIdCard || '',
-                                            dob: row.rootPo?.partnerDob || '',
-                                            address: row.rootPo?.partnerAddress || '',
-                                            personalTaxCode:
-                                              row.rootPo?.partnerTaxCode ||
-                                              row.rootPo?.partnerIdCard ||
-                                              '',
-                                          });
-                                          setShowCccdModal(true);
-                                        }}
-                                        className="text-blue-700 font-semibold hover:underline cursor-pointer"
-                                      >
-                                        Scan CCCD / MST
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* CỘT 2: HẠNG MỤC & LỊCH GIAO */}
-                          <td className="py-2.5 px-3 border-r border-slate-200 break-words">
-                            <p
-                              className="text-xs text-slate-900 font-medium line-clamp-2 leading-snug"
-                              title={row.scopeSummary}
-                            >
-                              {row.scopeSummary}
-                            </p>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                              <span className="inline-flex items-center gap-1 text-slate-600">
-                                <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span>
-                                  {row.deliveryDate ? formatDateVN(row.deliveryDate) : 'Chưa đặt lịch'}
-                                </span>
-                              </span>
-                              {row.deliveryStatus === 'SOON' && (
-                                <span className="text-[10px] font-bold text-amber-800">
-                                  · Sắp đến hạn giao
-                                </span>
-                              )}
-                              {row.deliveryStatus === 'OVERDUE' && (
-                                <span className="text-[10px] font-bold text-rose-700">
-                                  · Trễ giao
-                                  {typeof row.daysToDelivery === 'number'
-                                    ? ` ${Math.abs(row.daysToDelivery)}ng`
-                                    : ''}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* CỘT 3: GIÁ TRỊ CHỐT (TÁCH RÕ GỐC vs PHÁT SINH) */}
-                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums">
-                            <p className="text-xs font-extrabold text-slate-900">
-                              {formatVND(row.grossTotal)}
-                            </p>
-                            {row.variationCount > 0 ? (
-                              <div className="mt-1 space-y-0.5 text-[10.5px]">
-                                <p className="text-slate-600 font-medium">
-                                  Gốc: {formatVND(row.rootBaseAmount)}
-                                </p>
-                                <p className="text-orange-600 font-extrabold">
-                                  Phát sinh: {row.variationAmount >= 0 ? '+' : ''}
-                                  {formatVND(row.variationAmount)}
-                                </p>
-                              </div>
-                            ) : (
-                              <>
-                                <p className="text-[11px] text-slate-500 mt-0.5">
-                                  NET: {formatVND(row.netTotal)}
-                                </p>
-                                <p className="text-[10px] text-slate-500">{row.taxLabel}</p>
-                              </>
-                            )}
-                          </td>
-
-                          {/* CỘT 4: ĐÃ CHI / CÒN LẠI (TÁCH RÕ CÔNG THỢ NET VS THUẾ TNCN NỘP HỘ) */}
-                          <td className="py-2.5 px-3 border-r border-slate-200 text-right tabular-nums">
-                            <p className="text-xs font-bold text-emerald-700">
-                              {formatVND(row.paidAmount)}
-                            </p>
-                            <p className="text-[11px] font-semibold text-slate-700 mt-0.5">
-                              Còn: {formatVND(row.remainingAmount)}
-                            </p>
-                            {row.isLabor && (
-                              <div className="mt-1 pt-1 border-t border-slate-100 text-[10px] text-slate-600 space-y-0.5">
-                                <p>Công NET: {formatVND(row.laborNetPortion)}</p>
-                                <p>TNCN hộ: {formatVND(row.laborTncnPortion)}</p>
-                              </div>
-                            )}
-                            <div className="mt-1.5 w-full h-1 rounded-full bg-slate-200 overflow-hidden">
-                              <div
-                                className="h-full bg-emerald-600"
-                                style={{ width: `${paidPct}%` }}
-                              />
-                            </div>
-                          </td>
-
-                          {/* CỘT 5: HỒ SƠ ĐÍNH KÈM (KÉO THẢ TRỰC TIẾP) */}
-                          <td className="py-2 px-2.5 border-r border-slate-200">
-                            {renderDocDropCell(primaryMember)}
-                          </td>
-
-                          {/* CỘT 6: HÀNH ĐỘNG THEO ĐÚNG VAI TRÒ + NÚT + PHÁT SINH 1 CHẠM */}
-                          <td className="py-2.5 px-3 text-right">
-                            {isExecutiveMode ? (
-                              row.isWaitingDirectorApproval && row.pendingApprovalPo ? (
-                                <div className="flex flex-col gap-1.5">
-                                  <button
-                                    type="button"
-                                    data-testid={`exec-po-approve-${row.pendingApprovalPo.id}`}
-                                    disabled={busyPoId === row.pendingApprovalPo.id}
-                                    onClick={() =>
-                                      void handleExecutiveApprovePo(
-                                        row.pendingApprovalPo!,
-                                        row.pendingAddendumId
-                                      )
-                                    }
-                                    className="w-full px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
-                                  >
-                                    ✅ Chấp thuận PO
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-testid={`exec-po-return-${row.pendingApprovalPo.id}`}
-                                    disabled={busyPoId === row.pendingApprovalPo.id}
-                                    onClick={() => {
-                                      setReturningPoId(row.pendingApprovalPo!.id);
-                                      setReturnReason('');
-                                    }}
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold cursor-pointer"
-                                  >
-                                    ↩️ Từ chối
-                                  </button>
-                                </div>
-                              ) : (
-                                <span
-                                  className={`text-[11px] font-semibold ${
-                                    row.executiveStatusLabel === 'Đã thanh toán đủ'
-                                      ? 'text-emerald-700'
-                                      : row.executiveStatusLabel === 'Đã trả lại bổ sung'
-                                      ? 'text-rose-700'
-                                      : 'text-slate-600'
-                                  }`}
-                                >
-                                  {row.executiveStatusLabel}
-                                </span>
-                              )
-                            ) : isReadOnlyBoard ? (
-                              <div className="space-y-1">
-                                <p className="text-[11px] font-semibold text-slate-600">
-                                  {row.executiveStatusLabel}
-                                </p>
-                                {row.rootPo && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onOpenPoWorkspace({ mode: 'DNTT', poId: row.rootPo!.id })
-                                    }
-                                    className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-                                  >
-                                    Xem PO / ĐNTT
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <div className="flex flex-col gap-1.5">
-                                {row.nextActionMode !== 'NONE' ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`clean-po-next-action-${row.rowKey}`}
-                                    onClick={() => void triggerRowNextAction(row)}
-                                    className={`w-full px-2.5 py-2 rounded-lg text-[11px] font-extrabold cursor-pointer text-center leading-tight ${row.nextActionBtnClass}`}
-                                  >
-                                    {row.nextActionLabel}
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] font-semibold text-slate-500">
-                                    {row.waitingLabel}
-                                  </span>
-                                )}
-                                {row.kind === 'VENDOR_GROUP' && row.primaryBasePo && (
-                                  <button
-                                    type="button"
-                                    data-testid={`quick-create-variation-${row.rowKey}`}
-                                    disabled={busyPoId === row.primaryBasePo.id}
-                                    onClick={() => void handleQuickCreateVariationPo(row)}
-                                    title="Tạo nhanh PO Phát sinh (tự kế thừa MST, STK & thông tin nhà cung cấp từ PO Gốc)"
-                                    className="w-full px-2 py-1 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-[11px] font-extrabold cursor-pointer text-center disabled:opacity-60 transition-colors"
-                                  >
-                                    {busyPoId === row.primaryBasePo.id
-                                      ? 'Đang tạo...'
-                                      : '+ Phát sinh'}
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-
-                        {/* DÒNG NHẬP LÝ DO TRẢ LẠI NGAY TẠI CHỖ (CHẾ ĐỘ GIÁM ĐỐC) */}
-                        {isExecutiveMode &&
-                          row.pendingApprovalPo &&
-                          returningPoId === row.pendingApprovalPo.id && (
-                            <tr className="bg-rose-50/70">
-                              <td colSpan={6} className="px-4 py-2.5 border-t border-rose-200">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-bold text-rose-900">
-                                    Lý do trả lại {row.pendingApprovalPo.poNumber}:
-                                  </span>
-                                  <input
-                                    type="text"
-                                    value={returnReason}
-                                    onChange={(e) => setReturnReason(e.target.value)}
-                                    placeholder="Nhập yêu cầu chỉnh sửa hoặc bổ sung gửi Purchasing..."
-                                    className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-rose-600"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={busyPoId === row.pendingApprovalPo.id}
-                                    onClick={() =>
-                                      void handleExecutiveSubmitReturn(row.pendingApprovalPo!)
-                                    }
-                                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                                  >
-                                    Xác nhận trả lại
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setReturningPoId(null);
-                                      setReturnReason('');
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 text-xs font-semibold cursor-pointer"
-                                  >
-                                    Hủy
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-
-                        {/* DÒNG CON KHI BẤM XỔ NHÓM PO GỐC & PO PHÁT SINH / PHỤ LỤC */}
-                        {isExpandable &&
-                          isExpanded &&
-                          row.members.map((sub, idx) => {
-                            const activeInlineAdds = (sub.po.inlineAddendums ?? []).filter(
-                              (a) => a.status !== 'CANCELLED'
-                            );
-                            const isVariationChild = idx > 0 || Boolean(sub.po.isAddendum);
-                            return (
-                              <React.Fragment key={sub.po.id}>
-                                <tr
-                                  className={`${
-                                    isVariationChild
-                                      ? 'bg-orange-50/55 hover:bg-orange-50/90'
-                                      : 'bg-slate-50/90 hover:bg-slate-100/70'
-                                  } align-top`}
-                                >
-                                  <td className="py-2 pl-7 pr-3 border-r border-slate-200 break-words">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span
-                                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                                          isVariationChild
-                                            ? 'bg-orange-100 text-orange-800 border border-orange-300'
-                                            : 'bg-slate-200 text-slate-800'
-                                        }`}
-                                      >
-                                        {idx === 0
-                                          ? '↳ PO Gốc'
-                                          : `↳ PO Phát sinh ${String(idx).padStart(2, '0')}`}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onOpenPoWorkspace({
-                                            mode: isReadOnlyBoard ? 'DNTT' : 'EDIT_PO',
-                                            poId: sub.po.id,
-                                          })
-                                        }
-                                        className="font-mono text-[11px] font-bold text-blue-800 hover:underline cursor-pointer"
-                                      >
-                                        {sub.po.poNumber}
-                                      </button>
-                                    </div>
-                                    <p className="text-[10px] text-slate-500 mt-0.5">
-                                      {sub.po.directorApproval
-                                        ? '✓ Giám đốc đã duyệt'
-                                        : sub.isWaitingDirectorApproval
-                                        ? '⏳ Chờ Giám đốc duyệt'
-                                        : sub.po.status === 'DRAFT'
-                                        ? 'Bản nháp'
-                                        : sub.executiveStatusLabel}
-                                    </p>
-                                  </td>
-                                  <td className="py-2 px-3 border-r border-slate-200 break-words text-[11px] text-slate-700">
-                                    {sub.po.workScope || '—'}
-                                  </td>
-                                  <td className="py-2 px-3 border-r border-slate-200 text-right tabular-nums text-[11px] font-bold text-slate-900">
-                                    <span className={isVariationChild ? 'text-orange-700' : ''}>
-                                      {isVariationChild ? '+' : ''}
-                                      {formatVND(sub.baseGrossTotal)}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-3 border-r border-slate-200 text-right tabular-nums text-[11px]">
-                                    <span className="text-emerald-700 font-semibold block">
-                                      {formatVND(sub.paidAmount)}
-                                    </span>
-                                    <span className="text-slate-500">
-                                      Còn: {formatVND(sub.remainingAmount)}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-2.5 border-r border-slate-200">
-                                    {renderDocDropCell(sub)}
-                                  </td>
-                                  <td className="py-2 px-3 text-right">
-                                    {isExecutiveMode ? (
-                                      sub.isWaitingDirectorApproval ? (
-                                        <div className="flex items-center justify-end gap-1">
-                                          <button
-                                            type="button"
-                                            disabled={busyPoId === sub.po.id}
-                                            onClick={() =>
-                                              void handleExecutiveApprovePo(
-                                                sub.po,
-                                                sub.pendingAddendumId
-                                              )
-                                            }
-                                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                                          >
-                                            ✅ Chấp thuận
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={busyPoId === sub.po.id}
-                                            onClick={() => {
-                                              setReturningPoId(sub.po.id);
-                                              setReturnReason('');
-                                            }}
-                                            className="px-2 py-1 rounded border border-rose-300 bg-white text-rose-700 text-[10px] font-bold cursor-pointer"
-                                          >
-                                            ↩️ Từ chối
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <span className="text-[10px] font-semibold text-slate-500">
-                                          {sub.executiveStatusLabel}
-                                        </span>
-                                      )
-                                    ) : isReadOnlyBoard ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onOpenPoWorkspace({ mode: 'DNTT', poId: sub.po.id })
-                                        }
-                                        className="text-[10px] font-bold text-blue-700 hover:underline cursor-pointer"
-                                      >
-                                        Mở ĐNTT
-                                      </button>
-                                    ) : sub.nextActionMode !== 'NONE' ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (sub.nextActionMode === 'SETTLEMENT_MODAL') {
-                                            setSettlementTargetPo(sub.po);
-                                          } else if (sub.nextActionMode !== 'NONE') {
-                                            onOpenPoWorkspace({
-                                              mode: sub.nextActionMode,
-                                              poId: sub.po.id,
-                                            });
-                                          }
-                                        }}
-                                        className={`w-full px-2 py-1.5 rounded-md text-[10px] font-bold cursor-pointer ${sub.nextActionBtnClass}`}
-                                      >
-                                        {sub.nextActionLabel}
-                                      </button>
-                                    ) : (
-                                      <span className="text-[10px] text-slate-500">
-                                        {sub.waitingLabel}
-                                      </span>
-                                    )}
-                                  </td>
-                                </tr>
-
-                                {activeInlineAdds.map((add, addIdx) => (
-                                  <tr
-                                    key={`${sub.po.id}-add-${add.id}`}
-                                    className="bg-purple-50/45 hover:bg-purple-50/80 align-top"
-                                  >
-                                    <td className="py-2 pl-9 pr-3 border-r border-slate-200 break-words">
-                                      <div className="flex flex-wrap items-center gap-1.5">
-                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-300 text-[10px] font-extrabold">
-                                          ↳ Phụ lục PS {String(addIdx + 1).padStart(2, '0')}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onOpenPoWorkspace({
-                                              mode: 'EDIT_PO',
-                                              poId: sub.po.id,
-                                            })
-                                          }
-                                          className="font-mono text-[11px] font-bold text-purple-800 hover:underline cursor-pointer"
-                                        >
-                                          {add.addendumPoNumber || add.contractAddendumNumber || `PL-${addIdx + 1}`}
-                                        </button>
-                                      </div>
-                                    </td>
-                                    <td className="py-2 px-3 border-r border-slate-200 text-[11px] text-slate-700">
-                                      {add.workScope || 'Phụ lục phát sinh nội bộ'}
-                                    </td>
-                                    <td className="py-2 px-3 border-r border-slate-200 text-right tabular-nums text-[11px] font-extrabold text-orange-700">
-                                      {Number(add.totalAmount) >= 0 ? '+' : ''}
-                                      {formatVND(Number(add.totalAmount) || 0)}
-                                    </td>
-                                    <td className="py-2 px-3 border-r border-slate-200 text-right text-[10px] text-slate-500">
-                                      Gộp theo PO gốc
-                                    </td>
-                                    <td className="py-2 px-2.5 border-r border-slate-200 text-[10px] text-slate-500">
-                                      Phụ lục HĐ
-                                    </td>
-                                    <td className="py-2 px-3 text-right">
-                                      {isExecutiveMode &&
-                                      add.status === 'PENDING_DIRECTOR' &&
-                                      onApproveInlineAddendumByDirector ? (
-                                        <button
-                                          type="button"
-                                          disabled={busyPoId === sub.po.id}
-                                          onClick={() =>
-                                            void handleExecutiveApprovePo(sub.po, add.id)
-                                          }
-                                          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                                        >
-                                          ✅ Duyệt PL
-                                        </button>
-                                      ) : (
-                                        <span
-                                          className={`text-[10px] font-bold ${
-                                            add.status === 'APPROVED'
-                                              ? 'text-emerald-700'
-                                              : 'text-amber-700'
-                                          }`}
-                                        >
-                                          {add.status === 'APPROVED'
-                                            ? '✓ Đã duyệt'
-                                            : '⏳ Chờ Giám đốc duyệt'}
-                                        </span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </React.Fragment>
-                            );
-                          })}
-                      </React.Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          <p className="text-sm font-bold text-slate-800">
+                            {idx === 0 ? 'PO gốc' : `PO phát sinh ${String(idx).padStart(2, '0')}`}
+                            {' · '}
+                            {sub.po.poNumber}
+                          </p>
+                          <p className="text-sm text-slate-700 break-words">{sub.po.workScope || '—'}</p>
+                          <p className="text-sm tabular-nums text-slate-800">
+                            {formatVND(sub.baseGrossTotal)} · Đã chi {formatVND(sub.paidAmount)} · Còn {formatVND(sub.remainingAmount)}
+                          </p>
+                          {renderDocDropCell(sub)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                );
+              })}
             </div>
+
           </>
         )}
       </div>
@@ -2195,7 +1633,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-2.5 text-xs">
+            <div className="p-4 space-y-2.5 text-sm">
               <p className="text-slate-600">
                 Chọn nghiệp vụ chốt cho <strong>{settlementTargetPo.partnerName}</strong>:
               </p>
@@ -2259,18 +1697,18 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 value={priceHistoryQuery}
                 onChange={(e) => setPriceHistoryQuery(e.target.value)}
                 placeholder="Nhập tên vật tư, hạng mục hoặc nhà cung cấp..."
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs text-slate-900 focus:outline-none focus:border-slate-900"
+                className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-slate-900"
               />
             </div>
             <div className="overflow-y-auto flex-1">
               {historicalPrices.length === 0 ? (
-                <p className="p-6 text-center text-xs text-slate-500">
+                <p className="p-6 text-center text-sm text-slate-500">
                   Không tìm thấy lịch sử đơn giá phù hợp.
                 </p>
               ) : (
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full border-collapse text-left text-sm">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
+                    <tr className="bg-slate-50 border-b border-slate-200 text-sm font-bold text-slate-600">
                       <th className="py-2 px-3">Dự án / Ngày</th>
                       <th className="py-2 px-3">Nhà cung cấp</th>
                       <th className="py-2 px-3">Hạng mục</th>
@@ -2282,7 +1720,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       <tr key={it.id} className="hover:bg-slate-50">
                         <td className="py-2 px-3 text-slate-600">
                           <p className="font-semibold text-slate-900">{it.projectName}</p>
-                          <p className="text-[10px] tabular-nums">
+                          <p className="text-sm tabular-nums">
                             {it.date ? formatDateVN(it.date) : '—'}
                           </p>
                         </td>
@@ -2318,7 +1756,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3 text-xs">
+            <div className="p-4 space-y-3 text-sm">
               <label className="flex items-center justify-center gap-2 w-full py-3 rounded-lg border border-dashed border-slate-400 bg-slate-50 hover:bg-slate-100 font-bold text-slate-800 cursor-pointer">
                 {cccdScanning ? (
                   <>
@@ -2345,7 +1783,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
 
               <div className="space-y-2">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                  <label className="block text-sm font-semibold text-slate-600 mb-0.5">
                     Họ và tên tổ trưởng / cá nhân
                   </label>
                   <input
@@ -2354,12 +1792,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                     onChange={(e) =>
                       setCccdResult((p) => ({ ...p, fullName: e.target.value }))
                     }
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    <label className="block text-sm font-semibold text-slate-600 mb-0.5">
                       Số CCCD (12 số)
                     </label>
                     <input
@@ -2372,11 +1810,11 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                           personalTaxCode: p.personalTaxCode || e.target.value,
                         }))
                       }
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-mono tabular-nums text-slate-900"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono tabular-nums text-slate-900"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    <label className="block text-sm font-semibold text-slate-600 mb-0.5">
                       MST cá nhân (theo định danh)
                     </label>
                     <input
@@ -2385,12 +1823,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       onChange={(e) =>
                         setCccdResult((p) => ({ ...p, personalTaxCode: e.target.value }))
                       }
-                      className="w-full px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50/50 text-xs font-mono font-bold tabular-nums text-emerald-900"
+                      className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50/50 text-sm font-mono font-bold tabular-nums text-emerald-900"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                  <label className="block text-sm font-semibold text-slate-600 mb-0.5">
                     Địa chỉ thường trú
                   </label>
                   <input
@@ -2399,7 +1837,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                     onChange={(e) =>
                       setCccdResult((p) => ({ ...p, address: e.target.value }))
                     }
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900"
                   />
                 </div>
               </div>
@@ -2413,7 +1851,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                       setShowCccdModal(false);
                       onOpenPoWorkspace({ mode: 'EDIT_PO', poId });
                     }}
-                    className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold cursor-pointer"
                   >
                     Mở PO để cập nhật hồ sơ
                   </button>
@@ -2421,7 +1859,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCccdModal(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700 cursor-pointer"
                 >
                   Đóng
                 </button>

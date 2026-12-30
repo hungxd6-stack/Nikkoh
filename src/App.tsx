@@ -1702,7 +1702,7 @@ export default function App() {
             data-testid="director-switch-back-btn"
             onClick={() => handleSelectUserId(realUser.id)}
             title="Quay về góc nhìn Giám đốc"
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10.5px] font-extrabold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+            className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-extrabold whitespace-nowrap cursor-pointer shrink-0 transition-colors"
           >
             <span>↩ Giám đốc</span>
           </button>
@@ -11967,7 +11967,7 @@ export default function App() {
 
       {/* 3. UNIFIED OPEN CENTER CANVAS (Mobile & PC dùng chung khung gọn gàng) */}
       <main
-        className={`min-h-screen pb-8 md:pb-12 w-full mx-auto ${
+        className={`min-h-screen pb-28 md:pb-12 w-full mx-auto ${
           selectedProject || isMobileHomeActive
             ? 'pt-0 px-0'
             : 'pt-2.5 px-2.5 md:pt-5 md:px-6 max-w-5xl'
@@ -12058,7 +12058,7 @@ export default function App() {
             {isDirectorRealAccount && (
               <div
                 data-testid="project-director-switcher-bar"
-                className="no-print sticky top-0 z-30 bg-slate-900/95 backdrop-blur-xs border-b border-slate-700/80 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white"
+                className="no-print sticky top-0 z-30 bg-slate-900/95 backdrop-blur-xs border-b border-slate-700/80 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-sm text-white"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-bold text-amber-300 truncate">

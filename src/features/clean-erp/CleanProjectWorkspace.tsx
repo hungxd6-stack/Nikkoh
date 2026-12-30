@@ -899,7 +899,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   return (
     <div
       data-testid="clean-erp-project-workspace"
-      className="max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-8"
+      className="max-w-[1600px] w-full mx-auto px-3 md:px-6 py-3 md:py-4 space-y-4 pb-28 md:pb-8"
     >
       {/* SINGLE-ROW CLEAN BASE.VN HEADER BAR */}
       <header className="no-print bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -916,11 +916,11 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
 
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-snug break-words">
+              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 leading-snug break-words">
                 {project.name}
               </h1>
               {project.stage === 'COMPLETED' && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 shrink-0">
+                <span className="inline-flex items-center gap-1 text-sm font-bold text-emerald-700 shrink-0">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Đã quyết toán
                 </span>
@@ -995,7 +995,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               <button
                 type="button"
                 onClick={() => setFieldView('field')}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                className={`flex-1 min-h-[44px] py-2 rounded-lg text-sm font-bold cursor-pointer transition-colors ${
                   fieldView === 'field'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -1006,7 +1006,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               <button
                 type="button"
                 onClick={() => setFieldView('settlement')}
-                className={`flex-1 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                className={`flex-1 min-h-[44px] py-2 rounded-lg text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                   fieldView === 'settlement'
                     ? 'bg-emerald-700 text-white'
                     : 'text-emerald-800 hover:bg-emerald-50'
@@ -1056,7 +1056,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               <button
                 type="button"
                 onClick={() => setFieldView('field')}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer transition-colors ${
                   fieldView === 'field'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-700 hover:bg-slate-100'
@@ -1067,7 +1067,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               <button
                 type="button"
                 onClick={() => setFieldView('settlement')}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                   fieldView === 'settlement'
                     ? 'bg-emerald-700 text-white'
                     : 'text-emerald-800 hover:bg-emerald-50'
@@ -1119,7 +1119,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 <button
                   type="button"
                   onClick={() => setPurchView('board')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                  className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap cursor-pointer ${
                     purchView === 'board'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-700 hover:bg-slate-100'
@@ -1130,7 +1130,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 <button
                   type="button"
                   onClick={() => setPurchView('settlement')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
                     purchView === 'settlement'
                       ? 'bg-emerald-700 text-white'
                       : 'text-emerald-800 hover:bg-emerald-50'
