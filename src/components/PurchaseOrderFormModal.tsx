@@ -2382,7 +2382,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span className="text-[11px] font-semibold text-slate-600">
-                      Tải ảnh CCCD 2 mặt rồi bấm đọc. Máy lấy thông tin từ mã QR trên thẻ:
+                      Tải ảnh CCCD 2 mặt rồi bấm đọc. Máy đọc mã QR, nếu không được thì đọc chữ trên thẻ:
                     </span>
                     <button
                       type="button"

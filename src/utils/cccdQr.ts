@@ -5,6 +5,16 @@ import {
   sanitizeExtractedCccdData,
   type ExtractedCccdData,
 } from './cccdOcr';
+import {
+  blobToCccdBitmap,
+  cropImageData,
+  drawBitmapToImageData,
+  findCccdContentBounds,
+  imageDataToCanvas,
+  scaleImageData,
+  sourceToCccdBlob,
+  type CccdRect,
+} from './cccdImage';
 
 const EMPTY_CCCD: ExtractedCccdData = {
   fullName: '',
@@ -47,63 +57,22 @@ export function parseCccdQrPayload(raw: string | undefined | null): ExtractedCcc
   return parsed;
 }
 
-async function sourceToBlob(src?: File | Blob | string | null): Promise<Blob | null> {
-  if (!src) return null;
-  if (typeof Blob !== 'undefined' && src instanceof Blob) {
-    return src.size > 0 ? src : null;
-  }
-  if (typeof src !== 'string') return null;
-  const trimmed = src.trim();
-  if (!trimmed) return null;
-  try {
-    const res = await fetch(trimmed);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return blob.size > 0 ? blob : null;
-  } catch {
-    return null;
-  }
-}
-
-async function blobToImageBitmap(blob: Blob): Promise<ImageBitmap | null> {
-  try {
-    return await createImageBitmap(blob);
-  } catch {
-    return null;
-  }
-}
-
-function drawBitmap(
-  bitmap: ImageBitmap,
-  scale: number,
-  rotationDeg: number
-): ImageData | null {
-  const swap = rotationDeg === 90 || rotationDeg === 270;
-  const width = Math.max(1, Math.round((swap ? bitmap.height : bitmap.width) * scale));
-  const height = Math.max(1, Math.round((swap ? bitmap.width : bitmap.height) * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return null;
-  ctx.translate(width / 2, height / 2);
-  ctx.rotate((rotationDeg * Math.PI) / 180);
-  ctx.drawImage(bitmap, (-bitmap.width * scale) / 2, (-bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
-  return ctx.getImageData(0, 0, width, height);
-}
-
-async function detectWithBarcodeDetector(bitmap: ImageBitmap): Promise<string | null> {
+async function detectWithBarcodeDetector(
+  source: ImageBitmap | HTMLCanvasElement
+): Promise<string | null> {
   const Detector = (
     globalThis as typeof globalThis & {
       BarcodeDetector?: new (opts?: { formats?: string[] }) => {
-        detect: (image: ImageBitmap) => Promise<Array<{ rawValue?: string }>>;
+        detect: (
+          image: ImageBitmap | HTMLCanvasElement
+        ) => Promise<Array<{ rawValue?: string }>>;
       };
     }
   ).BarcodeDetector;
   if (!Detector) return null;
   try {
     const detector = new Detector({ formats: ['qr_code'] });
-    const codes = await detector.detect(bitmap);
+    const codes = await detector.detect(source);
     for (const code of codes) {
       if (code.rawValue && parseCccdQrPayload(code.rawValue)) return code.rawValue;
     }
@@ -114,17 +83,60 @@ async function detectWithBarcodeDetector(bitmap: ImageBitmap): Promise<string | 
 }
 
 function detectWithJsQr(image: ImageData): string | null {
-  const result = jsQR(image.data, image.width, image.height, { inversionAttempts: 'attemptBoth' });
+  const result = jsQR(image.data, image.width, image.height, {
+    inversionAttempts: 'attemptBoth',
+  });
   return result?.data ?? null;
+}
+
+function rotateImageData(image: ImageData, rotationDeg: number): ImageData {
+  if (rotationDeg === 0) return image;
+  const swap = rotationDeg === 90 || rotationDeg === 270;
+  const width = swap ? image.height : image.width;
+  const height = swap ? image.width : image.height;
+  const source = imageDataToCanvas(image);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return image;
+  ctx.translate(width / 2, height / 2);
+  ctx.rotate((rotationDeg * Math.PI) / 180);
+  ctx.drawImage(source, -image.width / 2, -image.height / 2);
+  return ctx.getImageData(0, 0, width, height);
+}
+
+function cornerRects(bounds: CccdRect): CccdRect[] {
+  const w = Math.max(24, Math.round(bounds.width * 0.48));
+  const h = Math.max(24, Math.round(bounds.height * 0.48));
+  return [
+    { x: bounds.x, y: bounds.y, width: w, height: h },
+    { x: bounds.x + bounds.width - w, y: bounds.y, width: w, height: h },
+    { x: bounds.x, y: bounds.y + bounds.height - h, width: w, height: h },
+    {
+      x: bounds.x + bounds.width - w,
+      y: bounds.y + bounds.height - h,
+      width: w,
+      height: h,
+    },
+  ];
+}
+
+async function decodeQrFromImageData(image: ImageData): Promise<ExtractedCccdData | null> {
+  const parsedNative = parseCccdQrPayload(
+    await detectWithBarcodeDetector(imageDataToCanvas(image))
+  );
+  if (parsedNative) return parsedNative;
+  return parseCccdQrPayload(detectWithJsQr(image));
 }
 
 export async function decodeCccdQrFromImageSource(
   src?: File | Blob | string | null
 ): Promise<ExtractedCccdData | null> {
   if (typeof document === 'undefined') return null;
-  const blob = await sourceToBlob(src);
+  const blob = await sourceToCccdBlob(src);
   if (!blob) return null;
-  const bitmap = await blobToImageBitmap(blob);
+  const bitmap = await blobToCccdBitmap(blob);
   if (!bitmap) return null;
 
   try {
@@ -132,15 +144,29 @@ export async function decodeCccdQrFromImageSource(
     const nativeParsed = parseCccdQrPayload(native);
     if (nativeParsed) return nativeParsed;
 
-    const scales = [1, 1.6, 0.7];
-    const rotations = [0, 90, 270, 180];
-    for (const rotation of rotations) {
-      for (const scale of scales) {
-        const image = drawBitmap(bitmap, scale, rotation);
-        if (!image) continue;
-        const parsed = parseCccdQrPayload(detectWithJsQr(image));
-        if (parsed) return parsed;
-      }
+    const working = drawBitmapToImageData(bitmap, 2000);
+    if (!working) return null;
+    const bounds = findCccdContentBounds(working);
+    const candidates: ImageData[] = [
+      working,
+      scaleImageData(cropImageData(working, bounds), 980),
+      ...cornerRects(bounds).map((rect) =>
+        scaleImageData(cropImageData(working, rect), 720)
+      ),
+    ];
+
+    for (const candidate of candidates) {
+      const parsed = await decodeQrFromImageData(candidate);
+      if (parsed) return parsed;
+    }
+
+    for (const rotation of [90, 270, 180]) {
+      const rotated = rotateImageData(working, rotation);
+      const rotatedBounds = findCccdContentBounds(rotated);
+      const parsed = await decodeQrFromImageData(
+        scaleImageData(cropImageData(rotated, rotatedBounds), 980)
+      );
+      if (parsed) return parsed;
     }
     return null;
   } finally {
@@ -166,16 +192,16 @@ export async function extractCccdFromQrImages(params: {
 }
 
 export function mergeCccdReads(
-  qr: ExtractedCccdData | null,
-  vision: ExtractedCccdData | null
+  primary: ExtractedCccdData | null,
+  secondary: ExtractedCccdData | null
 ): ExtractedCccdData {
   return sanitizeExtractedCccdData({
-    fullName: qr?.fullName || vision?.fullName || '',
-    idNumber: qr?.idNumber || vision?.idNumber || '',
-    dateOfBirth: qr?.dateOfBirth || vision?.dateOfBirth || '',
-    permanentAddress: qr?.permanentAddress || vision?.permanentAddress || '',
-    issueDate: qr?.issueDate || vision?.issueDate || '',
-    issuePlace: vision?.issuePlace || qr?.issuePlace || '',
+    fullName: primary?.fullName || secondary?.fullName || '',
+    idNumber: primary?.idNumber || secondary?.idNumber || '',
+    dateOfBirth: primary?.dateOfBirth || secondary?.dateOfBirth || '',
+    permanentAddress: primary?.permanentAddress || secondary?.permanentAddress || '',
+    issueDate: primary?.issueDate || secondary?.issueDate || '',
+    issuePlace: secondary?.issuePlace || primary?.issuePlace || '',
   });
 }
 
