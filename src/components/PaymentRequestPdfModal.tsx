@@ -44,6 +44,7 @@ import {
   resolveLaborTncnRateForPo,
   resolvePoBankCode,
 } from '../utils/purchaseOrders';
+import { resolveDnttDisbursementLabel } from '../utils/poAddendumWorkflow';
 import { COMPANY_LEGAL_NAME } from '../utils/companyInfo';
 import {
   calculateLockedPoTaxBreakdown,
@@ -371,6 +372,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const linkedPoForLock = useMemo(
     () => (project.purchaseOrders ?? []).find((p) => p.id === paymentRequest.poId),
     [project.purchaseOrders, paymentRequest.poId]
+  );
+  const dnttDisbursementLabel = resolveDnttDisbursementLabel(
+    paymentRequest,
+    linkedPoForLock,
+    project.paymentRequests ?? []
   );
   const poApprovedForDntt =
     typeof isPoApprovedForDntt === 'boolean'
@@ -1415,7 +1421,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               </span>
               {isPaid && (
                 <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
-                  Đã thanh toán
+                  {dnttDisbursementLabel}
                 </span>
               )}
               {isUnsavedDraft && (
@@ -1502,7 +1508,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   }`}
                 >
                   {isPaid
-                    ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
+                    ? `${dnttDisbursementLabel} (${formatVND(paymentRequest.actualPaymentAmount)})`
                     : postEditedSet.size > 0
                     ? `Đã sửa (${postEditedSet.size})`
                     : isOverPoLimitWaitingDirector
@@ -2493,7 +2499,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isPaid ? 'Đã chi' : 'Đang chờ đi tiền'}
+                    {dnttDisbursementLabel}
                   </span>
                 </div>
 

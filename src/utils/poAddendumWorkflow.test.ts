@@ -10,6 +10,8 @@ import {
   computePartnerAddendumKt02Summary,
   isPoFullyPaid,
   resolveAddendumRouting,
+  resolveDnttDisbursementLabel,
+  resolvePoDisbursementLabel,
 } from './poAddendumWorkflow';
 import { syncPurchaseOrderToKt02 } from './purchaseOrders';
 import { computeKt02RowMetrics } from './kt02';
@@ -111,6 +113,7 @@ test('Case A: 100% paid PO routes addendum to a brand-new independent package (P
     ],
   });
   assert.equal(isPoFullyPaid(paidRoot, []), true);
+  assert.equal(resolvePoDisbursementLabel(paidRoot, []), 'Đã tất toán');
 
   const routing = resolveAddendumRouting(
     { purchaseOrders: [paidRoot], paymentRequests: [] },
@@ -145,6 +148,95 @@ test('Case B: unpaid or partially paid PO routes addendum to ATTACH_ADDENDUM wit
     ],
   });
   assert.equal(isPoFullyPaid(partialRoot, []), false);
+  assert.equal(resolvePoDisbursementLabel(partialRoot, []), 'Chờ quyết toán');
+  const settlementPaidWithAdvanceWording = makePo({
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1 - QUYẾT TOÁN',
+        percent: 100,
+        amount: 4_813_992,
+        dueCondition: 'Ngay sau khi ký PO/Hợp đồng và nhận hồ sơ đề nghị tạm ứng',
+        isPaid: true,
+        paidDate: '2026-12-07',
+      },
+    ],
+    finalSettlementAmount: 19_399_096,
+  } as never);
+  assert.equal(resolvePoDisbursementLabel(settlementPaidWithAdvanceWording, []), 'Chờ quyết toán');
+  assert.equal(
+    resolvePoDisbursementLabel(partialRoot, [
+      {
+        id: 'pr-2',
+        poId: partialRoot.id,
+        installmentId: 'inst-2',
+        status: 'APPROVED_WAITING_PAYMENT',
+      } as never,
+    ]),
+    'Đang chờ đi tiền'
+  );
+  assert.equal(
+    resolvePoDisbursementLabel(makePo(), [
+      {
+        id: 'pr-review',
+        poId: 'po-root-1',
+        installmentId: 'inst-1',
+        status: 'COMPLETED',
+      } as never,
+    ]),
+    'Chờ duyệt'
+  );
+
+  const advancePaid = makePo({
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1 - Tạm ứng',
+        percent: 50,
+        amount: 54_000_000,
+        dueCondition: 'Sau ký',
+        isPaid: true,
+        paidDate: '2026-12-05',
+      },
+      {
+        id: 'inst-2',
+        label: 'Đợt 2 - Quyết toán',
+        percent: 50,
+        amount: 54_000_000,
+        dueCondition: 'Nghiệm thu',
+        isPaid: false,
+      },
+    ],
+  });
+  assert.equal(resolvePoDisbursementLabel(advancePaid, []), 'Đã tạm ứng');
+  assert.equal(
+    resolveDnttDisbursementLabel(
+      {
+        id: 'pr-1',
+        poId: advancePaid.id,
+        installmentId: 'inst-1',
+        installmentLabel: 'Đợt 1 - Tạm ứng',
+        status: 'PAID',
+      } as never,
+      advancePaid,
+      []
+    ),
+    'Đã tạm ứng'
+  );
+  assert.equal(
+    resolveDnttDisbursementLabel(
+      {
+        id: 'pr-draft',
+        poId: advancePaid.id,
+        installmentId: 'inst-2',
+        installmentLabel: 'Đợt 2 - Quyết toán',
+        status: 'DRAFT',
+      } as never,
+      advancePaid,
+      []
+    ),
+    'Đang lập'
+  );
 
   const routing = resolveAddendumRouting(
     { purchaseOrders: [partialRoot], paymentRequests: [] },

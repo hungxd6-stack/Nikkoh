@@ -79,7 +79,7 @@ test('Perfect Home workbook lists PO-03, PO-08 and each DNTT as its own sheet', 
   assert.match(sheets.find((sheet) => sheet.poId === 'po-08' && sheet.kind === 'PO')!.searchText, /DIEN - 08/);
 });
 
-test('same PO sequence on two vendors keeps partner code in the sheet name', () => {
+test('same PO sequence on two vendors still uses the PO sheet name', () => {
   const sheets = buildPoWorkbookSheets({
     purchaseOrders: [
       po({
@@ -99,11 +99,11 @@ test('same PO sequence on two vendors keeps partner code in the sheet name', () 
   });
   assert.deepEqual(
     sheets.map((sheet) => sheet.label),
-    ['LONG-05', 'THINH-05']
+    ['PO-05', 'PO-05']
   );
 });
 
-test('cancelled NCC-09 keeps the PO number partner token when sequence 09 collides', () => {
+test('cancelled PO-09 keeps the PO sheet name and marks it cancelled', () => {
   const sheets = buildPoWorkbookSheets({
     purchaseOrders: [
       po({
@@ -124,7 +124,7 @@ test('cancelled NCC-09 keeps the PO number partner token when sequence 09 collid
   });
   assert.deepEqual(
     sheets.map((sheet) => sheet.label),
-    ['AN-09', 'NCC-09 · Đã hủy']
+    ['PO-09', 'PO-09 · Đã hủy']
   );
 });
 
@@ -135,6 +135,20 @@ test('vendor dossier sheet tabs name PO, addendum and DNTT like Excel', () => {
     partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
   });
   assert.equal(formatPoSheetLabel(po08, [po08]), 'PO-08');
+  const thinh = po({
+    id: 'thinh',
+    poNumber: '2026.12.03. NK - NK-2026-969 - THINH - 05',
+    partnerName: 'NAM THINH',
+    partnerCode: 'THINH',
+  });
+  const long = po({
+    id: 'long',
+    poNumber: '2026.12.03. NK - NK-2026-969 - LONG - 05',
+    partnerName: 'LONG ANH',
+    partnerCode: 'LONG',
+  });
+  assert.equal(formatPoSheetLabel(thinh, [thinh]), 'PO-05');
+  assert.equal(formatPoSheetLabel(long, [long]), 'PO-05');
   assert.equal(
     formatAddendumSheetLabel(po08, { addendumPoNumber: '2026.12.22. NK - NK-2026-969 - DIEN - 08-PS01' }, [po08], 0),
     'PO-08-PS1'

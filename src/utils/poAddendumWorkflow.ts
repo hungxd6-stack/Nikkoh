@@ -91,6 +91,114 @@ export function isPoFullyPaid(
   return false;
 }
 
+export type PoDisbursementLabel =
+  | 'Đã tất toán'
+  | 'Đã tạm ứng'
+  | 'Đã thanh toán'
+  | 'Đang chờ đi tiền'
+  | 'Chờ quyết toán'
+  | 'Chờ duyệt'
+  | 'Chờ ĐNTT';
+
+export type DnttDisbursementLabel =
+  | 'Đã tất toán'
+  | 'Đã tạm ứng'
+  | 'Đã thanh toán'
+  | 'Đang chờ đi tiền'
+  | 'Chờ duyệt'
+  | 'Đang lập';
+
+const ADVANCE_PAYMENT_REGEX = /tạm\s*ứng|tam\s*ung/i;
+
+function isPaymentRequestWaitingDisbursement(request: PaymentRequest): boolean {
+  if (request.status === 'PAID' || request.status === 'DRAFT') return false;
+  if (request.status === 'APPROVED_WAITING_PAYMENT') return true;
+  return request.status === 'COMPLETED' && Boolean(request.directorApproval);
+}
+
+export function isAdvancePaymentText(...parts: Array<string | undefined | null>): boolean {
+  return ADVANCE_PAYMENT_REGEX.test(parts.filter(Boolean).join(' '));
+}
+
+function paidInstallmentKinds(
+  po: PurchaseOrder,
+  paymentRequests: PaymentRequest[]
+): Array<'advance' | 'payment'> {
+  const poRequests = paymentRequests.filter((request) => request.poId === po.id);
+  const kinds: Array<'advance' | 'payment'> = [];
+
+  for (const installment of po.installments ?? []) {
+    const matchedPaid = poRequests.find(
+      (request) => request.installmentId === installment.id && request.status === 'PAID'
+    );
+    if (!installment.isPaid && !matchedPaid) continue;
+    kinds.push(
+      isAdvancePaymentText(installment.label, matchedPaid?.installmentLabel)
+        ? 'advance'
+        : 'payment'
+    );
+  }
+
+  for (const request of poRequests) {
+    if (request.status !== 'PAID') continue;
+    const alreadyCovered = (po.installments ?? []).some(
+      (installment) => installment.id === request.installmentId
+    );
+    if (alreadyCovered) continue;
+    kinds.push(isAdvancePaymentText(request.installmentLabel) ? 'advance' : 'payment');
+  }
+
+  return kinds;
+}
+
+/**
+ * Nhãn bước chi trên phiếu PO.
+ * Tạm ứng đã chi ghi Đã tạm ứng. Chi hết công nợ ghi Đã tất toán.
+ */
+export function resolvePoDisbursementLabel(
+  po: PurchaseOrder,
+  paymentRequests: PaymentRequest[] = []
+): PoDisbursementLabel {
+  if (po.status !== 'CANCELLED' && isPoSettledOrCancelled(po, paymentRequests)) return 'Đã tất toán';
+
+  const poRequests = paymentRequests.filter((request) => request.poId === po.id);
+  if (poRequests.some(isPaymentRequestWaitingDisbursement)) return 'Đang chờ đi tiền';
+
+  const paidKinds = paidInstallmentKinds(po, paymentRequests);
+  if (paidKinds.length > 0) {
+    if (paidKinds.every((kind) => kind === 'advance')) return 'Đã tạm ứng';
+    return 'Chờ quyết toán';
+  }
+
+  if (poRequests.some((request) => request.status === 'COMPLETED')) return 'Chờ duyệt';
+
+  return 'Chờ ĐNTT';
+}
+
+/** Nhãn bước chi trên phiếu ĐNTT đã thanh toán. */
+export function resolveDnttDisbursementLabel(
+  request: PaymentRequest,
+  po: PurchaseOrder | null | undefined,
+  paymentRequests: PaymentRequest[] = []
+): DnttDisbursementLabel {
+  if (request.status !== 'PAID') {
+    if (isPaymentRequestWaitingDisbursement(request)) return 'Đang chờ đi tiền';
+    if (request.status === 'COMPLETED') return 'Chờ duyệt';
+    return 'Đang lập';
+  }
+
+  const installment = po?.installments?.find((item) => item.id === request.installmentId);
+  if (isAdvancePaymentText(request.installmentLabel, installment?.label)) {
+    return 'Đã tạm ứng';
+  }
+
+  if (po && po.status !== 'CANCELLED' && isPoSettledOrCancelled(po, paymentRequests)) {
+    return 'Đã tất toán';
+  }
+
+  return 'Đã thanh toán';
+}
+
 /**
  * Nguồn sự thật duy nhất: Kiểm tra 1 PO đã thanh toán xong 100% (`isPaid` / `remainingAmount <= 0`)
  * HOẶC đã hủy bỏ (`CANCELLED`) hay chưa.

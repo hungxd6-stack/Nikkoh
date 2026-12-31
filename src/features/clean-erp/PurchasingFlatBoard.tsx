@@ -957,13 +957,13 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         }
       }
       if (q) {
-        const purchaseOrders = project.purchaseOrders ?? [];
+        const vendorPos = row.members.map((member) => member.po);
         const memberText = row.members
           .map((member) => {
             const addendums = (member.po.inlineAddendums ?? [])
-              .map((item, index) => `${item.addendumPoNumber || ''} ${formatAddendumSheetLabel(member.po, item, purchaseOrders, index)}`)
+              .map((item, index) => `${item.addendumPoNumber || ''} ${formatAddendumSheetLabel(member.po, item, vendorPos, index)}`)
               .join(' ');
-            return `${formatPoSheetLabel(member.po, purchaseOrders)} ${member.po.poNumber} ${addendums}`;
+            return `${formatPoSheetLabel(member.po, vendorPos)} ${member.po.poNumber} ${addendums}`;
           })
           .join(' ');
         const dnttText = (project.paymentRequests ?? [])
@@ -1030,12 +1030,12 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
     project.paymentRequests,
   ]);
 
-  const purchaseOrders = project.purchaseOrders ?? [];
+  const vendorPos = (selectedRow?.members ?? []).map((member) => member.po);
   const poSheets = (selectedRow?.members ?? []).flatMap((member) => {
     const tabs = [
       {
         id: `po:${member.po.id}`,
-        label: formatPoSheetLabel(member.po, purchaseOrders),
+        label: formatPoSheetLabel(member.po, vendorPos),
       },
     ];
     (member.po.inlineAddendums ?? [])
@@ -1043,7 +1043,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
       .forEach((item, index) => {
         tabs.push({
           id: `addendum:${member.po.id}:${item.id}`,
-          label: formatAddendumSheetLabel(member.po, item, purchaseOrders, index),
+          label: formatAddendumSheetLabel(member.po, item, vendorPos, index),
         });
       });
     return tabs;

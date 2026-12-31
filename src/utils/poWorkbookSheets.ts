@@ -1,5 +1,5 @@
 import type { PaymentRequest, Project, PurchaseOrder } from '../types/nikkoh';
-import { computePoFinancials, extractPoPartnerToken, extractPoSeqToken } from './purchaseOrders';
+import { computePoFinancials, extractPoSeqToken } from './purchaseOrders';
 
 export type PoWorkbookSheetKind = 'PO' | 'DNTT';
 
@@ -39,12 +39,17 @@ function formatSeqLabel(seq: string): string {
 
 export function formatPoSheetLabel(po: PurchaseOrder, purchaseOrders: PurchaseOrder[]): string {
   const seq = extractPoSeqToken(po.poNumber);
-  const collisions = purchaseOrders.filter(
-    (item) => extractPoSeqToken(item.poNumber) === seq
-  );
-  const partner = (extractPoPartnerToken(po.poNumber) || po.partnerCode || '').trim().toUpperCase();
-  if (collisions.length > 1 && partner) return `${partner}-${seq}`;
-  return formatSeqLabel(seq);
+  const label = formatSeqLabel(seq);
+  const collisions = purchaseOrders
+    .filter((item) => extractPoSeqToken(item.poNumber) === seq)
+    .sort((a, b) => {
+      const dateCmp = String(a.poDate || '').localeCompare(String(b.poDate || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  if (collisions.length <= 1) return label;
+  const index = collisions.findIndex((item) => item.id === po.id);
+  return index <= 0 ? label : `${label} · ${index + 1}`;
 }
 
 export function formatAddendumSheetLabel(
@@ -101,9 +106,12 @@ export function buildPoWorkbookSheets(
   const sheets: PoWorkbookSheet[] = [];
 
   for (const po of purchaseOrders) {
-    const poLabel = poSeqLabel(po, purchaseOrders);
     const vendorName = po.partnerName || 'Nhà cung cấp';
     const vendorKey = normalizeVendorKey(vendorName) || po.id;
+    const vendorPos = purchaseOrders.filter(
+      (item) => (normalizeVendorKey(item.partnerName) || item.id) === vendorKey
+    );
+    const poLabel = poSeqLabel(po, vendorPos);
     const fin = computePoFinancials(po);
     const cancelled = po.status === 'CANCELLED';
     sheets.push({

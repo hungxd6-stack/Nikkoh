@@ -24,7 +24,7 @@ import {
   isPoSubmittedForApproval,
   resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
-import { isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
+import { isPoSettledOrCancelled, resolvePoDisbursementLabel } from '../utils/poAddendumWorkflow';
 import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { AuditLogEntry, FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
@@ -109,6 +109,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
   const isPoSettled = isPoSettledOrCancelled(po, project.paymentRequests ?? []);
   const isPoFullyPaid = isPoSettled && po.status !== 'CANCELLED';
+  const disbursementLabel = resolvePoDisbursementLabel(po, project.paymentRequests ?? []);
   const isDirectorApproved = Boolean(po.directorApproval) || isPoFullyPaid;
   const isPurchasingSubmitted = isPoSubmittedForApproval(po);
   const canDirectorApproveNow = Boolean(
@@ -521,14 +522,18 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
-                      isPoFullyPaid
+                      disbursementLabel === 'Đã tất toán'
                         ? 'bg-emerald-600 text-white'
-                        : po.directorApproval
-                        ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                        : !po.directorApproval
+                        ? 'bg-slate-100 text-slate-500 border border-slate-200'
+                        : disbursementLabel === 'Đã tạm ứng' || disbursementLabel === 'Đã thanh toán'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : disbursementLabel === 'Chờ quyết toán' || disbursementLabel === 'Chờ duyệt'
+                        ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                        : 'bg-blue-50 text-blue-800 border border-blue-200'
                     }`}
                   >
-                    {isPoFullyPaid ? 'Đã chi' : 'Đang chờ đi tiền'}
+                    {disbursementLabel}
                   </span>
                 </div>
 
