@@ -31,14 +31,41 @@ function normalizeVendorKey(raw?: string): string {
     .trim();
 }
 
-function poSeqLabel(po: PurchaseOrder, purchaseOrders: PurchaseOrder[]): string {
+function formatSeqLabel(seq: string): string {
+  const addendum = seq.match(/^(\d+)-PS0*(\d+)$/i);
+  if (addendum) return `PO-${addendum[1]}-PS${Number(addendum[2])}`;
+  return `PO-${seq}`;
+}
+
+export function formatPoSheetLabel(po: PurchaseOrder, purchaseOrders: PurchaseOrder[]): string {
   const seq = extractPoSeqToken(po.poNumber);
   const collisions = purchaseOrders.filter(
     (item) => extractPoSeqToken(item.poNumber) === seq
   );
   const partner = (extractPoPartnerToken(po.poNumber) || po.partnerCode || '').trim().toUpperCase();
   if (collisions.length > 1 && partner) return `${partner}-${seq}`;
-  return `PO-${seq}`;
+  return formatSeqLabel(seq);
+}
+
+export function formatAddendumSheetLabel(
+  po: PurchaseOrder,
+  addendum: { addendumPoNumber?: string },
+  purchaseOrders: PurchaseOrder[],
+  index: number
+): string {
+  const fromNumber = (addendum.addendumPoNumber || '').toUpperCase().match(/-PS0*(\d+)\s*$/);
+  const suffix = fromNumber ? Number(fromNumber[1]) : index + 1;
+  return `${formatPoSheetLabel(po, purchaseOrders)}-PS${suffix}`;
+}
+
+export function formatDnttTabLabel(request: PaymentRequest): string {
+  const order = request.installmentOrder || 1;
+  if (request.isAdHocSplit || request.isRemainderSplit) return `ĐNTT-${order} bổ sung`;
+  return `ĐNTT-${order}`;
+}
+
+function poSeqLabel(po: PurchaseOrder, purchaseOrders: PurchaseOrder[]): string {
+  return formatPoSheetLabel(po, purchaseOrders);
 }
 
 function dnttRoundLabel(request: PaymentRequest): string {

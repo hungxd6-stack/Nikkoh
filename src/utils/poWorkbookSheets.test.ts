@@ -4,6 +4,9 @@ import type { PaymentRequest, PurchaseOrder } from '../types/nikkoh';
 import {
   buildPoWorkbookSheets,
   findPoWorkbookSheet,
+  formatAddendumSheetLabel,
+  formatDnttTabLabel,
+  formatPoSheetLabel,
   sheetsForVendor,
 } from './poWorkbookSheets';
 
@@ -123,4 +126,19 @@ test('cancelled NCC-09 keeps the PO number partner token when sequence 09 collid
     sheets.map((sheet) => sheet.label),
     ['AN-09', 'NCC-09 · Đã hủy']
   );
+});
+
+test('vendor dossier sheet tabs name PO, addendum and DNTT like Excel', () => {
+  const po08 = po({
+    id: 'po-08',
+    poNumber: '2026.12.22. NK - NK-2026-969 - DIEN - 08',
+    partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
+  });
+  assert.equal(formatPoSheetLabel(po08, [po08]), 'PO-08');
+  assert.equal(
+    formatAddendumSheetLabel(po08, { addendumPoNumber: '2026.12.22. NK - NK-2026-969 - DIEN - 08-PS01' }, [po08], 0),
+    'PO-08-PS1'
+  );
+  assert.equal(formatDnttTabLabel(dntt({ id: 'd1', poId: 'po-08', installmentOrder: 1 })), 'ĐNTT-1');
+  assert.equal(formatDnttTabLabel(dntt({ id: 'd2', poId: 'po-08', installmentOrder: 2 })), 'ĐNTT-2');
 });

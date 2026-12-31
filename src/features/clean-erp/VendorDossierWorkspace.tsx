@@ -25,6 +25,7 @@ import { PaymentRequestPdfModal } from '../../components/PaymentRequestPdfModal'
 import { LinkedContractModal } from '../../components/LinkedContractModal';
 import { ZoomableDocumentViewport } from '../../components/ZoomableDocumentViewport';
 import type { HdgktgContractData, HdtcContractData } from '../../types/nikkoh';
+import { formatDnttTabLabel } from '../../utils/poWorkbookSheets';
 
 export type DossierDocFile = {
   fileName: string;
@@ -207,10 +208,10 @@ export const VendorDossierWorkspace: React.FC<{
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreatePo?: () => void;
   executiveActions?: React.ReactNode;
-  excelSheets?: Array<{ id: string; label: string }>;
-  activeExcelSheetId?: string;
-  onSelectExcelSheet?: (sheetId: string) => void;
-  excelView?: 'PO' | 'DNTT' | RightPane;
+  poSheets?: Array<{ id: string; label: string }>;
+  activePoSheetId?: string;
+  onSelectPoSheet?: (sheetId: string) => void;
+  leftSheet?: 'PO' | 'ADDENDUM';
   activePaymentRequestId?: string | null;
 }> = ({
   project,
@@ -237,10 +238,10 @@ export const VendorDossierWorkspace: React.FC<{
   onSaveAddendum,
   onCreatePo,
   executiveActions,
-  excelSheets,
-  activeExcelSheetId,
-  onSelectExcelSheet,
-  excelView,
+  poSheets,
+  activePoSheetId,
+  onSelectPoSheet,
+  leftSheet = 'PO',
   activePaymentRequestId,
 }) => {
   const po = dossier.po;
@@ -287,19 +288,32 @@ export const VendorDossierWorkspace: React.FC<{
   }, [activePaymentRequestId]);
 
   useEffect(() => {
-    if (!excelView) return;
-    if (excelView === 'PO') setPhonePane('PO');
-    else if (excelView !== 'DNTT') {
-      setRightPane(excelView);
-      setPhonePane(excelView);
-    } else {
-      setRightPane('DNTT');
-      setPhonePane('DNTT');
+    if (leftSheet === 'ADDENDUM') {
+      setPhonePane('ADDENDUM');
+      const addendumId = activePoSheetId?.startsWith('addendum:')
+        ? activePoSheetId.split(':')[2]
+        : null;
+      const addendum = (po?.inlineAddendums ?? []).find((item) => item.id === addendumId);
+      if (addendum) {
+        setAddendumDraft({
+          workScope: addendum.workScope || '',
+          preTaxAmount: addendum.preTaxAmount || 0,
+          vatPercent: addendum.vatPercent ?? 8,
+          note: addendum.note || '',
+        });
+        setDraftingAddendum(true);
+        setAddendumEditing(false);
+      }
+      return;
     }
-  }, [excelView]);
+    setDraftingAddendum(false);
+    setAddendumEditing(false);
+  }, [leftSheet, activePoSheetId, po]);
 
   const selectedRequest =
-    requests.find((req) => req.id === (activePaymentRequestId || selectedRequestId)) ?? requests[0];
+    requests.find((req) => req.id === selectedRequestId) ??
+    requests.find((req) => req.id === activePaymentRequestId) ??
+    requests[0];
   const poLocked = Boolean(po?.directorApproval) || po?.status === 'CANCELLED';
   const contractPo = useMemo(() => {
     if (!po) return undefined;
@@ -348,10 +362,37 @@ export const VendorDossierWorkspace: React.FC<{
     }
   };
 
+  const excelTabClass = (active: boolean) =>
+    `min-h-[36px] px-3 rounded-t-md text-sm font-bold whitespace-nowrap cursor-pointer border border-b-0 ${
+      active
+        ? 'bg-white text-slate-950 border-slate-400'
+        : 'bg-slate-100 text-slate-700 border-transparent hover:bg-white'
+    }`;
+
+  const poSheetTabs = poSheets && poSheets.length > 0 && (
+    <div
+      data-testid="po-excel-sheet-tabs"
+      className="flex gap-1 overflow-x-auto px-2 pt-2 bg-slate-200 border-b border-slate-300"
+    >
+      {poSheets.map((sheet) => (
+        <button
+          key={sheet.id}
+          type="button"
+          data-testid={`po-excel-tab-${sheet.label}`}
+          onClick={() => onSelectPoSheet?.(sheet.id)}
+          className={excelTabClass(sheet.id === activePoSheetId)}
+        >
+          {sheet.label}
+        </button>
+      ))}
+    </div>
+  );
+
   const poSheet = (
     <div className="flex flex-col min-h-0 h-full">
+      {poSheetTabs}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-white">
-        <p className="text-sm font-extrabold text-slate-900">Phiếu PO</p>
+        <p className="text-sm font-extrabold text-slate-900">Tình trạng hồ sơ</p>
       </div>
       <div className="flex-1 min-h-0 overflow-auto bg-slate-100">
         {!po ? (
@@ -434,24 +475,26 @@ export const VendorDossierWorkspace: React.FC<{
 
   const dnttSheet = (
     <div className="flex flex-col min-h-0 h-full">
+      {requests.length > 0 && (
+        <div
+          data-testid="dntt-excel-sheet-tabs"
+          className="flex gap-1 overflow-x-auto px-2 pt-2 bg-slate-200 border-b border-slate-300"
+        >
+          {requests.map((req) => (
+            <button
+              key={req.id}
+              type="button"
+              data-testid={`dntt-excel-tab-${formatDnttTabLabel(req)}`}
+              onClick={() => setSelectedRequestId(req.id)}
+              className={excelTabClass(selectedRequest?.id === req.id)}
+            >
+              {formatDnttTabLabel(req)}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-white">
-        <p className="text-sm font-extrabold text-slate-900">Phiếu ĐNTT</p>
-        {!excelView && requests.length > 1 && (
-          <div className="flex flex-wrap gap-1.5">
-            {requests.map((req) => (
-              <button
-                key={req.id}
-                type="button"
-                onClick={() => setSelectedRequestId(req.id)}
-                className={`min-h-[32px] px-2.5 rounded-lg text-sm font-bold cursor-pointer ${
-                  selectedRequest?.id === req.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'
-                }`}
-              >
-                {req.installmentLabel || req.requestNumber}
-              </button>
-            ))}
-          </div>
-        )}
+        <p className="text-sm font-extrabold text-slate-900">Các thông tin về ĐNTT</p>
       </div>
       <div className="flex-1 min-h-0 overflow-auto bg-slate-100">
         {!selectedRequest ? (
@@ -897,7 +940,17 @@ export const VendorDossierWorkspace: React.FC<{
   };
 
   const rightBody = rightPane === 'DNTT' ? dnttSheet : supportingSheet(rightPane);
-  const phoneBody = phonePane === 'PO' ? poSheet : phonePane === 'DNTT' ? dnttSheet : supportingSheet(phonePane);
+  const leftBody =
+    leftSheet === 'ADDENDUM' ? (
+      <div className="flex flex-col min-h-0 h-full">
+        {poSheetTabs}
+        <div className="flex-1 min-h-0">{supportingSheet('ADDENDUM')}</div>
+      </div>
+    ) : (
+      poSheet
+    );
+  const phoneBody =
+    phonePane === 'PO' ? leftBody : phonePane === 'DNTT' ? dnttSheet : supportingSheet(phonePane);
 
   const compareAmount = selectedRequest
     ? selectedRequest.actualPaymentAmount || selectedRequest.requestedAmount || 0
@@ -940,6 +993,7 @@ export const VendorDossierWorkspace: React.FC<{
         <div className={`flex flex-wrap items-start justify-between gap-2 ${missingDocLabels.length > 0 ? 'pr-14' : ''}`}>
           <div className="min-w-0">
             <h3 className="text-lg font-extrabold text-slate-950 break-words">{dossier.vendorName}</h3>
+            <p className="text-sm font-semibold text-slate-800">Các thông tin về PO, Tình trạng hồ sơ, tình trạng thanh toán</p>
             <p className="text-sm text-slate-700 break-words">{dossier.scopeSummary}</p>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -986,42 +1040,6 @@ export const VendorDossierWorkspace: React.FC<{
         <p className="md:hidden text-sm text-slate-600">Trên điện thoại xem từng tờ. Sửa PO làm trên máy tính.</p>
       </div>
 
-      {excelSheets && excelSheets.length > 0 && (
-        <div
-          data-testid="po-excel-sheet-tabs"
-          className="flex gap-1 overflow-x-auto rounded-xl border border-slate-300 bg-slate-100 p-1 shrink-0"
-        >
-          {excelSheets.map((sheet) => {
-            const active = sheet.id === activeExcelSheetId;
-            return (
-              <button
-                key={sheet.id}
-                type="button"
-                data-testid={`po-excel-tab-${sheet.id}`}
-                onClick={() => onSelectExcelSheet?.(sheet.id)}
-                className={`min-h-[36px] px-3 rounded-md text-sm font-bold whitespace-nowrap cursor-pointer border ${
-                  active
-                    ? 'bg-white text-slate-950 border-slate-400 shadow-sm'
-                    : 'bg-transparent text-slate-700 border-transparent hover:bg-white'
-                }`}
-              >
-                {sheet.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {excelView ? (
-        <div className="rounded-xl border border-slate-200 bg-white min-h-[62vh] overflow-hidden">
-          {excelView === 'PO'
-            ? poSheet
-            : excelView === 'DNTT'
-            ? dnttSheet
-            : supportingSheet(excelView)}
-        </div>
-      ) : (
-      <>
       <div className="md:hidden flex flex-wrap gap-1.5 shrink-0">
         {([['PO', 'PO'], ...paneButtons] as Array<[ 'PO' | RightPane, string]>).map(([id, label]) => (
           <button
@@ -1046,7 +1064,7 @@ export const VendorDossierWorkspace: React.FC<{
       </div>
 
       <div className="hidden md:grid md:grid-cols-2 gap-2 items-stretch flex-1 min-h-[62vh]">
-        <div className="rounded-xl border border-slate-200 bg-white min-w-0 min-h-0 overflow-hidden">{poSheet}</div>
+        <div className="rounded-xl border border-slate-200 bg-white min-w-0 min-h-0 overflow-hidden">{leftBody}</div>
         <div className="rounded-xl border border-slate-200 bg-white min-w-0 min-h-0 overflow-hidden flex flex-col">
           <div className="flex flex-wrap gap-1.5 p-2 border-b border-slate-200 shrink-0">
             {paneButtons.map(([id, label]) => (
@@ -1074,8 +1092,6 @@ export const VendorDossierWorkspace: React.FC<{
       <div className="md:hidden rounded-xl border border-slate-200 bg-white min-h-[60vh] overflow-hidden">
         {phoneBody}
       </div>
-      </>
-      )}
     </section>
   );
 };
