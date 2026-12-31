@@ -120,3 +120,43 @@ test('matchBankTransaction suggests client stage from project code and amount', 
   );
   assert.equal(tiny.kind, 'UNMATCHED');
 });
+
+test('matchBankTransaction matches an unpaid draft DNTT from a bank outflow', () => {
+  const project = {
+    id: 'p1',
+    code: 'NK-01',
+    name: 'Nha mau',
+    client: 'Cong ty ABC',
+    paymentRequests: [
+      {
+        id: 'pr-draft',
+        poId: 'po-1',
+        requestNumber: 'DNTT-01',
+        status: 'DRAFT',
+        partnerName: 'Cong ty Perfect Home',
+        requestedAmount: 14585104,
+        actualPaymentAmount: 14585104,
+      },
+    ],
+  } as unknown as Project;
+
+  const match = matchBankTransaction(
+    {
+      id: 'FT2|2026-12-22|14585104|OUT',
+      reference: 'FT2',
+      date: '2026-12-22',
+      amount: 14585104,
+      direction: 'OUT',
+      description: 'Thanh toan Cong ty Perfect Home',
+      counterpartyName: 'Cong ty Perfect Home',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '1903',
+      source: 'STATEMENT',
+    },
+    [project]
+  );
+
+  assert.equal(match.kind, 'DNTT_OUT');
+  assert.equal(match.paymentRequestId, 'pr-draft');
+});

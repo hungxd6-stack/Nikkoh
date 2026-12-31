@@ -51,12 +51,23 @@ export interface BankTransactionInboxModalProps {
   onConfirmPaymentRequestPaid: (
     projectId: string,
     requestId: string,
-    payload: { paidAmount: number; paidDate: string; voucherNumber?: string }
+    payload: {
+      paidAmount: number;
+      paidDate: string;
+      voucherNumber?: string;
+      fromBankReceipt?: boolean;
+    }
   ) => Promise<{ ok: boolean; error?: string }>;
   onKt02AddInstallment: (
     projectId: string,
     entryId: string,
-    payload: { label?: string; amount: number; date: string; note?: string }
+    payload: {
+      label?: string;
+      amount: number;
+      date: string;
+      note?: string;
+      fromBankReceipt?: boolean;
+    }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
@@ -258,6 +269,7 @@ export function BankTransactionInboxModal({
           paidAmount: tx.amount,
           paidDate: tx.date,
           voucherNumber: tx.reference,
+          fromBankReceipt: true,
         });
       } else if (match.kind === 'KT02_OUT' && match.kt02EntryId && match.projectId === draft.projectId) {
         result = asResult(
@@ -266,6 +278,7 @@ export function BankTransactionInboxModal({
             amount: tx.amount,
             date: tx.date,
             note: `${tx.reference} ${tx.description}`.trim(),
+            fromBankReceipt: true,
           })
         );
       } else {
@@ -480,9 +493,9 @@ export function BankTransactionInboxModal({
                       ) : (
                         <div className="text-xs text-slate-600 flex items-center px-1">
                           {match.kind === 'DNTT_OUT'
-                            ? 'Sẽ xác nhận ĐNTT đã chi'
+                            ? 'Sẽ ghi sổ từ biên lai, kể cả khi ĐNTT chưa duyệt trên app'
                             : match.kind === 'KT02_OUT'
-                            ? 'Sẽ ghi đợt chi KT-02'
+                            ? 'Sẽ ghi đợt chi KT-02 từ biên lai ngân hàng'
                             : 'Sẽ ghi chi phí dự án'}
                         </div>
                       )}

@@ -107,6 +107,8 @@ export interface ConfirmPaymentRequestPaidPayload {
   paidDate: string;
   voucherNumber?: string;
   adjustmentNote?: string;
+  /** Sao kê / biên lai NH đã chi thật: ghi sổ dù ĐNTT chưa duyệt trên app. */
+  fromBankReceipt?: boolean;
 }
 
 export interface PaymentRequestMutationResult {
@@ -1018,13 +1020,14 @@ export function confirmPaymentRequestPaid(
   if (targetReq.status === 'PAID') {
     return { ok: false, error: 'Phiếu ĐNTT này đã được xác nhận thanh toán trước đó.' };
   }
-  if (targetReq.status === 'DRAFT') {
+  const fromBankReceipt = Boolean(payload.fromBankReceipt);
+  if (!fromBankReceipt && targetReq.status === 'DRAFT') {
     return {
       ok: false,
       error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
     };
   }
-  if (!targetReq.accountantApproval || !targetReq.directorApproval) {
+  if (!fromBankReceipt && (!targetReq.accountantApproval || !targetReq.directorApproval)) {
     return {
       ok: false,
       error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
@@ -1071,6 +1074,17 @@ export function confirmPaymentRequestPaid(
   const poTotal = fin.totalAmount;
 
   const adjustmentLogs: PaymentRequestEditLog[] = [];
+  if (fromBankReceipt && (targetReq.status === 'DRAFT' || !targetReq.directorApproval)) {
+    adjustmentLogs.push({
+      id: `pr-bank-paid-${Date.now()}`,
+      fieldKey: 'status',
+      fieldLabel: 'Ghi sổ từ biên lai ngân hàng',
+      oldValue: targetReq.status,
+      newValue: 'PAID · tiền đã chi trên sao kê, hồ sơ app bổ sung sau',
+      editedBy: actor.name,
+      editedAt: nowIso,
+    });
+  }
   if (maxAllowed > 0 && paidAmount !== maxAllowed) {
     adjustmentLogs.push({
       id: `pr-acct-adj-${Date.now()}`,

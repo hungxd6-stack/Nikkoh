@@ -572,3 +572,95 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   assert.equal(paidOther.ok, true);
 });
 
+test('bank receipt can record a KT-02 installment before DNTT is approved in the app', () => {
+  const entry = {
+    id: 'kt-bank-1',
+    category: 'Vật tư - Thiết bị đặt mua' as const,
+    vendorName: 'NCC Bank',
+    workScope: 'Vat tu',
+    preTaxAmount: 10_000_000,
+    vatPercent: 8,
+    tncnPercent: 0,
+    variationAmount: 0,
+    hasAdvance: false,
+    advancePercent: 0,
+    requestedAdvanceAmount: 0,
+    hasWarrantyRetention: false,
+    warrantyPercent: 0,
+    installments: [],
+    isSettled: false,
+    settledAmount: 0,
+    status: 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT' as const,
+    hasEditWarning: false,
+    editHistory: [],
+    note: '',
+    createdById: accountant.id,
+    createdByName: accountant.name,
+    createdByRole: accountant.role,
+    createdAt: '2026-12-01',
+    updatedAt: '2026-12-01',
+    purchaseOrderId: 'po-bank-1',
+  };
+  const project: Project = {
+    ...baseProject,
+    purchaseOrders: [
+      {
+        id: 'po-bank-1',
+        poNumber: 'PO-BANK-1',
+        revision: 0,
+        poDate: '2026-12-01',
+        partnerType: 'SUPPLIER',
+        partnerCode: 'NCC',
+        partnerName: 'NCC Bank',
+        partnerAttention: '',
+        partnerAddress: '',
+        partnerEmail: '',
+        partnerMobile: '',
+        partnerTaxCode: '',
+        workScope: 'Vat tu',
+        preTaxAmount: 10_000_000,
+        vatPercent: 8,
+        status: 'COMPLETED',
+        installments: [],
+        directorApproval: {
+          userId: 'u-admin',
+          userName: 'Giám đốc',
+          roleLabel: 'Giám đốc',
+          signedAt: '2026-12-01',
+        },
+        linkedKt02EntryId: 'kt-bank-1',
+      } as any,
+    ],
+    paymentRequests: [
+      {
+        id: 'pr-bank-1',
+        poId: 'po-bank-1',
+        status: 'DRAFT',
+        requestedAmount: 10_800_000,
+      } as any,
+    ],
+    kt02Entries: [entry],
+  };
+
+  const blocked = accountantAddKt02Installment(
+    [entry],
+    accountant,
+    entry.id,
+    { amount: 10_800_000, date: '2026-12-22' },
+    undefined,
+    project
+  );
+  assert.equal(blocked.ok, false);
+
+  const posted = accountantAddKt02Installment(
+    [entry],
+    accountant,
+    entry.id,
+    { amount: 10_800_000, date: '2026-12-22', fromBankReceipt: true },
+    undefined,
+    project
+  );
+  assert.equal(posted.ok, true);
+  assert.equal(posted.entry?.installments[0]?.amount, 10_800_000);
+});
+

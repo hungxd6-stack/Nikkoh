@@ -834,4 +834,28 @@ test('saving a higher final settlement on a PAID dntt keeps the paid amount and 
   assert.equal(isPoFullyPaid(po, project.paymentRequests), false);
 });
 
+test('bank receipt can mark a draft DNTT paid even before director approval in the app', () => {
+  const acct = mkUser('u-kt', 'ACCOUNTANT', 'Kế toán');
+  const project = normalizeLegacyProject(mkProject([mkPo()]));
+  const draft = project.paymentRequests![0];
+  assert.equal(draft.status, 'DRAFT');
+
+  const blocked = confirmPaymentRequestPaid(project, acct, draft.id, {
+    paidAmount: draft.requestedAmount,
+    paidDate: '2026-12-07',
+  });
+  assert.equal(blocked.ok, false);
+
+  const paid = confirmPaymentRequestPaid(project, acct, draft.id, {
+    paidAmount: draft.requestedAmount,
+    paidDate: '2026-12-07',
+    voucherNumber: 'FT-BANK-1',
+    fromBankReceipt: true,
+  });
+  assert.equal(paid.ok, true);
+  assert.equal(paid.paidRequest?.status, 'PAID');
+  assert.equal(paid.paidRequest?.actualPaymentAmount, draft.requestedAmount);
+  assert.equal(paid.paidRequest?.voucherNumber, 'FT-BANK-1');
+});
+
 

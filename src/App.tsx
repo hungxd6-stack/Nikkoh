@@ -4198,7 +4198,13 @@ export default function App() {
   const handleKt02AddInstallment = async (
     projectId: string,
     entryId: string,
-    payload: { label?: string; amount: number; date: string; note?: string }
+    payload: {
+      label?: string;
+      amount: number;
+      date: string;
+      note?: string;
+      fromBankReceipt?: boolean;
+    }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
@@ -6951,7 +6957,11 @@ export default function App() {
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const targetPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
-    if (targetPr && !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project)) {
+    if (
+      targetPr &&
+      !payload.fromBankReceipt &&
+      !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project)
+    ) {
       return {
         ok: false,
         error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',

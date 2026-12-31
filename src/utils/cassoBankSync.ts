@@ -288,14 +288,19 @@ export function matchBankTransaction(
   const outProjects = hinted ? [hinted, ...projects.filter((p) => p.id !== hinted.id)] : projects;
 
   for (const project of outProjects) {
-    for (const pr of project.paymentRequests ?? []) {
-      if (pr.status !== 'APPROVED_WAITING_PAYMENT') continue;
+    const unpaidRequests = (project.paymentRequests ?? []).filter((pr) => pr.status !== 'PAID');
+    const rankedRequests = [
+      ...unpaidRequests.filter((pr) => pr.status === 'APPROVED_WAITING_PAYMENT'),
+      ...unpaidRequests.filter((pr) => pr.status !== 'APPROVED_WAITING_PAYMENT'),
+    ];
+    for (const pr of rankedRequests) {
       const due = Math.round(pr.actualPaymentAmount || pr.requestedAmount || 0);
       const partner = stripDiacritics(pr.partnerName || '');
       const nameHit = partner.length >= 4 && haystackOf(tx).includes(partner);
       if (!amountClose(tx.amount, due) && !(nameHit && amountClose(tx.amount, due))) continue;
       if (!amountClose(tx.amount, due) && !nameHit) continue;
       if (hinted && hinted.id !== project.id && !nameHit) continue;
+      const waitingApproval = pr.status !== 'APPROVED_WAITING_PAYMENT';
       return {
         kind: 'DNTT_OUT',
         projectId: project.id,
@@ -303,7 +308,9 @@ export function matchBankTransaction(
         projectName: project.name,
         paymentRequestId: pr.id,
         label: `${project.code} · ĐNTT ${pr.requestNumber}`,
-        reason: `Khớp phiếu chờ chi ${pr.partnerName} ${due.toLocaleString('vi-VN')} đ.`,
+        reason: waitingApproval
+          ? `Khớp ĐNTT ${pr.partnerName} ${due.toLocaleString('vi-VN')} đ. Biên lai đã chi, ghi sổ dù hồ sơ app chưa duyệt.`
+          : `Khớp phiếu chờ chi ${pr.partnerName} ${due.toLocaleString('vi-VN')} đ.`,
       };
     }
   }

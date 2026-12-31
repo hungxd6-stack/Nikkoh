@@ -2440,7 +2440,13 @@ export async function persistSingleBankReceipt(params: {
   onKt02AddInstallment?: (
     projectId: string,
     entryId: string,
-    payload: { label?: string; amount: number; date: string; note?: string }
+    payload: {
+      label?: string;
+      amount: number;
+      date: string;
+      note?: string;
+      fromBankReceipt?: boolean;
+    }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onKt02AccountantUpsert?: (
     projectId: string,
@@ -2806,7 +2812,13 @@ export async function persistConfirmedBankReceipts(params: {
   onKt02AddInstallment?: (
     projectId: string,
     entryId: string,
-    payload: { label?: string; amount: number; date: string; note?: string }
+    payload: {
+      label?: string;
+      amount: number;
+      date: string;
+      note?: string;
+      fromBankReceipt?: boolean;
+    }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onKt02AccountantUpsert?: (
     projectId: string,
@@ -2888,6 +2900,7 @@ export async function persistConfirmedBankReceipts(params: {
           amount: r.amountDigits,
           date: r.transactionDate,
           note: paymentNote,
+          fromBankReceipt: true,
         });
         kt02UpdatedViaCallback = !res || res.ok !== false;
       }

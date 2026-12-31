@@ -1190,7 +1190,13 @@ export function accountantAddKt02Installment(
   existingEntries: Kt02Entry[],
   actor: UserAccount,
   entryId: string,
-  payload: { label?: string; amount: number; date: string; note?: string },
+  payload: {
+    label?: string;
+    amount: number;
+    date: string;
+    note?: string;
+    fromBankReceipt?: boolean;
+  },
   nowIso = new Date().toISOString(),
   project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
 ): Kt02MutationResult {
@@ -1210,7 +1216,7 @@ export function accountantAddKt02Installment(
       error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể thêm đợt chi.',
     };
   }
-  if (project) {
+  if (project && !payload.fromBankReceipt) {
     const pipeline = resolveKt02PipelineState(existing, project);
     if (!pipeline.canAccountantDisburse) {
       return {
