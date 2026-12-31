@@ -917,6 +917,8 @@ interface HudTopRightBarProps {
   onCleanDuplicateNotifications?: () => Promise<number> | number | void;
   onSelectProjectFromNotification: (projectId: string) => void;
   onSelectNotification?: (notif: AppNotification) => void;
+  onOpenZaloSettings?: () => void;
+  inline?: boolean;
 }
 
 export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
@@ -937,6 +939,8 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   onCleanDuplicateNotifications,
   onSelectProjectFromNotification,
   onSelectNotification,
+  onOpenZaloSettings,
+  inline = false,
 }) => {
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
@@ -1038,9 +1042,15 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   };
 
   return (
-    <div className="no-print fixed top-2.5 right-2.5 sm:top-3 sm:right-3 z-40 flex items-center gap-1.5 sm:gap-2">
+    <div
+      className={
+        inline
+          ? 'no-print relative flex items-center gap-1.5 sm:gap-2'
+          : 'no-print fixed top-2.5 right-2.5 sm:top-3 sm:right-3 z-40 flex items-center gap-1.5 sm:gap-2'
+      }
+    >
       {/* Compact Brand Emblem (desktop) */}
-      <div className="hidden xl:flex items-center rounded-2xl bg-[#3b4b72]/90 backdrop-blur-md border-2 border-blue-200/60 px-3 py-1.5 shadow-lg">
+      <div className={`${inline ? 'hidden' : 'hidden xl:flex'} items-center rounded-2xl bg-[#3b4b72]/90 backdrop-blur-md border-2 border-blue-200/60 px-3 py-1.5 shadow-lg`}>
         <NikkohLogo
           variant="light"
           size="xs"
@@ -1232,6 +1242,19 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
                     : 'Chưa bật thông báo đẩy'}
                 </span>
               </span>
+              {onOpenZaloSettings && (
+                <button
+                  type="button"
+                  data-testid="open-zalo-settings-btn"
+                  onClick={() => {
+                    setShowNotifMenu(false);
+                    onOpenZaloSettings();
+                  }}
+                  className="px-2 py-1 rounded-md border border-blue-200 bg-blue-50 text-blue-800 font-semibold cursor-pointer"
+                >
+                  Zalo
+                </button>
+              )}
               <div className="flex items-center gap-1.5 shrink-0">
                 {onCleanDuplicateNotifications && (
                   <button
@@ -1304,6 +1327,9 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">
                             {n.message}
                           </p>
+                          {n.zaloDetail && (
+                            <p className="text-[10px] text-blue-700 truncate mt-0.5">{n.zaloDetail}</p>
+                          )}
                         </div>
                       </div>
 

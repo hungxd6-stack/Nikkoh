@@ -4,9 +4,15 @@ import {
   SUPER_ADMIN_EMAIL_ALIASES,
 } from '../utils/accounts';
 import {
+  fetchUsersForZaloNotify,
   insertThongBaoDirect,
   saveUserPushSubscriptionDirect,
 } from './nikkohStore';
+import {
+  buildZaloNotifyRequest,
+  summarizeZaloResult,
+  type ZaloNotifyResult,
+} from '../utils/zaloNotify';
 
 export const DEFAULT_NOTIF_DEDUP_WINDOW_MS = 60_000;
 
@@ -507,6 +513,43 @@ export async function dispatchEmailNotification(
   return { status: 'FALLBACK_LOGGED', recipients };
 }
 
+export async function dispatchZaloWorkNotification(
+  notif: AppNotification,
+  allUsers: UserAccount[]
+): Promise<ZaloNotifyResult | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const users = allUsers.length > 0 ? allUsers : await fetchUsersForZaloNotify();
+    const payload = buildZaloNotifyRequest(notif, users, window.location.origin);
+    const res = await fetch('/api/zalo-notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = (await res.json().catch(() => null)) as ZaloNotifyResult | null;
+    if (!json || typeof json.status !== 'string') {
+      return {
+        status: 'FALLBACK_LOGGED',
+        personalSent: 0,
+        groupSent: 0,
+        skipped: payload.recipients.length,
+        attempts: [],
+        preview: { personal: [], group: '' },
+      };
+    }
+    return json;
+  } catch {
+    return {
+      status: 'FALLBACK_LOGGED',
+      personalSent: 0,
+      groupSent: 0,
+      skipped: 0,
+      attempts: [],
+      preview: { personal: [], group: '' },
+    };
+  }
+}
+
 export async function emitSystemNotification(
   notif: AppNotification,
   allUsers: UserAccount[],
@@ -520,11 +563,14 @@ export async function emitSystemNotification(
   }
 
   const emailResult = await dispatchEmailNotification(notif, recipients);
+  const zaloResult = await dispatchZaloWorkNotification(notif, allUsers);
   const enriched: AppNotification = {
     ...notif,
     pushedToDevice,
     emailStatus: emailResult.status,
     emailRecipients: emailResult.recipients,
+    zaloStatus: zaloResult?.status,
+    zaloDetail: zaloResult ? summarizeZaloResult(zaloResult) : undefined,
   };
 
   await insertThongBaoDirect(enriched);

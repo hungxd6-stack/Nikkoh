@@ -20,6 +20,8 @@ export interface PartnerMetaPayload {
   partnerWarrantyUnlockedAt?: string;
   partnerWarrantyUnlockedByName?: string;
   createdById?: string;
+  zaloUserId?: string;
+  zaloNotifyEnabled?: boolean;
 }
 
 export function encodePartnerMetaToBoPhan(user: UserAccount): string | null {
@@ -38,6 +40,8 @@ export function encodePartnerMetaToBoPhan(user: UserAccount): string | null {
       ? { partnerWarrantyUnlockedByName: user.partnerWarrantyUnlockedByName }
       : {}),
     ...(user.createdById ? { createdById: user.createdById } : {}),
+    ...(user.zaloUserId ? { zaloUserId: user.zaloUserId } : {}),
+    ...(user.zaloNotifyEnabled === false ? { zaloNotifyEnabled: false } : {}),
   };
   return `${PARTNER_META_PREFIX}${JSON.stringify(payload)}`;
 }
@@ -74,6 +78,10 @@ export function decodePartnerMetaFromBoPhan(
               : undefined,
           createdById:
             typeof parsed.createdById === 'string' ? parsed.createdById : undefined,
+          zaloUserId:
+            typeof parsed.zaloUserId === 'string' ? parsed.zaloUserId : undefined,
+          zaloNotifyEnabled:
+            typeof parsed.zaloNotifyEnabled === 'boolean' ? parsed.zaloNotifyEnabled : undefined,
         },
       };
     } catch {

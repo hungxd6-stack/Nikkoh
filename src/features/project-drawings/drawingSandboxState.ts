@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
 import { insertThongBaoDirect } from '../../services/nikkohStore';
+import { dispatchZaloWorkNotification } from '../../services/notificationService';
 import type { RoleId } from '../../types/nikkoh';
 import {
   DRAWING_PIN_CREATOR_ROLES,
@@ -365,7 +366,7 @@ export async function notifyDrawingChangeToTeam(params: {
   targetRoles: RoleId[];
   entityId?: string;
 }): Promise<void> {
-  await insertThongBaoDirect({
+  const notif = {
     id: `notif-drw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title: params.title,
     message: params.message,
@@ -376,7 +377,9 @@ export async function notifyDrawingChangeToTeam(params: {
     targetEntityId: params.entityId,
     createdAt: new Date().toISOString(),
     read: false,
-  });
+  };
+  await insertThongBaoDirect(notif);
+  void dispatchZaloWorkNotification(notif, []);
 }
 
 function makeSvgDataUrl(svg: string): string {

@@ -44,6 +44,10 @@ export interface UserAccount {
   createdById?: string;
   createdAt: string;
   phone: string;
+  /** Zalo user id của nhân sự sau khi quan tâm Official Account, dùng để gửi tin cá nhân. */
+  zaloUserId?: string;
+  /** Mặc định bật. Tắt khi nhân sự không muốn nhận việc qua Zalo. */
+  zaloNotifyEnabled?: boolean;
   salary: number;
   onTimeRate: number;
   qaScore: number;
@@ -2361,6 +2365,8 @@ export interface AppNotification {
   pushedToDevice?: boolean;
   emailStatus?: 'SENT' | 'FALLBACK_LOGGED' | 'NOT_CONFIGURED';
   emailRecipients?: string[];
+  zaloStatus?: 'SENT' | 'PARTIAL' | 'FALLBACK_LOGGED' | 'NOT_CONFIGURED' | 'SKIPPED';
+  zaloDetail?: string;
 }
 
 export type NotificationItem = AppNotification;

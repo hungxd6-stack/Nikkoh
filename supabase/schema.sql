@@ -26,8 +26,13 @@ create table if not exists public.nhan_su (
   so_du_an_hoan_thanh integer not null default 0,
   nguoi_tao text not null default 'SYSTEM',
   ngay_tao text not null,
+  zalo_user_id text,
+  zalo_notify boolean not null default true,
   updated_at timestamptz not null default now()
 );
+
+alter table public.nhan_su add column if not exists zalo_user_id text;
+alter table public.nhan_su add column if not exists zalo_notify boolean not null default true;
 
 -- 2. Bảng DỰ ÁN (Thông tin dự án, phân luồng GĐDA / khong_can_gdda, team, vật tư, tiến độ, bảo hành)
 create table if not exists public.du_an (

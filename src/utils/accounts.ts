@@ -247,6 +247,8 @@ export function adminUpdateUserInfoInList(
     specialty?: string;
     salary?: number;
     personalTaxRate?: number;
+    zaloUserId?: string;
+    zaloNotifyEnabled?: boolean;
   }
 ): { ok: boolean; users: UserAccount[]; error?: string } {
   if (actor.role !== 'SUPER_ADMIN') {
@@ -307,6 +309,12 @@ export function adminUpdateUserInfoInList(
               updates.personalTaxRate !== undefined
                 ? Math.max(0, Math.min(35, Number(updates.personalTaxRate)))
                 : u.personalTaxRate,
+            zaloUserId:
+              updates.zaloUserId !== undefined ? updates.zaloUserId.trim() : u.zaloUserId,
+            zaloNotifyEnabled:
+              updates.zaloNotifyEnabled !== undefined
+                ? updates.zaloNotifyEnabled
+                : u.zaloNotifyEnabled,
           }
         : u
     ),

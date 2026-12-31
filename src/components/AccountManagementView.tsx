@@ -49,6 +49,8 @@ interface AccountManagementViewProps {
       specialty: string;
       salary: number;
       personalTaxRate: number;
+      zaloUserId?: string;
+      zaloNotifyEnabled?: boolean;
     }
   ) => { ok: boolean; error?: string };
   onAdminResetPassword: (userId: string, tempPassword: string) => { ok: boolean; error?: string };
@@ -112,6 +114,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const [editSpecialty, setEditSpecialty] = useState('');
   const [editSalary, setEditSalary] = useState(20_000_000);
   const [editTaxRate, setEditTaxRate] = useState(10);
+  const [editZaloUserId, setEditZaloUserId] = useState('');
+  const [editZaloNotifyEnabled, setEditZaloNotifyEnabled] = useState(true);
   const [editError, setEditError] = useState('');
 
   // Reset Password Modal
@@ -222,6 +226,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     setEditSpecialty(u.specialty);
     setEditSalary(u.salary);
     setEditTaxRate(u.personalTaxRate ?? 10);
+    setEditZaloUserId(u.zaloUserId ?? '');
+    setEditZaloNotifyEnabled(u.zaloNotifyEnabled !== false);
     setEditError('');
   };
 
@@ -238,6 +244,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       specialty: editSpecialty,
       salary: Number(editSalary),
       personalTaxRate: Number(editTaxRate),
+      zaloUserId: editZaloUserId,
+      zaloNotifyEnabled: editZaloNotifyEnabled,
     });
     if (!res.ok) {
       setEditError(res.error ?? 'Không thể cập nhật thông tin.');
@@ -1305,6 +1313,24 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   onChange={(e) => setEditTaxRate(Number(e.target.value))}
                   className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono-tabular"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Zalo user id</label>
+                <input
+                  type="text"
+                  value={editZaloUserId}
+                  onChange={(e) => setEditZaloUserId(e.target.value)}
+                  placeholder="Để trống nếu gửi theo SĐT và mẫu ZBS"
+                  className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+                <label className="mt-2 flex items-center gap-2 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={editZaloNotifyEnabled}
+                    onChange={(e) => setEditZaloNotifyEnabled(e.target.checked)}
+                  />
+                  Nhận việc qua Zalo
+                </label>
               </div>
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">Chuyên môn</label>

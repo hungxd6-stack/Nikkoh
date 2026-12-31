@@ -19,6 +19,7 @@ import {
   rememberWebhookTransactions,
   verifyCassoWebhookToken,
 } from './lib/cassoClient';
+import zaloNotifyHandler from './api/zalo-notify';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -396,6 +397,10 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Không lấy được sao kê Casso.',
       });
     }
+  });
+
+  app.all('/api/zalo-notify', (req, res) => {
+    void zaloNotifyHandler(req, res);
   });
 
   app.get('/api/casso-webhook', (_req, res) => {

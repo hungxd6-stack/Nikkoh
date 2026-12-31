@@ -13,6 +13,7 @@ import {
   UserAccount,
 } from '../../types/nikkoh';
 import { isSupabaseConfigured, supabase } from '../../lib/supabaseClient';
+import { dispatchZaloWorkNotification } from '../../services/notificationService';
 import {
   insertThongBaoDirect,
   updateDuAnDirect,
@@ -3477,6 +3478,7 @@ export async function persistConfirmedBankReceipts(params: {
         read: false,
       };
       await insertThongBaoDirect(notif);
+      void dispatchZaloWorkNotification(notif, []);
     }
   }
 

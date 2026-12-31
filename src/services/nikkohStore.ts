@@ -276,6 +276,8 @@ interface NhanSuRow {
   chu_ky_url?: string | null;
   signature_url?: string | null;
   avatar_url?: string | null;
+  zalo_user_id?: string | null;
+  zalo_notify?: boolean | null;
 }
 
 const STAFF_BANK_CACHE_KEY = 'nikkoh_staff_bank_cache';
@@ -364,6 +366,37 @@ function writeStaffAvatarCacheEntry(userId: string, avatarUrl: string | null): v
 }
 
 const STAFF_META_PREFIX = '__NIKKOH_STAFF__:';
+const STAFF_ZALO_CACHE_KEY = 'nikkoh_staff_zalo_cache';
+
+function readStaffZaloCache(): Record<string, { zaloUserId?: string; zaloNotifyEnabled?: boolean }> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(STAFF_ZALO_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeStaffZaloCacheEntry(
+  userId: string,
+  zaloUserId: string,
+  zaloNotifyEnabled: boolean
+): void {
+  if (typeof window === 'undefined' || !window.localStorage || !userId) return;
+  try {
+    const cache = readStaffZaloCache();
+    cache[userId] = {
+      zaloUserId: zaloUserId.trim(),
+      zaloNotifyEnabled,
+    };
+    window.localStorage.setItem(STAFF_ZALO_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function isPersistentAvatarUrl(url?: string | null): boolean {
   const clean = (url ?? '').trim();
@@ -379,10 +412,14 @@ function encodeBoPhanWithAvatar(u: UserAccount): string | null {
     return baseEncoded;
   }
   const cleanAvatar = isPersistentAvatarUrl(u.avatarUrl) ? u.avatarUrl!.trim() : undefined;
-  if (cleanAvatar) {
+  const zaloUserId = (u.zaloUserId ?? '').trim();
+  const zaloNotifyEnabled = u.zaloNotifyEnabled !== false;
+  if (cleanAvatar || zaloUserId || u.zaloNotifyEnabled === false) {
     return `${STAFF_META_PREFIX}${JSON.stringify({
       ...(u.subRoleLabel ? { subRoleLabel: u.subRoleLabel } : {}),
-      avatarUrl: cleanAvatar,
+      ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+      ...(zaloUserId ? { zaloUserId } : {}),
+      ...(u.zaloNotifyEnabled === false ? { zaloNotifyEnabled: false } : {}),
     })}`;
   }
   return baseEncoded;
@@ -392,12 +429,16 @@ function decodeBoPhanWithAvatar(raw?: string | null): {
   partnerMeta?: ReturnType<typeof decodePartnerMetaFromBoPhan>['partnerMeta'];
   subRoleLabel?: string;
   avatarUrl?: string;
+  zaloUserId?: string;
+  zaloNotifyEnabled?: boolean;
 } {
   if (raw && raw.startsWith(STAFF_META_PREFIX)) {
     try {
       const parsed = JSON.parse(raw.slice(STAFF_META_PREFIX.length)) as {
         subRoleLabel?: unknown;
         avatarUrl?: unknown;
+        zaloUserId?: unknown;
+        zaloNotifyEnabled?: unknown;
       };
       const subRoleLabel =
         typeof parsed.subRoleLabel === 'string' && parsed.subRoleLabel.trim()
@@ -407,7 +448,13 @@ function decodeBoPhanWithAvatar(raw?: string | null): {
         typeof parsed.avatarUrl === 'string' && isPersistentAvatarUrl(parsed.avatarUrl)
           ? parsed.avatarUrl.trim()
           : undefined;
-      return { subRoleLabel, avatarUrl };
+      const zaloUserId =
+        typeof parsed.zaloUserId === 'string' && parsed.zaloUserId.trim()
+          ? parsed.zaloUserId.trim()
+          : undefined;
+      const zaloNotifyEnabled =
+        typeof parsed.zaloNotifyEnabled === 'boolean' ? parsed.zaloNotifyEnabled : undefined;
+      return { subRoleLabel, avatarUrl, zaloUserId, zaloNotifyEnabled };
     } catch {
       return {};
     }
@@ -490,6 +537,17 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
       readStaffSignatureCache()[r.id] ||
       undefined,
     avatarUrl: resolvedAvatarUrl,
+    zaloUserId:
+      decoded.zaloUserId ||
+      decoded.partnerMeta?.zaloUserId ||
+      readStaffZaloCache()[r.id]?.zaloUserId ||
+      (typeof r.zalo_user_id === 'string' && r.zalo_user_id.trim()) ||
+      undefined,
+    zaloNotifyEnabled:
+      decoded.zaloNotifyEnabled ??
+      decoded.partnerMeta?.zaloNotifyEnabled ??
+      readStaffZaloCache()[r.id]?.zaloNotifyEnabled ??
+      (typeof r.zalo_notify === 'boolean' ? r.zalo_notify : true),
   };
 }
 
@@ -2315,10 +2373,43 @@ async function deleteRowsById(table: string, ids: string[]): Promise<void> {
   await supabase.from(table).delete().in('id', ids);
 }
 
+export async function fetchUsersForZaloNotify(): Promise<UserAccount[]> {
+  if (!isSupabaseConfigured || !supabase) {
+    return createProductionSeedState().users.map((user) => {
+      const cached = readStaffZaloCache()[user.id];
+      if (!cached) return user;
+      return {
+        ...user,
+        zaloUserId: cached.zaloUserId || user.zaloUserId,
+        zaloNotifyEnabled: cached.zaloNotifyEnabled ?? user.zaloNotifyEnabled ?? true,
+      };
+    });
+  }
+
+  try {
+    const { data, error } = await supabase.from(SUPABASE_TABLES.nhanSu).select('*');
+    if (error || !Array.isArray(data)) return [];
+    return (data as NhanSuRow[]).map(fromNhanSuRow);
+  } catch {
+    return [];
+  }
+}
+
 export async function hydrateNikkohState(): Promise<NikkohAppState> {
   const seed = createProductionSeedState();
   if (!isSupabaseConfigured || !supabase) {
-    return seed;
+    return {
+      ...seed,
+      users: seed.users.map((user) => {
+        const cached = readStaffZaloCache()[user.id];
+        if (!cached) return user;
+        return {
+          ...user,
+          zaloUserId: cached.zaloUserId || user.zaloUserId,
+          zaloNotifyEnabled: cached.zaloNotifyEnabled ?? user.zaloNotifyEnabled ?? true,
+        };
+      }),
+    };
   }
 
   try {

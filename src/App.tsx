@@ -24,6 +24,7 @@ import {
   SearchCheck,
   Users,
   X,
+  Bell,
 } from 'lucide-react';
 import {
   AcceptanceRecord,
@@ -378,6 +379,8 @@ import {
   enrichNotificationNavigationMetadata,
   NotificationDeepLinkRequest,
   resolveNotificationNavigationTarget,
+  normalizeNotificationTargetTab,
+  normalizeNotificationTargetSubTab,
 } from './utils/notificationNavigation';
 import {
   buildDeepLinkFromRoleAction,
@@ -395,6 +398,7 @@ import {
   HudCrossProjectQueue,
   HudTasksMailPopupShell,
   HudTopLeftBar,
+  HudTopRightBar,
 } from './components/GameHudShell';
 import { ProjectListView } from './components/ProjectListView';
 import {
@@ -443,6 +447,9 @@ import {
 } from './utils/documentApprovals';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { RealtimeNotificationToast } from './components/RealtimeNotificationToast';
+import { ZaloNotifyPanel } from './components/ZaloNotifyPanel';
+import { parseZaloWorkLink } from './utils/zaloNotify';
+import { writeStaffZaloCacheEntry } from './services/nikkohStore';
 import {
   clearDirectoryPartnerHighlights,
   countPartnerEditedFields,
@@ -862,6 +869,8 @@ export default function App() {
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [showMySignatureModal, setShowMySignatureModal] = useState(false);
+  const [showZaloNotifyPanel, setShowZaloNotifyPanel] = useState(false);
+  const zaloDeepLinkHandledRef = useRef(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
   const [isRefreshingHud, setIsRefreshingHud] = useState(false);
@@ -1833,6 +1842,8 @@ export default function App() {
       specialty: string;
       salary: number;
       personalTaxRate: number;
+      zaloUserId?: string;
+      zaloNotifyEnabled?: boolean;
     }
   ): { ok: boolean; error?: string } => {
     if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
@@ -1840,10 +1851,30 @@ export default function App() {
     if (!res.ok) return { ok: false, error: res.error };
     const updatedUser = res.users.find((u) => u.id === userId);
     if (updatedUser) {
+      writeStaffZaloCacheEntry(
+        updatedUser.id,
+        updatedUser.zaloUserId ?? '',
+        updatedUser.zaloNotifyEnabled !== false
+      );
       void updateNhanSuDirect(updatedUser);
     }
     updateState((prev) => ({ ...prev, users: res.users }));
     return { ok: true };
+  };
+
+  const handleSaveOwnZalo = (zaloUserId: string, zaloNotifyEnabled: boolean) => {
+    if (!currentUser) return;
+    writeStaffZaloCacheEntry(currentUser.id, zaloUserId, zaloNotifyEnabled);
+    const nextUser: UserAccount = {
+      ...currentUser,
+      zaloUserId: zaloUserId.trim() || undefined,
+      zaloNotifyEnabled,
+    };
+    void updateNhanSuDirect(nextUser);
+    updateState((prev) => ({
+      ...prev,
+      users: prev.users.map((user) => (user.id === currentUser.id ? nextUser : user)),
+    }));
   };
 
   const handleAdminResetPassword = (
@@ -11215,6 +11246,34 @@ export default function App() {
     }));
   };
 
+  useEffect(() => {
+    if (!currentUser || isHydrating || zaloDeepLinkHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+    const parsed = parseZaloWorkLink(window.location.search);
+    if (!parsed) return;
+    zaloDeepLinkHandledRef.current = true;
+    const notif = state.notifications.find((item) => item.id === parsed.notificationId);
+    const projectId = parsed.projectId || notif?.projectId;
+    if (!projectId) return;
+    const project = state.projects.find((item) => item.id === projectId);
+    if (!project || !canViewProject(project, currentUser)) return;
+    const targetTab =
+      normalizeNotificationTargetTab(parsed.targetTab || notif?.targetTab) || 'overview';
+    setSelectedProjectId(projectId);
+    setWorkspaceInitialTab(targetTab as DetailTab);
+    setNotificationDeepLink({
+      nonce: Date.now(),
+      projectId,
+      targetTab,
+      targetEntityId: parsed.targetEntityId || notif?.targetEntityId,
+      targetSubTab: normalizeNotificationTargetSubTab(parsed.targetSubTab || notif?.targetSubTab),
+      actionKind: parsed.targetEntityId || notif?.targetEntityId ? 'OPEN_PO_WORKSPACE' : 'TAB_ONLY',
+    });
+    if (notif && !notif.read) handleMarkNotificationRead(notif.id);
+    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, [currentUser, isHydrating, state.notifications, state.projects]);
+
   if (isHydrating) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 gap-4">
@@ -11935,6 +11994,18 @@ export default function App() {
                       <PenTool className="w-4 h-4 text-indigo-600" />
                       <span>Chữ ký số cá nhân</span>
                     </button>
+                    <button
+                      type="button"
+                      data-testid="account-menu-zalo-btn"
+                      onClick={() => {
+                        setMobileAccountMenuOpen(false);
+                        setShowZaloNotifyPanel(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-slate-100 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <Bell className="w-4 h-4 text-blue-600" />
+                      <span>Thông báo Zalo</span>
+                    </button>
                     <div className="h-px bg-slate-200 my-1" />
                     <button
                       type="button"
@@ -11950,6 +12021,33 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1.5 md:gap-2.5 w-full sm:w-auto">
+              <HudTopRightBar
+                currentUser={currentUser}
+                notifications={state.notifications}
+                companyLogoUrl={state.companyLogoUrl}
+                pendingApprovalsCount={pendingApprovalsCount}
+                isAccountsActive={activeGlobalPopup === 'accounts'}
+                onOpenAccountsPopup={() => handleOpenGlobalPopup('accounts')}
+                onMarkNotificationRead={handleMarkNotificationRead}
+                onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+                onCleanDuplicateNotifications={handleCleanDuplicateNotifications}
+                onSelectProjectFromNotification={(projectId) => setSelectedProjectId(projectId)}
+                onSelectNotification={(notif) => {
+                  if (!notif.read) handleMarkNotificationRead(notif.id);
+                  if (!notif.projectId) return;
+                  const found =
+                    latestProjectsByIdRef.current[notif.projectId] ??
+                    state.projects.find((p) => p.id === notif.projectId);
+                  if (!found || !canViewProject(found, currentUser)) return;
+                  const resolved = resolveNotificationNavigationTarget(notif, found);
+                  openProjectById(found.id, {
+                    initialTab: resolved.targetTab as DetailTab,
+                    deepLink: { nonce: Date.now(), ...resolved },
+                  });
+                }}
+                onOpenZaloSettings={() => setShowZaloNotifyPanel(true)}
+                inline
+              />
               {renderDirectorRoleSwitcher(false)}
               {canOpenClientContractHubAction && (
                 <button
@@ -13111,6 +13209,14 @@ export default function App() {
             onKt02AddInstallment={handleKt02AddInstallment}
           />
         )}
+
+      {showZaloNotifyPanel && (
+        <ZaloNotifyPanel
+          currentUser={currentUser}
+          onClose={() => setShowZaloNotifyPanel(false)}
+          onSaveOwnZalo={handleSaveOwnZalo}
+        />
+      )}
 
       {/* Mandatory First-Login Password Change Pop-up (Internal Staff Only — never force Client PIN change) */}
       {currentUser.isFirstLogin && !isExternalPartner(currentUser) && (
