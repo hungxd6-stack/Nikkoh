@@ -39,6 +39,12 @@ import {
   type VendorDossierModel,
 } from './VendorDossierWorkspace';
 import type { InlineAddendumUpsertPayload } from '../../utils/poInlineAddendums';
+import {
+  buildPoWorkbookSheets,
+  findPoWorkbookSheet,
+  sheetsForVendor,
+  type PoWorkbookSheet,
+} from '../../utils/poWorkbookSheets';
 
 import type { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
 
@@ -157,6 +163,11 @@ export interface PurchasingFlatBoardProps {
     rootPoId: string,
     payload: InlineAddendumUpsertPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  focusPoId?: string | null;
+  focusPaymentRequestId?: string | null;
+  focusInstallmentId?: string | null;
+  focusPreferDntt?: boolean;
+  focusNonce?: number;
   onCreateAdHocPaymentRequest?: (
     projectId: string,
     poId: string,
@@ -323,14 +334,21 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
   onUpdateLinkedContract,
   onCompleteLinkedContract,
   onUpsertInlineAddendum,
+  focusPoId = null,
+  focusPaymentRequestId = null,
+  focusInstallmentId = null,
+  focusPreferDntt = false,
+  focusNonce = 0,
 }) => {
   const isStaffPurchasingMode = !isExecutiveMode && !isReadOnlyBoard;
-  const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>(
-    isReadOnlyBoard ? 'ALL' : 'MY_TASKS'
-  );
+  const [filterMode, setFilterMode] = useState<PurchasingBoardFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
+  const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
+  const [docSheetKind, setDocSheetKind] = useState<
+    'CONTRACT' | 'ADDENDUM' | 'PXK' | 'RECEIPT' | 'ACCEPTANCE' | null
+  >(null);
   const [dragOverPoId, setDragOverPoId] = useState<string | null>(null);
   const [uploadingPoId, setUploadingPoId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -949,10 +967,117 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
     });
   }, [flatRows, filterMode, searchQuery, isExecutiveMode]);
 
-  const selectedRow =
-    visibleRows.find((row) => row.rowKey === selectedRowKey) ?? visibleRows[0] ?? null;
+  const workbookSheets = useMemo(() => buildPoWorkbookSheets(project), [project]);
 
-  const selectedDossier: VendorDossierModel | null = selectedRow
+  const visibleSheets = useMemo(() => {
+    const q = normalizeVendorGroupKey(searchQuery);
+    return workbookSheets.filter((sheet) => {
+      if (filterMode === 'DUE_OR_MISSING_DOCS' && sheet.cancelled) return false;
+      if (!q) return true;
+      return normalizeVendorGroupKey(sheet.searchText).includes(q);
+    });
+  }, [workbookSheets, searchQuery, filterMode]);
+
+  const selectedSheet = selectedRowKey && !selectedSheetId
+    ? null
+    : visibleSheets.find((sheet) => sheet.id === selectedSheetId) ??
+      workbookSheets.find((sheet) => sheet.id === selectedSheetId) ??
+      visibleSheets[0] ??
+      null;
+
+  const selectedVendorSheets = selectedSheet
+    ? sheetsForVendor(workbookSheets, selectedSheet.vendorKey)
+    : [];
+
+  const selectedPoMember = useMemo(() => {
+    if (!selectedSheet) return null;
+    for (const row of flatRows) {
+      const member = row.members.find((item) => item.po.id === selectedSheet.poId);
+      if (member) return { row, member };
+    }
+    return null;
+  }, [flatRows, selectedSheet]);
+
+  const selectedRow =
+    selectedPoMember?.row ??
+    visibleRows.find((row) => row.rowKey === selectedRowKey) ??
+    null;
+
+  useEffect(() => {
+    if (!focusNonce && !focusPoId && !focusPaymentRequestId) return;
+    const focused = findPoWorkbookSheet(workbookSheets, {
+      poId: focusPoId,
+      paymentRequestId: focusPaymentRequestId,
+      installmentId: focusInstallmentId,
+      preferDntt: focusPreferDntt,
+    });
+    if (!focused) return;
+    setFilterMode('ALL');
+    setSearchQuery('');
+    setSelectedSheetId(focused.id);
+    setDocSheetKind(null);
+  }, [
+    focusNonce,
+    focusPoId,
+    focusPaymentRequestId,
+    focusInstallmentId,
+    focusPreferDntt,
+    workbookSheets,
+  ]);
+
+  const excelSheets = selectedSheet
+    ? [
+        ...selectedVendorSheets.map((sheet) => ({ id: sheet.id, label: sheet.label })),
+        { id: `doc:${selectedSheet.poId}:CONTRACT`, label: `${selectedSheet.label.split(' · ')[0]} · Hợp đồng` },
+        { id: `doc:${selectedSheet.poId}:ADDENDUM`, label: `${selectedSheet.label.split(' · ')[0]} · Phụ lục` },
+        { id: `doc:${selectedSheet.poId}:PXK`, label: `${selectedSheet.label.split(' · ')[0]} · PXK` },
+        { id: `doc:${selectedSheet.poId}:RECEIPT`, label: `${selectedSheet.label.split(' · ')[0]} · Biên lai` },
+        { id: `doc:${selectedSheet.poId}:ACCEPTANCE`, label: `${selectedSheet.label.split(' · ')[0]} · Nghiệm thu` },
+      ]
+    : [];
+
+  const activeExcelSheetId = docSheetKind
+    ? `doc:${selectedSheet?.poId}:${docSheetKind}`
+    : selectedSheet?.id;
+
+  const selectedCancelledPo =
+    !selectedPoMember && selectedSheet
+      ? (project.purchaseOrders ?? []).find((po) => po.id === selectedSheet.poId) ?? null
+      : null;
+
+  const selectedDossier: VendorDossierModel | null = selectedPoMember
+    ? {
+        rowKey: `${selectedPoMember.row.rowKey}:${selectedSheet?.id || selectedPoMember.member.po.id}`,
+        vendorName: selectedPoMember.member.po.partnerName || selectedPoMember.row.vendorName,
+        scopeSummary: selectedPoMember.member.po.workScope || selectedPoMember.row.scopeSummary,
+        custody: selectedPoMember.member.custody,
+        grossTotal: selectedPoMember.member.grossTotal,
+        paidAmount: selectedPoMember.member.paidAmount,
+        remainingAmount: selectedPoMember.member.remainingAmount,
+        po: selectedPoMember.member.po,
+        docs: selectedPoMember.member.docs,
+        needsMyAction: selectedPoMember.member.needsAction,
+        missingRequiredDocs: selectedPoMember.member.missingRequiredDocs,
+        missingDocLabels: selectedPoMember.member.missingDocLabels,
+        deliveryStatus: selectedPoMember.member.deliveryStatus,
+        waitingLabel: selectedPoMember.member.waitingLabel,
+        nextActionLabel: selectedPoMember.member.nextActionLabel,
+      }
+    : selectedCancelledPo
+    ? {
+        rowKey: `cancelled:${selectedCancelledPo.id}:${selectedSheet?.id || ''}`,
+        vendorName: selectedCancelledPo.partnerName || 'Nhà cung cấp',
+        scopeSummary: selectedCancelledPo.workScope || selectedCancelledPo.poNumber,
+        custody: resolvePoWorkflowCustody(selectedCancelledPo, project),
+        grossTotal: Math.round(
+          (selectedCancelledPo.preTaxAmount || 0) * (1 + (selectedCancelledPo.vatPercent || 0) / 100)
+        ),
+        paidAmount: 0,
+        remainingAmount: 0,
+        po: selectedCancelledPo,
+        docs: { HD: [], PLHD: [], NT: [], TL: [], PXK: [] },
+      }
+    : selectedRow
     ? {
         rowKey: selectedRow.rowKey,
         vendorName: selectedRow.vendorName,
@@ -1449,7 +1574,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Tất cả gói thầu ({filterCounts.all})
+            Tất cả sheet ({workbookSheets.length})
           </button>
           <button
             type="button"
@@ -1476,7 +1601,7 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm mã PO, nhà cung cấp..."
+              placeholder="Tìm PO-08, ĐNTT, nhà cung cấp..."
               className="w-full min-h-[40px] pl-8 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:border-slate-900"
             />
           </div>
@@ -1540,9 +1665,9 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
         </div>
       )}
 
-      {/* THANH VENDOR + TỜ HỒ SƠ: PC chia đôi PO và ĐNTT, điện thoại xem từng tờ */}
+      {/* BẢNG PO / ĐNTT + SHEET EXCEL */}
       <div className="rounded-xl border border-slate-300 bg-white overflow-hidden min-h-[70vh]">
-        {visibleRows.length === 0 ? (
+        {visibleSheets.length === 0 && visibleRows.filter((row) => row.kind !== 'VENDOR_GROUP').length === 0 ? (
           <div className="p-10 text-center space-y-2.5">
             <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
             <p className="text-sm font-bold text-slate-900">
@@ -1550,63 +1675,78 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                 ? isExecutiveMode
                   ? 'Không còn gói thầu PO nào chờ Giám đốc phê duyệt.'
                   : 'Bạn đã xử lý xong toàn bộ gói thầu chờ Purchasing.'
-                : 'Không có gói thầu nào khớp bộ lọc hiện tại.'}
+                : 'Không có PO hoặc ĐNTT nào khớp bộ lọc hiện tại.'}
             </p>
-            {filterMode !== 'ALL' && flatRows.length > 0 && (
+            {filterMode !== 'ALL' && workbookSheets.length > 0 && (
               <button
                 type="button"
                 onClick={() => setFilterMode('ALL')}
                 className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-bold text-slate-800 cursor-pointer"
               >
-                Xem tất cả {flatRows.length} gói thầu
+                Xem tất cả {workbookSheets.length} sheet
               </button>
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)] min-h-[70vh]">
-            <div className="border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50 max-h-[220px] md:max-h-[calc(100vh-12rem)] overflow-auto">
-              <div className="flex md:flex-col gap-1 p-2 overflow-x-auto md:overflow-x-visible">
-                {visibleRows.map((row) => {
-                  const active = (selectedRowKey ?? visibleRows[0]?.rowKey) === row.rowKey;
-                  return (
-                    <button
-                      key={row.rowKey}
-                      type="button"
-                      data-testid={`vendor-rail-${row.rowKey}`}
-                      onClick={() => setSelectedRowKey(row.rowKey)}
-                      className={`min-w-[180px] md:min-w-0 text-left rounded-lg px-3 py-2 cursor-pointer border ${
-                        active
-                          ? row.deliveryStatus === 'OVERDUE'
-                            ? 'bg-rose-700 text-white border-rose-700'
-                            : row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON'
-                            ? 'bg-amber-500 text-slate-950 border-amber-500'
-                            : 'bg-slate-900 text-white border-slate-900'
-                          : row.deliveryStatus === 'OVERDUE'
-                          ? 'bg-rose-50 text-rose-950 border-rose-400'
-                          : row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON'
-                          ? 'bg-amber-50 text-amber-950 border-amber-400'
-                          : 'bg-white text-slate-800 border-slate-200'
-                      }`}
-                    >
-                      <span className="block text-sm font-extrabold break-words">{row.vendorName}</span>
-                      <span className={`block text-xs mt-0.5 break-words ${active && row.deliveryStatus !== 'OVERDUE' && !(row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'SOON') ? 'text-slate-200' : 'opacity-90'}`}>
-                        {row.custody.currentHolderRoleLabel || '—'} · {row.custody.currentStageLabel}
-                      </span>
-                      {(row.needsMyAction || row.missingRequiredDocs || row.deliveryStatus === 'OVERDUE' || row.deliveryStatus === 'SOON') && (
-                        <span className="block text-[11px] font-extrabold mt-1">
-                          {row.deliveryStatus === 'OVERDUE'
-                            ? 'Trễ giao'
-                            : row.deliveryStatus === 'SOON'
-                            ? 'Sắp đến hạn'
-                            : row.missingRequiredDocs
-                            ? row.missingDocLabels.join(' · ') || 'Thiếu hồ sơ'
-                            : row.nextActionLabel || 'Cần xử lý'}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="flex flex-col min-h-[70vh]">
+            <div className="overflow-auto max-h-[280px] border-b border-slate-200">
+              <table data-testid="po-workbook-table" className="w-full text-sm">
+                <thead className="bg-slate-100 text-left text-xs uppercase tracking-wide text-slate-600 sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2 font-extrabold">Sheet</th>
+                    <th className="px-3 py-2 font-extrabold">Nhà cung cấp</th>
+                    <th className="px-3 py-2 font-extrabold">Nội dung</th>
+                    <th className="px-3 py-2 font-extrabold text-right">Giá trị</th>
+                    <th className="px-3 py-2 font-extrabold">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleRows
+                    .filter((row) => row.kind !== 'VENDOR_GROUP')
+                    .map((row) => (
+                      <tr
+                        key={row.rowKey}
+                        className={`cursor-pointer border-t border-slate-200 ${
+                          selectedRowKey === row.rowKey && !selectedSheet ? 'bg-amber-50' : 'hover:bg-slate-50'
+                        }`}
+                        onClick={() => {
+                          setSelectedRowKey(row.rowKey);
+                          setSelectedSheetId(null);
+                          setDocSheetKind(null);
+                        }}
+                      >
+                        <td className="px-3 py-2 font-extrabold text-slate-900">{row.codeSummary}</td>
+                        <td className="px-3 py-2">{row.vendorName}</td>
+                        <td className="px-3 py-2">{row.scopeSummary}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatVND(row.grossTotal)}</td>
+                        <td className="px-3 py-2">{row.custody.currentStageLabel}</td>
+                      </tr>
+                    ))}
+                  {visibleSheets.map((sheet) => {
+                    const active = !docSheetKind && selectedSheet?.id === sheet.id;
+                    return (
+                      <tr
+                        key={sheet.id}
+                        data-testid={`po-workbook-row-${sheet.id}`}
+                        className={`cursor-pointer border-t border-slate-200 ${
+                          active ? 'bg-slate-900 text-white' : sheet.cancelled ? 'bg-slate-50 text-slate-500' : 'hover:bg-slate-50'
+                        }`}
+                        onClick={() => {
+                          setSelectedSheetId(sheet.id);
+                          setSelectedRowKey(null);
+                          setDocSheetKind(null);
+                        }}
+                      >
+                        <td className="px-3 py-2 font-extrabold whitespace-nowrap">{sheet.label}</td>
+                        <td className="px-3 py-2">{sheet.vendorName}</td>
+                        <td className="px-3 py-2">{sheet.workScope || sheet.poNumber}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatVND(sheet.amount)}</td>
+                        <td className="px-3 py-2">{sheet.statusLabel}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
             <div className="p-2 md:p-3 min-w-0 bg-slate-50 min-h-[70vh]">
               {selectedDossier && (
@@ -1696,6 +1836,35 @@ export const PurchasingFlatBoard: React.FC<PurchasingFlatBoardProps> = ({
                     if (slot === 'NT') return handleUploadPoDocs(po, files, 'ACCEPTANCE');
                     return handleUploadPoDocs(po, files, 'LIQUIDATION_OTHER');
                   }}
+                  excelSheets={selectedSheet ? excelSheets : undefined}
+                  activeExcelSheetId={activeExcelSheetId}
+                  onSelectExcelSheet={(sheetId) => {
+                    if (sheetId.startsWith('doc:')) {
+                      const kind = sheetId.split(':')[2] as
+                        | 'CONTRACT'
+                        | 'ADDENDUM'
+                        | 'PXK'
+                        | 'RECEIPT'
+                        | 'ACCEPTANCE';
+                      setDocSheetKind(kind);
+                      return;
+                    }
+                    setDocSheetKind(null);
+                    setSelectedSheetId(sheetId);
+                    setSelectedRowKey(null);
+                  }}
+                  excelView={
+                    selectedSheet
+                      ? docSheetKind
+                        ? docSheetKind
+                        : selectedSheet.kind === 'DNTT'
+                        ? 'DNTT'
+                        : 'PO'
+                      : undefined
+                  }
+                  activePaymentRequestId={
+                    selectedSheet?.kind === 'DNTT' ? selectedSheet.paymentRequestId ?? null : null
+                  }
                   onCreatePo={
                     isStaffPurchasingMode
                       ? () => {

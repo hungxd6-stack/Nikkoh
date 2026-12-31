@@ -16,6 +16,10 @@ import {
   needsFormalContract,
   suggestAcceptanceCriteria,
   suggestContractNumber,
+  buildBankTransferMemo,
+  resolvePoBankCode,
+  suggestInstallmentBankCode,
+  suggestPoBankCode,
   suggestPoNumber,
   syncPurchaseOrderToKt02,
   updateLinkedContract,
@@ -139,6 +143,26 @@ test('suggestPoNumber and suggestContractNumber follow Nikkoh conventions', () =
   assert.equal(
     suggestPoNumber('2025-06-10', 'RMIT', 'TAV', [], '00'),
     '2025.06.10. NK - RMIT - TAV - 00'
+  );
+  assert.equal(suggestPoBankCode('NK-2026-969', 'DIEN', '2026.12.03. NK - NK-2026-969 - DIEN - 03'), 'NK969-DIEN-03');
+  assert.equal(
+    suggestInstallmentBankCode('NK969-DIEN-03', 1),
+    'NK969-DIEN-03-D01'
+  );
+  assert.equal(
+    buildBankTransferMemo({
+      poBankCode: 'NK969-DIEN-03',
+      installmentOrder: 1,
+      partnerName: 'Perfect Home',
+    }),
+    'NK969-DIEN-03-D01 TT Perfect Home'
+  );
+  assert.equal(
+    resolvePoBankCode({
+      poNumber: '2026.12.03. NK - NK-2026-969 - DIEN - 03',
+      partnerCode: 'DIEN',
+    }),
+    'NK969-DIEN-03'
   );
   assert.equal(
     suggestContractNumber('2025-06-10', 'SUBCONTRACTOR', 'TAV', 1),

@@ -6,6 +6,12 @@ import type {
 import { calculateClientPaymentSchedule, getClientPaymentStageLabel } from './clientPayments';
 import { computeKt02RowMetrics } from './kt02';
 import {
+  normalizeBankPaymentCode,
+  resolvePoBankCode,
+  suggestInstallmentBankCode,
+} from './purchaseOrders';
+import { shouldCollapseSplitDnttForFullBankPayment } from './paymentRequests';
+import {
   asNumber,
   asString,
   normalizeBankReference,
@@ -159,6 +165,39 @@ function haystackOf(tx: BankStatementTransaction): string {
   );
 }
 
+function findPoByBankPaymentCode(
+  tx: BankStatementTransaction,
+  projects: Project[]
+): { project: Project; poId: string; installmentOrder?: number } | undefined {
+  const hay = normalizeBankPaymentCode(`${tx.description} ${tx.reference}`);
+  if (hay.length < 6) return undefined;
+  const candidates: Array<{
+    project: Project;
+    poId: string;
+    poCode: string;
+    installmentOrder?: number;
+  }> = [];
+  for (const project of projects) {
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      const poCode = normalizeBankPaymentCode(resolvePoBankCode(po, project.code));
+      if (poCode.length < 6 || !hay.includes(poCode)) continue;
+      const inst = hay.match(new RegExp(`${poCode}D(\\d{2})`));
+      candidates.push({
+        project,
+        poId: po.id,
+        poCode,
+        installmentOrder: inst ? Number(inst[1]) : undefined,
+      });
+    }
+  }
+  candidates.sort((a, b) => b.poCode.length - a.poCode.length);
+  const best = candidates[0];
+  return best
+    ? { project: best.project, poId: best.poId, installmentOrder: best.installmentOrder }
+    : undefined;
+}
+
 function findProjectByText(tx: BankStatementTransaction, projects: Project[]): Project | undefined {
   const hay = haystackOf(tx);
   const byCode = projects.find((p) => {
@@ -227,7 +266,8 @@ export function matchBankTransaction(
     };
   }
 
-  const hinted = findProjectByText(tx, projects);
+  const bankCodeHit = tx.direction === 'OUT' ? findPoByBankPaymentCode(tx, projects) : undefined;
+  const hinted = bankCodeHit?.project ?? findProjectByText(tx, projects);
 
   if (tx.direction === 'IN') {
     const candidates = hinted ? [hinted] : projects;
@@ -287,8 +327,74 @@ export function matchBankTransaction(
 
   const outProjects = hinted ? [hinted, ...projects.filter((p) => p.id !== hinted.id)] : projects;
 
+  if (bankCodeHit) {
+    const unpaidForPo = (bankCodeHit.project.paymentRequests ?? []).filter(
+      (pr) => pr.status !== 'PAID' && pr.poId === bankCodeHit.poId
+    );
+    const matchedPo = (bankCodeHit.project.purchaseOrders ?? []).find((po) => po.id === bankCodeHit.poId);
+    const fullPoHit =
+      matchedPo && shouldCollapseSplitDnttForFullBankPayment(matchedPo, tx.amount)
+        ? unpaidForPo[0]
+        : undefined;
+    const installmentHit = bankCodeHit.installmentOrder
+      ? unpaidForPo.find((pr) => pr.installmentOrder === bankCodeHit.installmentOrder)
+      : undefined;
+    const amountHit = unpaidForPo.find((pr) =>
+      amountClose(tx.amount, Math.round(pr.actualPaymentAmount || pr.requestedAmount || 0))
+    );
+    const chosen = fullPoHit || installmentHit || amountHit || unpaidForPo[0];
+    if (chosen) {
+      return {
+        kind: 'DNTT_OUT',
+        projectId: bankCodeHit.project.id,
+        projectCode: bankCodeHit.project.code,
+        projectName: bankCodeHit.project.name,
+        paymentRequestId: chosen.id,
+        label: `${bankCodeHit.project.code} · ${suggestInstallmentBankCode(
+          resolvePoBankCode(
+            (bankCodeHit.project.purchaseOrders ?? []).find((po) => po.id === bankCodeHit.poId)!,
+            bankCodeHit.project.code
+          ),
+          chosen.installmentOrder || 1
+        )}`,
+        reason: `Khớp mã chuyển khoản trên sao kê với PO ${chosen.poNumberDisplay || bankCodeHit.poId}.`,
+      };
+    }
+  }
+
   for (const project of outProjects) {
-    const unpaidRequests = (project.paymentRequests ?? []).filter((pr) => pr.status !== 'PAID');
+    for (const po of project.purchaseOrders ?? []) {
+      if (!shouldCollapseSplitDnttForFullBankPayment(po, tx.amount)) continue;
+      const unpaidForPo = (project.paymentRequests ?? []).filter(
+        (pr) => pr.poId === po.id && pr.status !== 'PAID'
+      );
+      const unpaidSum = unpaidForPo.reduce(
+        (sum, pr) => sum + Math.round(pr.actualPaymentAmount || pr.requestedAmount || 0),
+        0
+      );
+      if (unpaidForPo.length < 2 || unpaidSum !== Math.round(tx.amount)) continue;
+      const partner = stripDiacritics(po.partnerName || '');
+      const nameHit = partner.length >= 4 && haystackOf(tx).includes(partner);
+      if (hinted && hinted.id !== project.id && !nameHit) continue;
+      return {
+        kind: 'DNTT_OUT',
+        projectId: project.id,
+        projectCode: project.code,
+        projectName: project.name,
+        paymentRequestId: unpaidForPo[0].id,
+        label: `${project.code} · ${resolvePoBankCode(po, project.code)}`,
+        reason: `Biên lai ${Math.round(tx.amount).toLocaleString('vi-VN')} đ bằng tổng PO ${po.poNumber}. App gộp các ĐNTT tách đợt thành một lần thanh toán.`,
+      };
+    }
+  }
+
+  for (const project of outProjects) {
+    const cancelledPoIds = new Set(
+      (project.purchaseOrders ?? []).filter((po) => po.status === 'CANCELLED').map((po) => po.id)
+    );
+    const unpaidRequests = (project.paymentRequests ?? []).filter(
+      (pr) => pr.status !== 'PAID' && !cancelledPoIds.has(pr.poId)
+    );
     const rankedRequests = [
       ...unpaidRequests.filter((pr) => pr.status === 'APPROVED_WAITING_PAYMENT'),
       ...unpaidRequests.filter((pr) => pr.status !== 'APPROVED_WAITING_PAYMENT'),

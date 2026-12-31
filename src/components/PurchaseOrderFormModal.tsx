@@ -45,6 +45,9 @@ import {
   syncLaborUnitPriceAndNet,
   suggestContractNumber,
   suggestPartnerCode,
+  resolvePoBankCode,
+  suggestInstallmentBankCode,
+  suggestPoBankCode,
   suggestPoNumber,
   UpsertPurchaseOrderPayload,
   validateLaborPoFields,
@@ -893,6 +896,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     );
   }, [editingPo, poDate, project.code, partnerCode, existingPos, poSeqOverride]);
 
+  const computedBankPaymentCode = useMemo(() => {
+    if (editingPo) return resolvePoBankCode(editingPo, project.code);
+    return suggestPoBankCode(project.code, partnerCode, computedPoNumber);
+  }, [editingPo, project.code, partnerCode, computedPoNumber]);
+
   const laborSummary = useMemo(() => {
     if (partnerType !== 'LABOR') return null;
     return calculateLaborNetToGross(laborRows);
@@ -1418,6 +1426,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const buildPayload = (): UpsertPurchaseOrderPayload => ({
     id: editingPo?.id,
     poNumber: computedPoNumber,
+    projectCode: project.code,
+    bankPaymentCode: computedBankPaymentCode,
     poDate,
     partnerType,
     partnerCode: partnerCode.trim().toUpperCase(),
@@ -2033,6 +2043,32 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   )}
                 >
                   {formatPoDisplayNumber(computedPoNumber, editingPo?.revision ?? 0)}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Mã chuyển khoản
+                </label>
+                <div
+                  data-testid="po-bank-payment-code"
+                  className="px-3 py-2 rounded-lg border border-sky-300 bg-sky-50 font-mono-tabular font-bold text-sky-950"
+                >
+                  {computedBankPaymentCode}
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nội dung CK đợt 1
+                </label>
+                <div
+                  data-testid="po-bank-transfer-memo"
+                  className="px-3 py-2 rounded-lg border border-sky-300 bg-sky-50 font-mono-tabular font-semibold text-sky-950 truncate"
+                  title={`${suggestInstallmentBankCode(computedBankPaymentCode, 1)} TT`}
+                >
+                  {suggestInstallmentBankCode(computedBankPaymentCode, 1)} TT
                 </div>
               </div>
             </div>

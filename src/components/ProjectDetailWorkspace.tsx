@@ -3359,15 +3359,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onUpdateBonusShares={onUpdateBonusShares}
           onOpenBonusPopup={() => setShowBonusPopup(true)}
           onOpenPoWorkspaceModal={(opts) => {
-            const foundPo = (project.purchaseOrders ?? []).find((p) => p.id === opts.poId);
-            setExpenseWorkspaceTarget({
-              sessionId: Date.now(),
-              poId: opts.poId,
-              initialTab:
-                opts.initialTab ??
-                resolveSmartInitialWorkspaceTab(foundPo, project.paymentRequests ?? []),
-              installmentId: opts.installmentId ?? null,
-            });
+            setFocusPoId(opts.poId);
+            const matchedRequest = opts.installmentId
+              ? (project.paymentRequests ?? []).find(
+                  (request) => request.poId === opts.poId && request.installmentId === opts.installmentId
+                )
+              : null;
+            setFocusPaymentRequestId(matchedRequest?.id ?? null);
           }}
           onCompleteProjectHandover={onCompleteProjectHandover}
           onUpdateSettlementDates={onUpdateSettlementDates}
@@ -6830,7 +6828,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         </div>
       )}
-      {expenseWorkspaceTarget && (() => {
+      {isPartner && expenseWorkspaceTarget && (() => {
         const targetPo = (project.purchaseOrders ?? []).find(
           (p) => p.id === expenseWorkspaceTarget.poId
         );

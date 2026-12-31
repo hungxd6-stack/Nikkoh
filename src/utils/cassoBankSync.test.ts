@@ -160,3 +160,135 @@ test('matchBankTransaction matches an unpaid draft DNTT from a bank outflow', ()
   assert.equal(match.kind, 'DNTT_OUT');
   assert.equal(match.paymentRequestId, 'pr-draft');
 });
+
+test('matchBankTransaction prefers the compact PO bank code in the transfer memo', () => {
+  const project = {
+    id: 'p-969',
+    code: 'NK-2026-969',
+    name: 'StarKitchen',
+    purchaseOrders: [
+      {
+        id: 'po-dien-03',
+        poNumber: '2026.12.03. NK - NK-2026-969 - DIEN - 03',
+        partnerCode: 'DIEN',
+        status: 'COMPLETED',
+      },
+      {
+        id: 'po-dien-08',
+        poNumber: '2026.12.20. NK - NK-2026-969 - DIEN - 08',
+        partnerCode: 'DIEN',
+        status: 'COMPLETED',
+      },
+    ],
+    paymentRequests: [
+      {
+        id: 'pr-d1',
+        poId: 'po-dien-03',
+        installmentOrder: 1,
+        requestNumber: 'DNTT-D01',
+        status: 'APPROVED_WAITING_PAYMENT',
+        partnerName: 'Perfect Home',
+        requestedAmount: 4813992,
+        actualPaymentAmount: 4813992,
+        poNumberDisplay: 'DIEN - 03',
+      },
+      {
+        id: 'pr-d2',
+        poId: 'po-dien-08',
+        installmentOrder: 1,
+        requestNumber: 'DNTT-D08',
+        status: 'DRAFT',
+        partnerName: 'Perfect Home',
+        requestedAmount: 14585104,
+        actualPaymentAmount: 14585104,
+        poNumberDisplay: 'DIEN - 08',
+      },
+    ],
+  } as unknown as Project;
+
+  const match = matchBankTransaction(
+    {
+      id: 'FT3|2026-12-22|4813992|OUT',
+      reference: 'FT3',
+      date: '2026-12-22',
+      amount: 4813992,
+      direction: 'OUT',
+      description: 'NK969DIEN03D01 TT Perfect Home',
+      counterpartyName: 'Perfect Home',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '1903',
+      source: 'STATEMENT',
+    },
+    [project]
+  );
+
+  assert.equal(match.kind, 'DNTT_OUT');
+  assert.equal(match.paymentRequestId, 'pr-d1');
+});
+
+test('matchBankTransaction treats a full PO transfer as one payment when DNTT was split', () => {
+  const project = {
+    id: 'p-969',
+    code: 'NK-2026-969',
+    name: 'StarKitchen',
+    purchaseOrders: [
+      {
+        id: 'po-dien-08',
+        poNumber: '2026.12.22. NK - NK-2026-969 - DIEN - 08',
+        partnerCode: 'DIEN',
+        partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
+        status: 'COMPLETED',
+        preTaxAmount: 13_504_726,
+        vatPercent: 8,
+        installments: [
+          { id: 'i1', label: 'Đợt 1 - Tạm ứng', percent: 30, amount: 4_375_531, isPaid: false },
+          { id: 'i2', label: 'Đợt 2 - Quyết toán', percent: 70, amount: 10_209_573, isPaid: false },
+        ],
+      },
+    ],
+    paymentRequests: [
+      {
+        id: 'pr-d08-1',
+        poId: 'po-dien-08',
+        installmentOrder: 1,
+        requestNumber: 'DNTT-D08-1',
+        status: 'DRAFT',
+        partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
+        requestedAmount: 4_375_531,
+        actualPaymentAmount: 4_375_531,
+      },
+      {
+        id: 'pr-d08-2',
+        poId: 'po-dien-08',
+        installmentOrder: 2,
+        requestNumber: 'DNTT-D08-2',
+        status: 'DRAFT',
+        partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
+        requestedAmount: 10_209_573,
+        actualPaymentAmount: 10_209_573,
+      },
+    ],
+  } as unknown as Project;
+
+  const match = matchBankTransaction(
+    {
+      id: 'FT8|2026-12-29|14585104|OUT',
+      reference: 'FT8',
+      date: '2026-12-29',
+      amount: 14585104,
+      direction: 'OUT',
+      description: 'TT Perfect Home vat tu dien',
+      counterpartyName: 'CONG TY CO PHAN PERFECTHOME VIET NAM',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '1903',
+      source: 'STATEMENT',
+    },
+    [project]
+  );
+
+  assert.equal(match.kind, 'DNTT_OUT');
+  assert.equal(match.paymentRequestId, 'pr-d08-1');
+  assert.match(match.reason, /tổng PO/);
+});

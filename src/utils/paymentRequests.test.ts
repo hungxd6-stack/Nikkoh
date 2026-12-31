@@ -9,7 +9,10 @@ import {
   computeFinalSettlementDnttBreakdown,
   computePoDnttRemainingSummary,
   confirmPaymentRequestPaid,
+  collapseSplitDnttForFullBankPayment,
   createAdHocPaymentRequest,
+  findSettlementRemainderCoveredByOtherPo,
+  shouldCreateSettlementFollowUpInstallment,
   stripPaidSettlementAmountOverrides,
   syncPaymentRequestsWithPurchaseOrders,
   upsertPaymentRequestDetails,
@@ -631,16 +634,12 @@ test('createAdHocPaymentRequest splits independent dnttList installments while k
   assert.equal(bd2.priorPaidTotal, 50_000_000);
   assert.equal(bd2.priorPaidItems.length, 1);
   assert.equal(bd2.priorPaidItems[0].paidDate, '2026-06-15');
-  assert.equal(bd2.cumulativePaidTotal, 50_000_000);
   assert.equal(bd2.remainingUnpaidAfterThis, 90_000_000);
 
   // Verify viewing Đợt 1 does NOT include Đợt 2 in priorPaidItems
   const bd1 = computeFinalSettlementDnttBreakdown(project, poAfterAdHoc, d1Preserved);
   assert.equal(bd1.priorPaidTotal, 0);
   assert.equal(bd1.priorPaidItems.length, 0);
-  assert.equal(bd1.cumulativePaidTotal, 50_000_000);
-  assert.equal(bd1.cumulativePaidItems.length, 1);
-  assert.equal(bd1.cumulativePaidItems[0].paidDate, '2026-06-15');
 
   // Run full 3-step lifecycle on Đợt 2 - Đột xuất
   const d2Submitted = applyDnttTierApproval(
@@ -832,15 +831,72 @@ test('saving a higher final settlement on a PAID dntt keeps the paid amount and 
   assert.equal(bd.totalFinalSettlement, 19_399_096);
   assert.equal(bd.thisTimePayment, 4_813_992);
   assert.equal(bd.priorPaidTotal, 0);
-  assert.equal(bd.cumulativePaidTotal, 4_813_992);
-  assert.equal(bd.cumulativePaidItems.length, 1);
-  assert.equal(bd.cumulativePaidItems[0].paidDate, '2026-12-07');
   assert.equal(bd.remainingUnpaidAfterThis, 14_585_104);
+  assert.equal(payload.contractTotalAmount, undefined);
 
   const remaining = computePoDnttRemainingSummary(project, po);
   assert.equal(remaining.paidGrossTotal, 4_813_992);
   assert.equal(remaining.availableAmount, 14_585_104);
   assert.equal(isPoFullyPaid(po, project.paymentRequests), false);
+});
+
+test('full bank payment collapses split draft DNTT into one paid request', () => {
+  const acct = mkUser('u-kt', 'ACCOUNTANT', 'Kế toán');
+  const project = normalizeLegacyProject(
+    mkProject([
+      mkPo({
+        id: 'po-dien-08',
+        poNumber: '2026.12.22. NK - NK-2026-969 - DIEN - 08',
+        partnerCode: 'DIEN',
+        partnerName: 'CÔNG TY CỔ PHẦN PERFECTHOME VIỆT NAM',
+        preTaxAmount: 13_504_726,
+        vatPercent: 8,
+        installments: [
+          {
+            id: 'inst-d08-1',
+            label: 'Đợt 1 - Tạm ứng',
+            percent: 30,
+            amount: 4_375_531,
+            dueCondition: 'Tạm ứng',
+            paymentDays: 7,
+            isPaid: false,
+          },
+          {
+            id: 'inst-d08-2',
+            label: 'Đợt 2 - Quyết toán',
+            percent: 70,
+            amount: 10_209_573,
+            dueCondition: 'Quyết toán',
+            paymentDays: 15,
+            isPaid: false,
+          },
+        ],
+      }),
+    ])
+  );
+  const first = project.paymentRequests!.find((req) => req.installmentOrder === 1)!;
+  const collapsed = collapseSplitDnttForFullBankPayment(project, 'po-dien-08', acct);
+  assert.equal(collapsed.purchaseOrders![0].installments.length, 1);
+  assert.equal(collapsed.purchaseOrders![0].installments[0].amount, 14_585_104);
+  assert.equal(
+    collapsed.paymentRequests!.filter((req) => req.poId === 'po-dien-08').length,
+    1
+  );
+
+  const paid = confirmPaymentRequestPaid(project, acct, first.id, {
+    paidAmount: 14_585_104,
+    paidDate: '2026-12-29',
+    voucherNumber: 'FT-FULL-1',
+    fromBankReceipt: true,
+  });
+  assert.equal(paid.ok, true);
+  const paidPo = paid.project!.purchaseOrders!.find((po) => po.id === 'po-dien-08')!;
+  const paidReqs = paid.project!.paymentRequests!.filter((req) => req.poId === 'po-dien-08');
+  assert.equal(paidPo.installments.length, 1);
+  assert.equal(paidPo.installments[0].isPaid, true);
+  assert.equal(paidReqs.length, 1);
+  assert.equal(paidReqs[0].status, 'PAID');
+  assert.equal(paidReqs[0].actualPaymentAmount, 14_585_104);
 });
 
 test('bank receipt can mark a draft DNTT paid even before director approval in the app', () => {
@@ -865,6 +921,105 @@ test('bank receipt can mark a draft DNTT paid even before director approval in t
   assert.equal(paid.paidRequest?.status, 'PAID');
   assert.equal(paid.paidRequest?.actualPaymentAmount, draft.requestedAmount);
   assert.equal(paid.paidRequest?.voucherNumber, 'FT-BANK-1');
+});
+
+test('saving a different settlement creates a follow-up installment unless another PO already covers the remainder', () => {
+  assert.equal(
+    shouldCreateSettlementFollowUpInstallment({
+      previousSettlementAmount: undefined,
+      nextSettlementAmount: 19_399_096,
+      contractAmount: 4_813_992,
+      remainingUnpaid: 14_585_104,
+      hasFollowUpInstallment: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldCreateSettlementFollowUpInstallment({
+      previousSettlementAmount: 19_399_096,
+      nextSettlementAmount: 19_399_096,
+      contractAmount: 4_813_992,
+      remainingUnpaid: 14_585_104,
+      hasFollowUpInstallment: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldCreateSettlementFollowUpInstallment({
+      previousSettlementAmount: 19_399_096,
+      nextSettlementAmount: 19_399_096,
+      contractAmount: 4_813_992,
+      remainingUnpaid: 14_585_104,
+      hasFollowUpInstallment: false,
+    }),
+    false
+  );
+
+  const root = mkPo({ id: 'po-root', partnerName: 'Perfect Home', preTaxAmount: 4_457_400, vatPercent: 8 });
+  const other = mkPo({
+    id: 'po-follow',
+    partnerName: 'Perfect Home',
+    preTaxAmount: 13_504_726,
+    vatPercent: 8,
+    status: 'COMPLETED',
+  });
+  const covered = findSettlementRemainderCoveredByOtherPo(
+    { purchaseOrders: [root, other] },
+    root,
+    14_585_104
+  );
+  assert.equal(covered?.id, 'po-follow');
+});
+
+test('settlement follow-up DNTT appends installment 2 without absorbing the draft installment 1 amount', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Lê Thu Mua');
+  const dir = mkUser('u-dir', 'SUPER_ADMIN', 'Giám đốc');
+  const po = mkPo({
+    id: 'po-settle-follow',
+    preTaxAmount: 100_000_000,
+    vatPercent: 0,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    finalSettlementAmount: 140_000_000,
+    directorApproval: {
+      userId: dir.id,
+      userName: dir.name,
+      roleLabel: 'Giám đốc',
+      signedAt: '2026-06-11T09:00:00.000Z',
+    },
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1',
+        percent: 100,
+        amount: 100_000_000,
+        dueCondition: 'Theo HĐ',
+        isPaid: false,
+      },
+    ],
+  });
+  let project = mkProject([po]);
+  const synced = syncPaymentRequestsWithPurchaseOrders(project, pur);
+  project = {
+    ...project,
+    purchaseOrders: synced.purchaseOrders,
+    paymentRequests: synced.paymentRequests,
+  };
+
+  const created = createAdHocPaymentRequest(project, pur, po.id, {
+    label: 'Đợt 2 - Quyết toán',
+    amount: 40_000_000,
+    reason: 'Thanh toán phần còn lại theo giá trị quyết toán',
+    requestDate: '2026-06-20',
+    appendWithoutAbsorbingDrafts: true,
+  });
+  assert.equal(created.ok, true);
+  const nextPo = created.project!.purchaseOrders!.find((item) => item.id === po.id)!;
+  assert.equal(nextPo.installments.length, 2);
+  assert.equal(nextPo.installments[0].amount, 100_000_000);
+  assert.equal(nextPo.installments[1].amount, 40_000_000);
+  assert.equal(created.paymentRequest?.installmentLabel, 'Đợt 2 - Quyết toán');
+  assert.equal(created.paymentRequest?.requestedAmount, 40_000_000);
 });
 
 

@@ -207,6 +207,11 @@ export const VendorDossierWorkspace: React.FC<{
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreatePo?: () => void;
   executiveActions?: React.ReactNode;
+  excelSheets?: Array<{ id: string; label: string }>;
+  activeExcelSheetId?: string;
+  onSelectExcelSheet?: (sheetId: string) => void;
+  excelView?: 'PO' | 'DNTT' | RightPane;
+  activePaymentRequestId?: string | null;
 }> = ({
   project,
   dossier,
@@ -232,6 +237,11 @@ export const VendorDossierWorkspace: React.FC<{
   onSaveAddendum,
   onCreatePo,
   executiveActions,
+  excelSheets,
+  activeExcelSheetId,
+  onSelectExcelSheet,
+  excelView,
+  activePaymentRequestId,
 }) => {
   const po = dossier.po;
   const requests = useMemo(
@@ -243,7 +253,9 @@ export const VendorDossierWorkspace: React.FC<{
   );
   const [rightPane, setRightPane] = useState<RightPane>('DNTT');
   const [phonePane, setPhonePane] = useState<'PO' | RightPane>('PO');
-  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(requests[0]?.id ?? null);
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
+    activePaymentRequestId ?? requests[0]?.id ?? null
+  );
   const [draftingContract, setDraftingContract] = useState(false);
   const [draftingAddendum, setDraftingAddendum] = useState(false);
   const [addendumEditing, setAddendumEditing] = useState(false);
@@ -265,12 +277,29 @@ export const VendorDossierWorkspace: React.FC<{
     setAddendumEditing(false);
     setMessage('');
     setCheckFindings([]);
-    setSelectedRequestId(requests[0]?.id ?? null);
+    setSelectedRequestId(activePaymentRequestId ?? requests[0]?.id ?? null);
     setRightPane('DNTT');
     setPhonePane('PO');
-  }, [dossier.rowKey, requests]);
+  }, [dossier.rowKey, activePaymentRequestId]);
 
-  const selectedRequest = requests.find((req) => req.id === selectedRequestId) ?? requests[0];
+  useEffect(() => {
+    if (activePaymentRequestId) setSelectedRequestId(activePaymentRequestId);
+  }, [activePaymentRequestId]);
+
+  useEffect(() => {
+    if (!excelView) return;
+    if (excelView === 'PO') setPhonePane('PO');
+    else if (excelView !== 'DNTT') {
+      setRightPane(excelView);
+      setPhonePane(excelView);
+    } else {
+      setRightPane('DNTT');
+      setPhonePane('DNTT');
+    }
+  }, [excelView]);
+
+  const selectedRequest =
+    requests.find((req) => req.id === (activePaymentRequestId || selectedRequestId)) ?? requests[0];
   const poLocked = Boolean(po?.directorApproval) || po?.status === 'CANCELLED';
   const contractPo = useMemo(() => {
     if (!po) return undefined;
@@ -407,7 +436,7 @@ export const VendorDossierWorkspace: React.FC<{
     <div className="flex flex-col min-h-0 h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-white">
         <p className="text-sm font-extrabold text-slate-900">Phiếu ĐNTT</p>
-        {requests.length > 1 && (
+        {!excelView && requests.length > 1 && (
           <div className="flex flex-wrap gap-1.5">
             {requests.map((req) => (
               <button
@@ -957,6 +986,42 @@ export const VendorDossierWorkspace: React.FC<{
         <p className="md:hidden text-sm text-slate-600">Trên điện thoại xem từng tờ. Sửa PO làm trên máy tính.</p>
       </div>
 
+      {excelSheets && excelSheets.length > 0 && (
+        <div
+          data-testid="po-excel-sheet-tabs"
+          className="flex gap-1 overflow-x-auto rounded-xl border border-slate-300 bg-slate-100 p-1 shrink-0"
+        >
+          {excelSheets.map((sheet) => {
+            const active = sheet.id === activeExcelSheetId;
+            return (
+              <button
+                key={sheet.id}
+                type="button"
+                data-testid={`po-excel-tab-${sheet.id}`}
+                onClick={() => onSelectExcelSheet?.(sheet.id)}
+                className={`min-h-[36px] px-3 rounded-md text-sm font-bold whitespace-nowrap cursor-pointer border ${
+                  active
+                    ? 'bg-white text-slate-950 border-slate-400 shadow-sm'
+                    : 'bg-transparent text-slate-700 border-transparent hover:bg-white'
+                }`}
+              >
+                {sheet.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {excelView ? (
+        <div className="rounded-xl border border-slate-200 bg-white min-h-[62vh] overflow-hidden">
+          {excelView === 'PO'
+            ? poSheet
+            : excelView === 'DNTT'
+            ? dnttSheet
+            : supportingSheet(excelView)}
+        </div>
+      ) : (
+      <>
       <div className="md:hidden flex flex-wrap gap-1.5 shrink-0">
         {([['PO', 'PO'], ...paneButtons] as Array<[ 'PO' | RightPane, string]>).map(([id, label]) => (
           <button
@@ -1009,6 +1074,8 @@ export const VendorDossierWorkspace: React.FC<{
       <div className="md:hidden rounded-xl border border-slate-200 bg-white min-h-[60vh] overflow-hidden">
         {phoneBody}
       </div>
+      </>
+      )}
     </section>
   );
 };

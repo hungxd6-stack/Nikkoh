@@ -4665,7 +4665,10 @@ export default function App() {
       }
     }
 
-    const res = upsertPurchaseOrder(project.purchaseOrders ?? [], currentUser, payload);
+    const res = upsertPurchaseOrder(project.purchaseOrders ?? [], currentUser, {
+      ...payload,
+      projectCode: payload.projectCode || project.code,
+    });
     if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
       return { ok: false, error: res.error };
     }
@@ -6629,6 +6632,51 @@ export default function App() {
       nextPurchaseOrders = nextPurchaseOrders.map((p) =>
         p.id === rootPo.id || p.id === targetPo.id ? syncInstallmentsOnPo(p) : p
       );
+
+      if (
+        hasSettlementUpdate &&
+        !isClearingSettlement &&
+        typeof nextSettlementAmt === 'number' &&
+        nextSettlementAmt !== rootPo.finalSettlementAmount
+      ) {
+        const beforeFin = computePoFinancials(rootPo);
+        nextPurchaseOrders = nextPurchaseOrders.map((p) => {
+          if (p.id !== rootPo.id) return p;
+          const nextRevision = (p.revision || 0) + 1;
+          const afterFin = computePoFinancials({
+            ...p,
+            finalSettlementAmount: nextSettlementAmt,
+          });
+          const revisionRecord = {
+            id: `po-rev-${rootPo.id}-${nextRevision}-${Date.now()}`,
+            revisionNumber: nextRevision,
+            editedById: currentUser.id,
+            editedByName: currentUser.name,
+            editedByRole: currentUser.role,
+            editedAt: nowIso,
+            reason: 'Cập nhật giá trị quyết toán',
+            oldTotalAmount: beforeFin.totalAmount,
+            newTotalAmount: afterFin.finalSettlementAmount ?? afterFin.totalAmount,
+            deltaAmount:
+              (afterFin.finalSettlementAmount ?? afterFin.totalAmount) - beforeFin.totalAmount,
+            changedFields: ['finalSettlementAmount'],
+            changesSummary: `Giá trị quyết toán ${formatVND(nextSettlementAmt)}`,
+          };
+          return {
+            ...p,
+            revision: nextRevision,
+            poRevisions: [...(p.poRevisions ?? []), revisionRecord],
+            updatedAt: nowIso,
+          };
+        });
+        const revisedRoot = nextPurchaseOrders.find((p) => p.id === rootPo.id);
+        if (revisedRoot) {
+          const revisedDisplay = formatPoDisplayNumber(revisedRoot.poNumber, revisedRoot.revision);
+          res.paymentRequests = res.paymentRequests.map((req) =>
+            req.poId === revisedRoot.id ? { ...req, poNumberDisplay: revisedDisplay } : req
+          );
+        }
+      }
 
       const updatedRootPo =
         nextPurchaseOrders.find((p) => p.id === rootPo.id) ?? rootPo;

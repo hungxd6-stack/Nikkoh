@@ -689,6 +689,112 @@ export function suggestPoNumber(
   return `${datePart}. NK - ${projToken} - ${partnerToken} - ${seq}`;
 }
 
+export function compactProjectBankToken(projectCode: string): string {
+  const raw = (projectCode || 'PRJ').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const withYear = raw.match(/^NK-(\d{4})-(\d+)$/);
+  if (withYear) return `NK${withYear[2]}`;
+  const shortNk = raw.match(/^NK-(\d+)$/);
+  if (shortNk) return `NK${shortNk[1]}`;
+  return raw.replace(/-/g, '') || 'PRJ';
+}
+
+export function extractProjectCodeFromPoNumber(poNumber: string): string {
+  const upper = (poNumber || '').toUpperCase();
+  const withYear = upper.match(/\bNK-\d{4}-\d+\b/);
+  if (withYear) return withYear[0];
+  const shortNk = upper.match(/\bNK-\d+\b/);
+  return shortNk?.[0] || '';
+}
+
+export function extractPoSeqToken(poNumber: string): string {
+  const upper = (poNumber || '').trim().toUpperCase();
+  const addendum = upper.match(/-PS(\d+)\s*$/);
+  if (addendum) {
+    const base = extractPoSeqToken(upper.replace(/-PS\d+\s*$/, ''));
+    return `${base}-PS${addendum[1].padStart(2, '0')}`;
+  }
+  const independent = upper.match(/-PO-(\d+)\s*$/);
+  if (independent) return `PO${independent[1].padStart(2, '0')}`;
+  const tail = upper.match(/-\s*(\d+)\s*$/);
+  if (tail) return tail[1].padStart(2, '0');
+  return '00';
+}
+
+export function extractPoPartnerToken(poNumber: string): string {
+  const parts = (poNumber || '')
+    .split(/\s*-\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return '';
+  const last = parts[parts.length - 1];
+  if (/^PS\d+$/i.test(last) && parts.length >= 3) {
+    return parts[parts.length - 3].toUpperCase();
+  }
+  if (/^\d+$/.test(last) || /^PO\d+$/i.test(last)) {
+    return parts[parts.length - 2].toUpperCase();
+  }
+  return '';
+}
+
+export function suggestPoBankCode(
+  projectCode: string,
+  partnerCode: string,
+  poNumberOrSeq: string
+): string {
+  const projectToken = compactProjectBankToken(
+    projectCode || extractProjectCodeFromPoNumber(poNumberOrSeq)
+  );
+  const partnerToken =
+    (partnerCode || 'NCC').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'NCC';
+  const seqToken = /^\d+$/.test((poNumberOrSeq || '').trim())
+    ? poNumberOrSeq.trim().padStart(2, '0')
+    : extractPoSeqToken(poNumberOrSeq);
+  return `${projectToken}-${partnerToken}-${seqToken}`;
+}
+
+export function resolvePoBankCode(
+  po: Pick<PurchaseOrder, 'poNumber' | 'partnerCode'> & { bankPaymentCode?: string },
+  projectCode?: string
+): string {
+  const stored = (po.bankPaymentCode || '').trim().toUpperCase();
+  if (stored) return stored;
+  return suggestPoBankCode(
+    projectCode || extractProjectCodeFromPoNumber(po.poNumber),
+    po.partnerCode,
+    po.poNumber
+  );
+}
+
+export function suggestInstallmentBankCode(
+  poBankCode: string,
+  installmentOrder: number
+): string {
+  const order = Math.max(1, Math.round(Number(installmentOrder) || 1));
+  return `${(poBankCode || '').trim().toUpperCase()}-D${String(order).padStart(2, '0')}`;
+}
+
+export function buildBankTransferMemo(args: {
+  poBankCode: string;
+  installmentOrder: number;
+  partnerName?: string;
+}): string {
+  const code = suggestInstallmentBankCode(args.poBankCode, args.installmentOrder);
+  const partner = (args.partnerName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^A-Za-z0-9 ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return partner ? `${code} TT ${partner}` : code;
+}
+
+export function normalizeBankPaymentCode(value: string): string {
+  return (value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
 export function suggestContractNumber(
   poDateIso: string,
   partnerType: PoPartnerType,
@@ -1070,6 +1176,8 @@ export function createDefaultHdgktgData(
 export interface UpsertPurchaseOrderPayload {
   id?: string;
   poNumber: string;
+  projectCode?: string;
+  bankPaymentCode?: string;
   poDate: string;
   partnerType: PoPartnerType;
   partnerCode: string;
@@ -1287,6 +1395,13 @@ export function upsertPurchaseOrder(
     const created: PurchaseOrder = {
       id: `po-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       poNumber: payload.poNumber.trim(),
+      bankPaymentCode:
+        payload.bankPaymentCode?.trim().toUpperCase() ||
+        suggestPoBankCode(
+          payload.projectCode || extractProjectCodeFromPoNumber(payload.poNumber),
+          cleanCode,
+          payload.poNumber
+        ),
       revision: 0,
       poDate: payload.poDate || nowIso.slice(0, 10),
       partnerType: payload.partnerType,
@@ -1657,6 +1772,14 @@ export function upsertPurchaseOrder(
     ...existing,
     // PO Number MUST NEVER CHANGE when updating an existing PO
     poNumber: existing.poNumber,
+    bankPaymentCode:
+      existing.bankPaymentCode?.trim() ||
+      payload.bankPaymentCode?.trim().toUpperCase() ||
+      suggestPoBankCode(
+        payload.projectCode || extractProjectCodeFromPoNumber(existing.poNumber),
+        cleanCode,
+        existing.poNumber
+      ),
     revision: nextRevision,
     poDate: payload.poDate || existing.poDate,
     partnerType: payload.partnerType,

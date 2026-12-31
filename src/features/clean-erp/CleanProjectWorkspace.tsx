@@ -739,6 +739,46 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   const [purchView, setPurchView] = useState<'board' | 'settlement'>('board');
   // Supervisor / PM post-settlement read-only toggle
   const [fieldView, setFieldView] = useState<'field' | 'po' | 'settlement'>('field');
+  const [sheetFocus, setSheetFocus] = useState<{
+    poId: string | null;
+    paymentRequestId: string | null;
+    installmentId: string | null;
+    preferDntt: boolean;
+    nonce: number;
+  }>({
+    poId: null,
+    paymentRequestId: null,
+    installmentId: null,
+    preferDntt: false,
+    nonce: 0,
+  });
+
+  const openPoSheet = (opts: {
+    poId: string;
+    initialTab?: UnifiedPoTabId;
+    installmentId?: string | null;
+    paymentRequestId?: string | null;
+  }) => {
+    setSheetFocus({
+      poId: opts.poId,
+      paymentRequestId: opts.paymentRequestId ?? null,
+      installmentId: opts.installmentId ?? null,
+      preferDntt: opts.initialTab === 'DNTT',
+      nonce: Date.now(),
+    });
+    if (isExecutive) setExecTab('purchaseOrders');
+    else if (isAccountant) setAccTab('purchaseOrders');
+    else if (isPm) setFieldView('po');
+    else if (isPurchasing) setPurchView('board');
+  };
+
+  const sheetFocusProps = {
+    focusPoId: sheetFocus.poId,
+    focusPaymentRequestId: sheetFocus.paymentRequestId,
+    focusInstallmentId: sheetFocus.installmentId,
+    focusPreferDntt: sheetFocus.preferDntt,
+    focusNonce: sheetFocus.nonce,
+  };
   const isPoBoardOpen =
     (isPurchasing && purchView !== 'settlement') ||
     (isPm && fieldView === 'po') ||
@@ -757,18 +797,48 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   // Sync deep-link navigation cleanly without exposing unauthorized tabs
   useEffect(() => {
     if (!activeDeepLink || activeDeepLink.projectId !== project.id) return;
+    const deepLinkPoId = activeDeepLink.targetEntityId
+      ? (project.purchaseOrders ?? []).some((po) => po.id === activeDeepLink.targetEntityId)
+        ? activeDeepLink.targetEntityId
+        : (project.paymentRequests ?? []).find((req) => req.id === activeDeepLink.targetEntityId)?.poId
+      : null;
+    const deepLinkPaymentRequestId = activeDeepLink.targetEntityId
+      ? (project.paymentRequests ?? []).find((req) => req.id === activeDeepLink.targetEntityId)?.id ?? null
+      : null;
     if (isExecutive) {
-      if (activeDeepLink.targetTab === 'purchaseOrders') setExecTab('purchaseOrders');
-      else if (activeDeepLink.targetTab === 'expenses') setExecTab('expenses');
+      if (activeDeepLink.targetTab === 'purchaseOrders') {
+        if (deepLinkPoId) {
+          openPoSheet({
+            poId: deepLinkPoId,
+            initialTab: deepLinkPaymentRequestId ? 'DNTT' : 'PO',
+            paymentRequestId: deepLinkPaymentRequestId,
+          });
+        } else {
+          setExecTab('purchaseOrders');
+        }
+      } else if (activeDeepLink.targetTab === 'expenses') setExecTab('expenses');
       else if (activeDeepLink.targetTab === 'schedule') setExecTab('schedule');
       else if (activeDeepLink.targetTab === 'handover') setExecTab('handover');
     } else if (isAccountant) {
-      if (activeDeepLink.targetTab === 'purchaseOrders') setAccTab('purchaseOrders');
-      else if (activeDeepLink.targetTab === 'expenses') setAccTab('expenses');
+      if (activeDeepLink.targetTab === 'purchaseOrders') {
+        if (deepLinkPoId) {
+          openPoSheet({
+            poId: deepLinkPoId,
+            initialTab: deepLinkPaymentRequestId ? 'DNTT' : 'PO',
+            paymentRequestId: deepLinkPaymentRequestId,
+          });
+        } else {
+          setAccTab('purchaseOrders');
+        }
+      } else if (activeDeepLink.targetTab === 'expenses') setAccTab('expenses');
       else if (activeDeepLink.targetTab === 'handover') setAccTab('handover');
     } else if (isPurchasing && activeDeepLink.targetTab === 'purchaseOrders') {
-      if (activeDeepLink.targetEntityId) {
-        onOpenPoWorkspaceModal({ poId: activeDeepLink.targetEntityId, initialTab: 'PO' });
+      if (deepLinkPoId) {
+        openPoSheet({
+          poId: deepLinkPoId,
+          initialTab: deepLinkPaymentRequestId ? 'DNTT' : 'PO',
+          paymentRequestId: deepLinkPaymentRequestId,
+        });
       }
       setPurchView('board');
     }
@@ -776,10 +846,11 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
   }, [
     activeDeepLink,
     project.id,
+    project.purchaseOrders,
+    project.paymentRequests,
     isExecutive,
     isAccountant,
     isPurchasing,
-    onOpenPoWorkspaceModal,
     onConsumeDeepLink,
   ]);
 
@@ -787,9 +858,10 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
     if (initialFocusPoId) {
       if (isExecutive) setExecTab('purchaseOrders');
       else if (isAccountant) setAccTab('purchaseOrders');
-      onOpenPoWorkspaceModal({
+      openPoSheet({
         poId: initialFocusPoId,
         initialTab: initialFocusPaymentRequestId ? 'DNTT' : 'PO',
+        paymentRequestId: initialFocusPaymentRequestId,
       });
       onClearPoDeepLink?.();
     }
@@ -798,7 +870,6 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
     initialFocusPaymentRequestId,
     isExecutive,
     isAccountant,
-    onOpenPoWorkspaceModal,
     onClearPoDeepLink,
   ]);
 
@@ -809,14 +880,15 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
       project={project}
       allProjects={allProjects}
       currentUser={currentUser}
-      onOpenPoWorkspace={onOpenPoWorkspaceModal}
+      onOpenPoWorkspace={openPoSheet}
       onJumpToPurchaseOrdersTab={(target) => {
         if (typeof target === 'string') {
-          onOpenPoWorkspaceModal({ poId: target, initialTab: 'PO' });
+          openPoSheet({ poId: target, initialTab: 'PO' });
         } else if (target?.poId) {
-          onOpenPoWorkspaceModal({
+          openPoSheet({
             poId: target.poId,
             initialTab: target.paymentRequestId ? 'DNTT' : 'PO',
+            paymentRequestId: target.paymentRequestId,
           });
         } else {
           onJumpPo();
@@ -1134,12 +1206,13 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 onUpsertPaymentRequest={props.onUpsertPaymentRequest}
                 onOpenPoWorkspace={(action) => {
                   if (action.poId) {
-                    onOpenPoWorkspaceModal({
+                    openPoSheet({
                       poId: action.poId,
-                      initialTab: action.mode === 'CONTRACT' ? 'CONTRACT' : 'PO',
+                      initialTab: action.mode === 'DNTT' ? 'DNTT' : 'PO',
                     });
                   }
                 }}
+                {...sheetFocusProps}
               />
             </div>
           ) : (
@@ -1226,13 +1299,10 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
-                  const initialTab: UnifiedPoTabId =
-                    action.mode === 'DNTT'
-                      ? 'DNTT'
-                      : action.mode === 'CONTRACT'
-                      ? 'CONTRACT'
-                      : 'PO';
-                  onOpenPoWorkspaceModal({ poId: action.poId, initialTab });
+                  openPoSheet({
+                    poId: action.poId,
+                    initialTab: action.mode === 'DNTT' ? 'DNTT' : 'PO',
+                  });
                   return;
                 }
                 if (action.mode === 'CREATE_FROM_CONTRACTOR' && action.contractorId) {
@@ -1266,6 +1336,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onQuickCreatePoFromFieldProposal={props.onQuickCreatePoFromFieldProposal}
               onUpsertPurchaseOrder={props.onUpsertPurchaseOrder}
               onUpsertPaymentRequest={props.onUpsertPaymentRequest}
+              {...sheetFocusProps}
             />
           )}
         </div>
@@ -1327,12 +1398,13 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onUpsertInlineAddendum={props.onUpsertInlineAddendum}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
-                  onOpenPoWorkspaceModal({
+                  openPoSheet({
                     poId: action.poId,
-                    initialTab: action.mode === 'CONTRACT' ? 'CONTRACT' : 'DNTT',
+                    initialTab: action.mode === 'DNTT' ? 'DNTT' : 'PO',
                   });
                 }
               }}
+              {...sheetFocusProps}
             />
           )}
 
@@ -1406,7 +1478,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
                 onNavigateTab={(target) => {
                   setExecTab(target);
                 }}
-                onOpenPoWorkspaceModal={onOpenPoWorkspaceModal}
+                onOpenPoWorkspaceModal={openPoSheet}
                 onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
                 onRequestPoMissingInfo={props.onRequestPoMissingInfo}
                 onApproveInlineAddendumByDirector={props.onApproveInlineAddendumByDirector}
@@ -1451,17 +1523,13 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
               onUpsertPaymentRequest={props.onUpsertPaymentRequest}
               onOpenPoWorkspace={(action) => {
                 if (action.poId) {
-                  onOpenPoWorkspaceModal({
+                  openPoSheet({
                     poId: action.poId,
-                    initialTab:
-                      action.mode === 'DNTT'
-                        ? 'DNTT'
-                        : action.mode === 'CONTRACT'
-                        ? 'CONTRACT'
-                        : 'PO',
+                    initialTab: action.mode === 'DNTT' ? 'DNTT' : 'PO',
                   });
                 }
               }}
+              {...sheetFocusProps}
               onApprovePurchaseOrderTier={props.onApprovePurchaseOrderTier}
               onRequestPoMissingInfo={props.onRequestPoMissingInfo}
               onApproveInlineAddendumByDirector={props.onApproveInlineAddendumByDirector}
@@ -1532,7 +1600,7 @@ export const CleanProjectWorkspace: React.FC<CleanProjectWorkspaceProps> = (prop
             const res = await props.onUpsertPurchaseOrder!(project.id, payload);
             if (res?.ok && res.purchaseOrder) {
               setPoCreateModalState({ open: false });
-              onOpenPoWorkspaceModal({ poId: res.purchaseOrder.id, initialTab: 'PO' });
+              openPoSheet({ poId: res.purchaseOrder.id, initialTab: 'PO' });
             }
             return res;
           }}

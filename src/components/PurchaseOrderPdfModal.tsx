@@ -11,8 +11,10 @@ import {
 import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
+  buildBankTransferMemo,
   computePoFinancials,
   formatPoDisplayNumber,
+  resolvePoBankCode,
   getWarrantyModeLabel,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
 } from '../utils/purchaseOrders';
@@ -92,6 +94,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const livePo = sheetEditActive ? ({ ...po, ...sheetDraft } as PurchaseOrder) : po;
   const fin = useMemo(() => computePoFinancials(livePo), [livePo]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
+  const bankPaymentCode = resolvePoBankCode(livePo, project.code);
+  const bankTransferMemo = buildBankTransferMemo({
+    poBankCode: bankPaymentCode,
+    installmentOrder: 1,
+    partnerName: livePo.partnerName,
+  });
   const dateParts = splitIsoDate(po.poDate);
   const [approvingTier, setApprovingTier] = useState<'SUBMIT' | 'PM' | 'DIRECTOR' | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState<{
@@ -816,6 +824,20 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </td>
                     <td className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold">
                       {poDisplay}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
+                      MÃ CK:
+                    </td>
+                    <td
+                      data-testid="po-pdf-bank-payment-code"
+                      className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold"
+                    >
+                      {bankPaymentCode}
+                      <div className="font-normal text-[10px] text-slate-600 mt-0.5 break-words">
+                        Nội dung CK đợt 1: {bankTransferMemo}
+                      </div>
                     </td>
                   </tr>
                   <tr>

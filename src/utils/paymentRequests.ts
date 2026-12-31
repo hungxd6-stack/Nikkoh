@@ -29,6 +29,65 @@ export function isDnttSubmittedUnpaid(
   return req?.status === 'COMPLETED' || req?.status === 'APPROVED_WAITING_PAYMENT';
 }
 
+export function shouldCollapseSplitDnttForFullBankPayment(
+  po: Pick<PurchaseOrder, 'status' | 'installments' | 'preTaxAmount' | 'vatPercent' | 'partnerType' | 'inlineAddendums'> | null | undefined,
+  paidAmount: number
+): boolean {
+  if (!po || po.status === 'CANCELLED') return false;
+  const amount = Math.round(Number(paidAmount) || 0);
+  const total = computePoFinancials(po as PurchaseOrder).totalAmount;
+  if (amount <= 0 || total <= 0 || amount !== total) return false;
+  const installments = po.installments ?? [];
+  if (installments.length < 2) return false;
+  if (installments.some((inst) => inst.isPaid)) return false;
+  if (installments.some((inst) => Math.round(Number(inst.amount) || 0) === amount)) return false;
+  const planned = installments.reduce((sum, inst) => sum + Math.round(Number(inst.amount) || 0), 0);
+  return planned === amount;
+}
+
+export function collapseSplitDnttForFullBankPayment(
+  project: Project,
+  poId: string,
+  actor?: Pick<UserAccount, 'id' | 'name'>,
+  nowIso = new Date().toISOString()
+): Project {
+  const po = (project.purchaseOrders ?? []).find((item) => item.id === poId);
+  if (!po || !shouldCollapseSplitDnttForFullBankPayment(po, computePoFinancials(po).totalAmount)) {
+    return project;
+  }
+  const total = computePoFinancials(po).totalAmount;
+  const keep = po.installments[0];
+  const collapsedPo: PurchaseOrder = {
+    ...po,
+    installments: [
+      {
+        ...keep,
+        label: 'Đợt 1 - Thanh toán một lần',
+        percent: 100,
+        amount: total,
+        dueCondition: 'Thanh toán một lần theo biên lai ngân hàng',
+        isPaid: false,
+      },
+    ],
+    updatedAt: nowIso,
+  };
+  const synced = syncPaymentRequestsWithPurchaseOrders(
+    {
+      ...project,
+      purchaseOrders: (project.purchaseOrders ?? []).map((item) =>
+        item.id === poId ? collapsedPo : item
+      ),
+    },
+    actor,
+    nowIso
+  );
+  return {
+    ...project,
+    purchaseOrders: synced.purchaseOrders,
+    paymentRequests: synced.paymentRequests,
+  };
+}
+
 export function isDnttReadyForAccountantPayment(
   req:
     | Pick<
@@ -64,6 +123,9 @@ export interface UpsertPaymentRequestPayload {
   finalSettlementAmount?: number | null;
   /** Ghi chú căn cứ biên bản nghiệm thu khối lượng thực tế (Trường hợp A) */
   finalSettlementNote?: string;
+  archivedPdfUrl?: string;
+  archivedPdfName?: string;
+  archivedAt?: string;
 }
 
 /**
@@ -77,16 +139,10 @@ export function buildFinalSettlementSaveUpdates(args: {
   totalFinalSettlement: number;
   thisTimePayment: number;
 }): UpsertPaymentRequestPayload {
-  const updates: UpsertPaymentRequestPayload = {
+  return {
     finalSettlementAmount: args.finalSettlementAmount,
     finalSettlementNote: args.finalSettlementNote,
-    contractTotalAmount: args.totalFinalSettlement,
   };
-  if (args.paymentRequest.status !== 'PAID') {
-    updates.requestedAmount = args.thisTimePayment;
-    updates.actualPaymentAmount = args.thisTimePayment;
-  }
-  return updates;
 }
 
 /** Khi lưu quyết toán trên phiếu đã chi, bỏ số tiền đợt này khỏi payload. */
@@ -126,6 +182,41 @@ export interface ConfirmPaymentRequestPaidResult {
   paidRequest?: PaymentRequest;
   remainderInstallment?: PoPaymentInstallment;
   remainderPaymentRequest?: PaymentRequest;
+}
+
+export function findSettlementRemainderCoveredByOtherPo(
+  project: Pick<Project, 'purchaseOrders'>,
+  po: PurchaseOrder,
+  remainderAmount: number
+): PurchaseOrder | undefined {
+  const remainder = Math.max(0, Math.round(remainderAmount));
+  if (remainder <= 0) return undefined;
+  return (project.purchaseOrders ?? []).find((other) => {
+    if (other.id === po.id || other.status === 'CANCELLED') return false;
+    if ((other.partnerName || '').trim() !== (po.partnerName || '').trim()) return false;
+    const otherTotal = Math.round(
+      typeof other.finalSettlementAmount === 'number' && other.finalSettlementAmount > 0
+        ? other.finalSettlementAmount
+        : (other.preTaxAmount || 0) + Math.round(((other.preTaxAmount || 0) * (other.vatPercent || 0)) / 100)
+    );
+    return Math.abs(otherTotal - remainder) <= 1;
+  });
+}
+
+export function shouldCreateSettlementFollowUpInstallment(args: {
+  previousSettlementAmount: number | null | undefined;
+  nextSettlementAmount: number | null | undefined;
+  contractAmount: number;
+  remainingUnpaid: number;
+  hasFollowUpInstallment: boolean;
+}): boolean {
+  const next = typeof args.nextSettlementAmount === 'number' ? Math.round(args.nextSettlementAmount) : null;
+  if (next === null || args.remainingUnpaid <= 0 || args.hasFollowUpInstallment) return false;
+  const previous =
+    typeof args.previousSettlementAmount === 'number'
+      ? Math.round(args.previousSettlementAmount)
+      : Math.round(args.contractAmount);
+  return next !== previous;
 }
 
 export function buildPaymentRequestNumber(
@@ -829,6 +920,18 @@ export function upsertPaymentRequestDetails(
     requestDate: nextRequestDate,
     paidDate: nextPaidDate,
     voucherNumber: nextVoucherNumber || undefined,
+    archivedPdfUrl:
+      updates.archivedPdfUrl !== undefined
+        ? updates.archivedPdfUrl.trim() || undefined
+        : existing.archivedPdfUrl,
+    archivedPdfName:
+      updates.archivedPdfName !== undefined
+        ? updates.archivedPdfName.trim() || undefined
+        : existing.archivedPdfName,
+    archivedAt:
+      updates.archivedAt !== undefined
+        ? updates.archivedAt.trim() || undefined
+        : existing.archivedAt,
     postCompletionEditedFields: Array.from(editedKeys),
     editHistory: [...changedFields, ...existing.editHistory],
     updatedAt: nowIso,
@@ -1021,6 +1124,30 @@ export function confirmPaymentRequestPaid(
     return { ok: false, error: 'Phiếu ĐNTT này đã được xác nhận thanh toán trước đó.' };
   }
   const fromBankReceipt = Boolean(payload.fromBankReceipt);
+  const paidAmountPreview = Math.max(0, Math.round(Number(payload.paidAmount) || 0));
+  const targetPoPreview = synced.purchaseOrders.find((p) => p.id === targetReq.poId);
+  if (
+    fromBankReceipt &&
+    targetPoPreview &&
+    shouldCollapseSplitDnttForFullBankPayment(targetPoPreview, paidAmountPreview)
+  ) {
+    const collapsed = collapseSplitDnttForFullBankPayment(
+      {
+        ...project,
+        purchaseOrders: synced.purchaseOrders,
+        paymentRequests: synced.paymentRequests,
+      },
+      targetPoPreview.id,
+      actor,
+      nowIso
+    );
+    const collapsedReq = (collapsed.paymentRequests ?? []).find(
+      (req) => req.poId === targetPoPreview.id && req.status !== 'PAID'
+    );
+    if (collapsedReq) {
+      return confirmPaymentRequestPaid(collapsed, actor, collapsedReq.id, payload, nowIso);
+    }
+  }
   if (!fromBankReceipt && targetReq.status === 'DRAFT') {
     return {
       ok: false,
@@ -1322,13 +1449,6 @@ export interface FinalSettlementDnttBreakdown {
   priorPaidItems: PriorPaidInstallmentDetail[];
   /** Chuỗi tóm tắt chi tiết các đợt đã chi (VD: "Đợt 1 đã chi 20.055.600 VND (ngày 05/06/2026)") */
   priorPaidDetailText: string;
-  /**
-   * Lũy kế đã thanh toán đến thời điểm xem phiếu.
-   * Phiếu chưa chi: bằng priorPaidTotal. Phiếu đã chi: gồm cả đợt hiện tại.
-   */
-  cumulativePaidTotal: number;
-  cumulativePaidItems: PriorPaidInstallmentDetail[];
-  cumulativePaidDetailText: string;
   /** (6) Giá trị giữ lại Bảo hành (VNĐ) */
   warrantyRetentionAmount: number;
   /** Phần trăm giữ lại Bảo hành (%) */
@@ -1389,9 +1509,7 @@ export function computeFinalSettlementDnttBreakdown(
     | 'requestedAmount'
     | 'status'
   > &
-    Partial<
-      Pick<PaymentRequest, 'isLaborTncnContract' | 'laborGrossAmount' | 'isAdHocSplit' | 'paidDate'>
-    >,
+    Partial<Pick<PaymentRequest, 'isLaborTncnContract' | 'laborGrossAmount' | 'isAdHocSplit'>>,
   override?: {
     actualBaseAcceptanceAmount?: number | null;
     volumeAdjustmentNote?: string;
@@ -1424,22 +1542,6 @@ export function computeFinalSettlementDnttBreakdown(
       priorPaidTotal: 0,
       priorPaidItems: [],
       priorPaidDetailText: '',
-      cumulativePaidTotal: paymentRequest.status === 'PAID' ? thisPay : 0,
-      cumulativePaidItems:
-        paymentRequest.status === 'PAID' && thisPay > 0
-          ? [
-              {
-                id: paymentRequest.id,
-                label: paymentRequest.installmentLabel?.trim() || 'Đợt hiện tại',
-                amount: thisPay,
-                paidDate: paymentRequest.paidDate,
-              },
-            ]
-          : [],
-      cumulativePaidDetailText:
-        paymentRequest.status === 'PAID' && thisPay > 0
-          ? `${paymentRequest.installmentLabel?.trim() || 'Đợt hiện tại'} đã chi ${new Intl.NumberFormat('vi-VN').format(thisPay)} VND`
-          : '',
       warrantyRetentionAmount: 0,
       warrantyRetentionPercent: 0,
       warrantyMonths: 0,
@@ -1563,18 +1665,16 @@ export function computeFinalSettlementDnttBreakdown(
     }
   }
   const priorPaidTotal = priorPaidItems.reduce((s, item) => s + item.amount, 0);
-  const formatPaidDetailText = (items: PriorPaidInstallmentDetail[]) =>
-    items
-      .map((item) => {
-        const dateStr = item.paidDate
-          ? /^\d{4}-\d{2}-\d{2}/.test(item.paidDate.trim())
-            ? ` (ngày ${item.paidDate.slice(8, 10)}/${item.paidDate.slice(5, 7)}/${item.paidDate.slice(0, 4)})`
-            : ` (ngày ${item.paidDate})`
-          : '';
-        return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${dateStr}`;
-      })
-      .join('; ');
-  const priorPaidDetailText = formatPaidDetailText(priorPaidItems);
+  const priorPaidDetailText = priorPaidItems
+    .map((item) => {
+      const dateStr = item.paidDate
+        ? /^\d{4}-\d{2}-\d{2}/.test(item.paidDate.trim())
+          ? ` (ngày ${item.paidDate.slice(8, 10)}/${item.paidDate.slice(5, 7)}/${item.paidDate.slice(0, 4)})`
+          : ` (ngày ${item.paidDate})`
+        : '';
+      return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${dateStr}`;
+    })
+    .join('; ');
 
   // (6) Giá trị giữ lại Bảo hành (tính trên Tổng giá trị quyết toán cuối cùng)
   const warrantyRetentionPercent =
@@ -1627,22 +1727,6 @@ export function computeFinalSettlementDnttBreakdown(
     totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
   );
 
-  const currentPaidAmount =
-    paymentRequest.status === 'PAID' ? Math.max(0, Math.round(currentEquivalentGross)) : 0;
-  const cumulativePaidItems = [...priorPaidItems];
-  if (currentPaidAmount > 0) {
-    const currentInst = currentInstIdx >= 0 ? currentPo.installments[currentInstIdx] : undefined;
-    cumulativePaidItems.push({
-      id: `${currentPo.id}:${paymentRequest.installmentId || paymentRequest.id}`,
-      label: paymentRequest.installmentLabel?.trim() || currentInst?.label?.trim() || 'Đợt hiện tại',
-      amount: currentPaidAmount,
-      paidDate: paymentRequest.paidDate || currentInst?.paidDate,
-      poNumber: currentPo.poNumber,
-    });
-  }
-  const cumulativePaidTotal = cumulativePaidItems.reduce((s, item) => s + item.amount, 0);
-  const cumulativePaidDetailText = formatPaidDetailText(cumulativePaidItems);
-
   const isMultiInstallmentView = Boolean(
     isFinalStage ||
       paymentRequest.installmentOrder >= 2 ||
@@ -1666,9 +1750,6 @@ export function computeFinalSettlementDnttBreakdown(
     priorPaidTotal,
     priorPaidItems,
     priorPaidDetailText,
-    cumulativePaidTotal,
-    cumulativePaidItems,
-    cumulativePaidDetailText,
     warrantyRetentionAmount,
     warrantyRetentionPercent,
     warrantyMonths,
@@ -1855,6 +1936,8 @@ export interface CreateAdHocPaymentRequestPayload {
   amount: number;
   reason?: string;
   requestDate?: string;
+  /** Nối thêm đợt mới, giữ nguyên các đợt DRAFT hiện có. Dùng khi lập ĐNTT quyết toán đợt 2. */
+  appendWithoutAbsorbingDrafts?: boolean;
 }
 
 export interface CreateAdHocPaymentRequestResult {
@@ -2001,14 +2084,15 @@ export function createAdHocPaymentRequest(
   }
 
   const nextInstallments: PoPaymentInstallment[] = [];
-  let remainingToAbsorb = newInstGross;
+  let remainingToAbsorb = payload.appendWithoutAbsorbingDrafts ? 0 : newInstGross;
   let insertedNew = false;
 
   for (let i = 0; i < targetPo.installments.length; i++) {
     const inst = targetPo.installments[i];
     const matchedPr = prByInstId.get(inst.id);
     const isLockedInst = Boolean(
-      inst.isPaid ||
+      payload.appendWithoutAbsorbingDrafts ||
+        inst.isPaid ||
         matchedPr?.status === 'PAID' ||
         matchedPr?.status === 'COMPLETED' ||
         matchedPr?.status === 'APPROVED_WAITING_PAYMENT' ||
@@ -2048,7 +2132,7 @@ export function createAdHocPaymentRequest(
     }
   }
 
-  if (!insertedNew) {
+  if (!nextInstallments.some((inst) => inst.id === newInstallment.id)) {
     nextInstallments.push(newInstallment);
   }
 

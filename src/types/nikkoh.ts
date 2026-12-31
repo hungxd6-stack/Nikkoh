@@ -1942,6 +1942,10 @@ export interface PaymentRequest {
   paidById?: string;
   paidByName?: string;
   paidAt?: string;
+  /** Bản PDF lưu của phiếu ĐNTT trước khi tách đợt quyết toán */
+  archivedPdfUrl?: string;
+  archivedPdfName?: string;
+  archivedAt?: string;
   accountantAdjustmentNote?: string;
   createdById: string;
   createdByName: string;
@@ -2089,6 +2093,8 @@ export interface PoInlineAddendum {
 export interface PurchaseOrder {
   id: string;
   poNumber: string;
+  /** Mã ngắn dùng cho nội dung chuyển khoản, ví dụ NK969-DIEN-03 */
+  bankPaymentCode?: string;
   revision: number;
   poDate: string;
   partnerType: PoPartnerType;

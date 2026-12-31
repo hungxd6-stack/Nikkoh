@@ -16,6 +16,7 @@ import {
   needsFormalContract,
   suggestContractNumber,
   suggestPartnerCode,
+  suggestPoBankCode,
   suggestPoNumber,
 } from './purchaseOrders';
 import {
@@ -2182,6 +2183,7 @@ export function applyKt02ExcelImportToProject(
     const newPo: PurchaseOrder = {
       id: poId,
       poNumber,
+      bankPaymentCode: suggestPoBankCode(project.code, partnerCode, poNumber),
       revision: 0,
       poDate: importDate,
       partnerType,

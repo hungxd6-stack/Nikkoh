@@ -18,12 +18,15 @@ import {
 } from 'lucide-react';
 import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
 import { uploadFileToNikkohStorage } from '../services/storageService';
+import { generateClientDocumentPdfFile } from '../utils/clientPdfExport';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   buildFinalSettlementSaveUpdates,
   buildPaymentRequestPdfFilename,
   computeFinalSettlementDnttBreakdown,
   computePoDnttRemainingSummary,
+  findSettlementRemainderCoveredByOtherPo,
+  shouldCreateSettlementFollowUpInstallment,
   ConfirmPaymentRequestPaidPayload,
   CreateAdHocPaymentRequestPayload,
   stripRemainderSuffix,
@@ -35,7 +38,12 @@ import {
   canConfirmPaymentRequestPaid,
   canUnlockPostPaymentAdjustment,
 } from '../utils/permissions';
-import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
+import {
+  buildBankTransferMemo,
+  computePoFinancials,
+  resolveLaborTncnRateForPo,
+  resolvePoBankCode,
+} from '../utils/purchaseOrders';
 import { COMPANY_LEGAL_NAME } from '../utils/companyInfo';
 import {
   calculateLockedPoTaxBreakdown,
@@ -351,7 +359,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   siblingPaymentRequests,
   onSelectSiblingRequest,
   onCreateAdHocPaymentRequest,
-  onOpenAddendumDraft,
   embedded = false,
   isUnsavedDraft = false,
   isPoApprovedForDntt,
@@ -665,7 +672,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setContractNumber(paymentRequest.contractNumber);
     setContractDate(paymentRequest.contractDate);
     setPartnerName(paymentRequest.partnerName);
-    setContractTotalAmount(paymentRequest.contractTotalAmount);
+    setContractTotalAmount(installmentContractTotalAmount);
     setInstallmentPercent(paymentRequest.installmentPercent);
     setRequestedAmount(paymentRequest.requestedAmount);
     setActualPaymentAmount(paymentRequest.actualPaymentAmount);
@@ -832,6 +839,24 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     }
     return linkedPo;
   }, [linkedPo, project.purchaseOrders]);
+  const poContractTotalAmount = rootPo
+    ? computePoFinancials(rootPo).totalAmount
+    : paymentRequest.contractTotalAmount;
+  const isFirstInstallmentView =
+    (paymentRequest.installmentOrder || 1) <= 1 && !paymentRequest.isAdHocSplit;
+  const installmentContractTotalAmount = isFirstInstallmentView
+    ? poContractTotalAmount
+    : paymentRequest.contractTotalAmount;
+  const sheetContractTotalAmount =
+    isFirstInstallmentView && !inlineDirty
+      ? installmentContractTotalAmount
+      : contractTotalAmount;
+
+  useEffect(() => {
+    if (!inlineDirty) {
+      setContractTotalAmount(installmentContractTotalAmount);
+    }
+  }, [installmentContractTotalAmount, inlineDirty, paymentRequest.id]);
   const isLaborContract = Boolean(
     paymentRequest.isLaborTncnContract || linkedPo?.partnerType === 'LABOR'
   );
@@ -883,23 +908,25 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const canEditFinalSettlement =
     (!isPaid || isPostPayAdjUnlocked) &&
     !isUnsavedDraft &&
-    settlementBreakdown.isFinalStage &&
+    (settlementBreakdown.isFinalStage || isFirstInstallmentView) &&
     (canEdit || isPostPayAdjUnlocked) &&
     (currentUser.role === 'PURCHASING' ||
       currentUser.role === 'ACCOUNTANT' ||
       currentUser.role === 'SUPER_ADMIN');
 
   const showFinalSettlementTable =
+    !isFirstInstallmentView &&
     settlementBreakdown.isFinalStage &&
     Boolean(linkedPo) &&
     (!isLaborContract ||
       settlementBreakdown.hasVolumeAdjustment ||
       settlementBreakdown.hasAddendums ||
-      settlementBreakdown.priorPaidTotal > 0 ||
-      settlementBreakdown.cumulativePaidTotal > 0);
+      settlementBreakdown.priorPaidTotal > 0);
 
   const showMultiInstallmentTable = Boolean(
-    linkedPo && (showFinalSettlementTable || settlementBreakdown.isMultiInstallmentView)
+    !isFirstInstallmentView &&
+      linkedPo &&
+      (showFinalSettlementTable || settlementBreakdown.isMultiInstallmentView)
   );
 
   const displayedActualAmount =
@@ -1017,21 +1044,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     () => (linkedPo ? computePoDnttRemainingSummary(project, linkedPo) : null),
     [linkedPo, project]
   );
-  const settlementDeltaGross = settlementBreakdown.volumeAdjustmentDelta;
-  const canCreateSupplementDocs = Boolean(
-    linkedPo &&
-      !linkedPo.isPaidFromAdvance &&
-      (currentUser.role === 'SUPER_ADMIN' ||
-        currentUser.role === 'ACCOUNTANT' ||
-        currentUser.role === 'PURCHASING')
-  );
-  const supplementDnttAmount = Math.max(
-    0,
-    standaloneRemainingSummary?.availableAmount ||
-      settlementBreakdown.remainingUnpaidAfterThis ||
-      0
-  );
-
   const amountInWords = useMemo(
     () =>
       `${numberToVietnameseWords(displayedActualAmount)}${
@@ -1057,40 +1069,133 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
         volumeAdjustmentNote: cleanNote,
       }
     );
+    const previousSettlementAmount =
+      typeof rootPo?.finalSettlementAmount === 'number'
+        ? rootPo.finalSettlementAmount
+        : typeof linkedPo?.finalSettlementAmount === 'number'
+        ? linkedPo.finalSettlementAmount
+        : undefined;
+    const currentInstallmentPaidOrRequested = Math.max(
+      0,
+      Math.round(
+        paymentRequest.status === 'PAID'
+          ? paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0
+          : paymentRequest.requestedAmount || paymentRequest.actualPaymentAmount || 0
+      )
+    );
+    const remainingAfterThisInstallment = Math.max(
+      0,
+      preview.totalFinalSettlement -
+        Math.max(preview.priorPaidTotal, currentInstallmentPaidOrRequested) -
+        preview.warrantyRetentionAmount
+    );
+    const hasFollowUpInstallment = Boolean(
+      (siblingPaymentRequests ?? []).some(
+        (req) =>
+          req.id !== paymentRequest.id &&
+          (req.installmentOrder > (paymentRequest.installmentOrder || 1) || req.isAdHocSplit)
+      ) || (linkedPo?.installments.length ?? 0) > 1
+    );
+    const shouldCreateFollowUp = shouldCreateSettlementFollowUpInstallment({
+      previousSettlementAmount,
+      nextSettlementAmount: cleanAmt,
+      contractAmount: preview.baseContractAmount,
+      remainingUnpaid: remainingAfterThisInstallment,
+      hasFollowUpInstallment,
+    });
+    const coveringPo =
+      shouldCreateFollowUp && linkedPo
+        ? findSettlementRemainderCoveredByOtherPo(project, linkedPo, remainingAfterThisInstallment)
+        : undefined;
+
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    const keepPaidAmount = paymentRequest.status === 'PAID';
-    const res = await onSaveDetails(
-      paymentRequest.id,
-      buildFinalSettlementSaveUpdates({
-        paymentRequest,
-        finalSettlementAmount: cleanAmt,
-        finalSettlementNote: cleanNote,
-        totalFinalSettlement: preview.totalFinalSettlement,
-        thisTimePayment: preview.thisTimePayment,
-      })
-    );
-    setSaving(false);
+
+    const settlementUpdates = buildFinalSettlementSaveUpdates({
+      paymentRequest,
+      finalSettlementAmount: cleanAmt,
+      finalSettlementNote: cleanNote,
+      totalFinalSettlement: preview.totalFinalSettlement,
+      thisTimePayment: preview.thisTimePayment,
+    });
+
+    if (shouldCreateFollowUp && isFirstInstallmentView && dnttSheetRef.current) {
+      try {
+        const archiveName = `${buildPaymentRequestPdfFilename(paymentRequest)}.pdf`;
+        const archiveFile = await generateClientDocumentPdfFile([dnttSheetRef.current], {
+          format: 'a4',
+          orientation: 'portrait',
+          fileName: archiveName,
+        });
+        const uploadRes = await uploadFileToNikkohStorage(
+          archiveFile,
+          'settlement-sheets',
+          project.id
+        );
+        if (uploadRes.ok && uploadRes.publicUrl) {
+          settlementUpdates.archivedPdfUrl = uploadRes.publicUrl;
+          settlementUpdates.archivedPdfName = uploadRes.fileName || archiveName;
+          settlementUpdates.archivedAt = new Date().toISOString();
+        }
+      } catch {
+        // Settlement save still proceeds if the archive PDF cannot be generated.
+      }
+    }
+
+    const res = await onSaveDetails(paymentRequest.id, settlementUpdates);
     if (!res.ok) {
+      setSaving(false);
       setErrorMsg(res.error || 'Không thể lưu giá trị nghiệm thu quyết toán.');
       return;
     }
-    setContractTotalAmount(preview.totalFinalSettlement);
-    if (!keepPaidAmount) {
-      setRequestedAmount(preview.thisTimePayment);
-      setActualPaymentAmount(preview.thisTimePayment);
-      setAcctPayAmount(preview.thisTimePayment);
+
+    let followUpMsg = '';
+    if (shouldCreateFollowUp && coveringPo) {
+      followUpMsg = ` Phần còn lại ${formatVND(
+        remainingAfterThisInstallment
+      )} đã nằm trên PO ${coveringPo.poNumber}, nên không lập thêm ĐNTT đợt 2.`;
+    } else if (
+      shouldCreateFollowUp &&
+      onCreateAdHocPaymentRequest &&
+      linkedPo &&
+      remainingAfterThisInstallment > 0
+    ) {
+      const nextSeq = Math.max(
+        2,
+        standaloneRemainingSummary?.nextSequenceNumber ||
+          (linkedPo.installments.length || 1) + 1
+      );
+      const created = await onCreateAdHocPaymentRequest(linkedPo.id, {
+        label: `Đợt ${nextSeq} - Quyết toán`,
+        amount: remainingAfterThisInstallment,
+        reason: `Thanh toán phần còn lại theo giá trị quyết toán ${formatVND(cleanAmt)}`,
+        requestDate: todayIso,
+        appendWithoutAbsorbingDrafts: true,
+      });
+      if (!created.ok) {
+        setSaving(false);
+        setSettlementDirty(false);
+        setErrorMsg(
+          created.error ||
+            'Đã lưu quyết toán nhưng chưa lập được ĐNTT đợt 2 cho phần còn phải thanh toán.'
+        );
+        return;
+      }
+      if (created.paymentRequest && onSelectSiblingRequest) {
+        onSelectSiblingRequest(created.paymentRequest.id);
+      }
+      followUpMsg = ` Đã lập ${created.paymentRequest?.installmentLabel || 'ĐNTT đợt 2'} cho phần còn phải thanh toán ${formatVND(
+        remainingAfterThisInstallment
+      )}.`;
     }
+
+    setSaving(false);
     setSettlementDirty(false);
     setSuccessMsg(
-      keepPaidAmount
-        ? `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
-            cleanAmt
-          )}. Số đã thanh toán của đợt này giữ nguyên; phần chênh còn lại lập ĐNTT đợt tiếp theo.`
-        : `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
-            cleanAmt
-          )} và tự động đồng bộ Tổng HĐ / Quyết toán & Công nợ trên Bảng KT-02.`
+      `Đã cập nhật giá trị quyết toán ${formatVND(
+        cleanAmt
+      )} vào PO.${settlementUpdates.archivedPdfUrl ? ' Đã lưu bản ĐNTT đợt 1.' : ''}${followUpMsg}`
     );
   };
 
@@ -1108,7 +1213,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
-    const keepPaidAmount = paymentRequest.status === 'PAID';
     const res = await onSaveDetails(
       paymentRequest.id,
       buildFinalSettlementSaveUpdates({
@@ -1126,18 +1230,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     }
     setSettlementInputAmount(preview.baseContractAmount);
     setSettlementInputNote('');
-    setContractTotalAmount(preview.totalFinalSettlement);
-    if (!keepPaidAmount) {
-      setRequestedAmount(preview.thisTimePayment);
-      setActualPaymentAmount(preview.thisTimePayment);
-      setAcctPayAmount(preview.thisTimePayment);
-    }
     setSettlementDirty(false);
-    setSuccessMsg(
-      keepPaidAmount
-        ? 'Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc. Số đã thanh toán của đợt này giữ nguyên.'
-        : 'Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc và đồng bộ Bảng KT-02.'
-    );
+    setSuccessMsg('Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc. Số của ĐNTT đợt 1 giữ nguyên.');
   };
 
   const acctRemainderPreview = useMemo(() => {
@@ -1764,7 +1858,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     Giá trị Hợp đồng sau VAT (VNĐ)
                   </label>
                   <CurrencyInput
-                    value={contractTotalAmount}
+                    value={sheetContractTotalAmount}
                     onChangeValue={setContractTotalAmount}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular font-bold"
                   />
@@ -2207,7 +2301,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     Nghiệm thu Quyết toán Thực tế — Tăng / Giảm khối lượng HĐ gốc (Trường hợp A)
                   </p>
                   <p className="text-[11px] text-indigo-800/90 mt-0.5">
-                    Khi quyết toán lệch hợp đồng, lập PO bổ sung / Phụ lục hoặc ĐNTT bổ sung cho phần chênh. Số đã chi của đợt cũ giữ nguyên.
+                    Khi lưu giá trị quyết toán khác giá trị cũ, PO được cập nhật và ĐNTT đợt 2 được lập cho phần còn phải thanh toán. Phiếu đợt 1 được lưu thành file.
                   </p>
                 </div>
                 <div className="text-right font-mono-tabular text-[11px] shrink-0">
@@ -2307,17 +2401,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </strong>
                 </span>
                 <span>
-                  <span className="font-sans text-slate-600">
-                    {isPaid ? 'Đã thanh toán lũy kế: ' : 'Đã chi trước: '}
-                  </span>
+                  <span className="font-sans text-slate-600">Đã chi trước: </span>
                   <strong className="text-emerald-700">
-                    -
-                    {formatNumberPlain(
-                      isPaid
-                        ? settlementBreakdown.cumulativePaidTotal
-                        : settlementBreakdown.priorPaidTotal
-                    )}{' '}
-                    VND
+                    -{formatNumberPlain(settlementBreakdown.priorPaidTotal)} VND
                   </strong>
                 </span>
                 {settlementBreakdown.warrantyRetentionAmount > 0 && (
@@ -2345,80 +2431,20 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </span>
                 )}
               </div>
-              {canCreateSupplementDocs && settlementDeltaGross !== 0 && (
-                <div
-                  data-testid="dntt-settlement-supplement-actions"
-                  className="flex flex-wrap items-center gap-2 pt-1"
+              {paymentRequest.archivedPdfUrl && (
+                <a
+                  href={paymentRequest.archivedPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="dntt-archived-pdf-link"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 hover:underline"
                 >
-                  <p className="w-full text-[11px] font-semibold text-indigo-950">
-                    Quyết toán lệch HĐ gốc {formatVND(settlementDeltaGross)}. Chọn hồ sơ bổ sung:
-                  </p>
-                  {onOpenAddendumDraft && (
-                    <button
-                      type="button"
-                      data-testid="dntt-create-addendum-btn"
-                      disabled={saving}
-                      onClick={() =>
-                        onOpenAddendumDraft({
-                          deltaGross: settlementDeltaGross,
-                          workScope: `Điều chỉnh khối lượng theo nghiệm thu quyết toán ${formatVND(
-                            settlementBreakdown.actualBaseAcceptanceAmount
-                          )}`,
-                          note:
-                            settlementInputNote.trim() ||
-                            'Căn cứ Biên bản nghiệm thu khối lượng thực tế',
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer disabled:opacity-60"
-                    >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>Lập PO bổ sung / Phụ lục</span>
-                    </button>
-                  )}
-                  {onCreateAdHocPaymentRequest && linkedPo && (
-                    <button
-                      type="button"
-                      data-testid="dntt-create-supplement-dntt-btn"
-                      disabled={saving || supplementDnttAmount <= 0}
-                      onClick={async () => {
-                        const nextSeq = standaloneRemainingSummary?.nextSequenceNumber || 2;
-                        setSaving(true);
-                        setErrorMsg(null);
-                        const res = await onCreateAdHocPaymentRequest(linkedPo.id, {
-                          label: `Đợt ${nextSeq} - Bổ sung quyết toán`,
-                          amount: supplementDnttAmount,
-                          reason: `Thanh toán phần chênh quyết toán ${formatVND(settlementDeltaGross)}`,
-                          requestDate: todayIso,
-                        });
-                        setSaving(false);
-                        if (!res.ok) {
-                          setErrorMsg(res.error || 'Không thể lập ĐNTT bổ sung.');
-                          return;
-                        }
-                        if (res.paymentRequest && onSelectSiblingRequest) {
-                          onSelectSiblingRequest(res.paymentRequest.id);
-                        }
-                        setSuccessMsg(
-                          `Đã tạo ĐNTT bổ sung ${formatVND(
-                            res.paymentRequest?.requestedAmount || supplementDnttAmount
-                          )}.`
-                        );
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
-                    >
-                      <Plus className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        Lập ĐNTT bổ sung
-                        {supplementDnttAmount > 0 ? ` (${formatVND(supplementDnttAmount)})` : ''}
-                      </span>
-                    </button>
-                  )}
-                  {supplementDnttAmount <= 0 && (
-                    <p className="w-full text-[11px] text-amber-800">
-                      Phần còn lại đang bằng 0 vì số đã chi của đợt này đang bằng giá trị quyết toán. Cần trả số đã chi về đúng số đã thanh toán thực tế rồi mới lập ĐNTT bổ sung.
-                    </p>
-                  )}
-                </div>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    Bản lưu ĐNTT đợt 1
+                    {paymentRequest.archivedPdfName ? ` (${paymentRequest.archivedPdfName})` : ''}
+                  </span>
+                </a>
               )}
             </div>
           )}
@@ -2608,6 +2634,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </p>
                 </div>
               </div>
+              {linkedPo && (
+                <p
+                  data-testid="dntt-bank-transfer-memo"
+                  className="mb-4 text-[11px] font-mono-tabular font-bold text-sky-900"
+                >
+                  Nội dung CK:{' '}
+                  {buildBankTransferMemo({
+                    poBankCode: resolvePoBankCode(linkedPo, project.code),
+                    installmentOrder: paymentRequest.installmentOrder || 1,
+                    partnerName: paymentRequest.partnerName,
+                  })}
+                </p>
+              )}
 
             {/* Title + Red ĐÃ THANH TOÁN Stamp when paid (Freely Editable) */}
             <div className="relative text-center mb-5">
@@ -2880,37 +2919,21 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                   </tr>
 
-                  {/* 5. Lũy kế đã thanh toán */}
+                  {/* 5. Lũy kế đã thanh toán các đợt trước */}
                   <tr data-testid="dntt-settlement-row-prior-paid">
                     <td className="border border-slate-800 px-2.5 py-2">
-                      <span>
-                        {isPaid
-                          ? 'Trừ: Lũy kế đã thanh toán:'
-                          : 'Trừ: Lũy kế đã thanh toán các đợt trước:'}
-                      </span>
+                      <span>Trừ: Lũy kế đã thanh toán các đợt trước:</span>
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
-                      {(isPaid
-                        ? settlementBreakdown.cumulativePaidTotal
-                        : settlementBreakdown.priorPaidTotal) > 0
-                        ? `-${formatNumberPlain(
-                            isPaid
-                              ? settlementBreakdown.cumulativePaidTotal
-                              : settlementBreakdown.priorPaidTotal
-                          )}`
+                      {settlementBreakdown.priorPaidTotal > 0
+                        ? `-${formatNumberPlain(settlementBreakdown.priorPaidTotal)}`
                         : '0'}
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                      {(isPaid
-                        ? settlementBreakdown.cumulativePaidItems
-                        : settlementBreakdown.priorPaidItems
-                      ).length > 0 ? (
+                      {settlementBreakdown.priorPaidItems.length > 0 ? (
                         <div className="space-y-0.5">
-                          {(isPaid
-                            ? settlementBreakdown.cumulativePaidItems
-                            : settlementBreakdown.priorPaidItems
-                          ).map((item) => (
+                          {settlementBreakdown.priorPaidItems.map((item) => (
                             <div key={item.id}>
                               • {item.label}:{' '}
                               <strong className="font-mono-tabular">
@@ -2924,7 +2947,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           ))}
                         </div>
                       ) : (
-                        isPaid ? 'Chưa ghi nhận khoản đã chi' : 'Chưa thanh toán đợt trước'
+                        'Chưa thanh toán đợt trước'
                       )}
                     </td>
                   </tr>
@@ -3082,8 +3105,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ? settlementBreakdown.warrantyRetentionAmount > 0
                           ? 'Đã thanh toán hết phần đến hạn (chưa tính tiền giữ BH)'
                           : 'Đã thanh toán đủ 100% giá trị quyết toán'
-                        : isPaid
-                        ? 'Còn lại = quyết toán − lũy kế đã thanh toán'
                         : 'Số dư còn lại thanh toán các đợt tiếp theo'}
                     </td>
                   </tr>
@@ -3307,7 +3328,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       <span className="inline-flex items-start justify-end w-full">
                         {canMutateDntt && !isUnsavedDraft ? (
                           <CurrencyInput
-                            value={contractTotalAmount}
+                            value={sheetContractTotalAmount}
                             onChangeValue={(val) => {
                               setContractTotalAmount(val);
                               setInlineDirty(true);
@@ -3315,7 +3336,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                             className="w-full text-right font-mono-tabular font-semibold bg-transparent border border-transparent hover:border-slate-300 focus:border-blue-500 focus:bg-blue-50/40 focus:outline-none rounded px-1 py-0.5 print:border-0 print:p-0"
                           />
                         ) : (
-                          <span>{formatNumberPlain(contractTotalAmount)}</span>
+                          <span>{formatNumberPlain(sheetContractTotalAmount)}</span>
                         )}
                         {renderFieldPin('contractTotalAmount', 'Giá trị Hợp đồng (bao gồm VAT)', 'dntt-audit-pin-contractTotalAmount')}
                       </span>
