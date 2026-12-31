@@ -631,12 +631,16 @@ test('createAdHocPaymentRequest splits independent dnttList installments while k
   assert.equal(bd2.priorPaidTotal, 50_000_000);
   assert.equal(bd2.priorPaidItems.length, 1);
   assert.equal(bd2.priorPaidItems[0].paidDate, '2026-06-15');
+  assert.equal(bd2.cumulativePaidTotal, 50_000_000);
   assert.equal(bd2.remainingUnpaidAfterThis, 90_000_000);
 
   // Verify viewing Đợt 1 does NOT include Đợt 2 in priorPaidItems
   const bd1 = computeFinalSettlementDnttBreakdown(project, poAfterAdHoc, d1Preserved);
   assert.equal(bd1.priorPaidTotal, 0);
   assert.equal(bd1.priorPaidItems.length, 0);
+  assert.equal(bd1.cumulativePaidTotal, 50_000_000);
+  assert.equal(bd1.cumulativePaidItems.length, 1);
+  assert.equal(bd1.cumulativePaidItems[0].paidDate, '2026-06-15');
 
   // Run full 3-step lifecycle on Đợt 2 - Đột xuất
   const d2Submitted = applyDnttTierApproval(
@@ -778,6 +782,7 @@ test('saving a higher final settlement on a PAID dntt keeps the paid amount and 
     status: 'PAID' as const,
     requestedAmount: 4_813_992,
     actualPaymentAmount: 4_813_992,
+    paidDate: '2026-12-07',
     isLaborTncnContract: false,
   };
   const po = mkPo({
@@ -826,6 +831,10 @@ test('saving a higher final settlement on a PAID dntt keeps the paid amount and 
   const bd = computeFinalSettlementDnttBreakdown(project, po, paidReq as any);
   assert.equal(bd.totalFinalSettlement, 19_399_096);
   assert.equal(bd.thisTimePayment, 4_813_992);
+  assert.equal(bd.priorPaidTotal, 0);
+  assert.equal(bd.cumulativePaidTotal, 4_813_992);
+  assert.equal(bd.cumulativePaidItems.length, 1);
+  assert.equal(bd.cumulativePaidItems[0].paidDate, '2026-12-07');
   assert.equal(bd.remainingUnpaidAfterThis, 14_585_104);
 
   const remaining = computePoDnttRemainingSummary(project, po);

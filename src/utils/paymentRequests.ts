@@ -1322,6 +1322,13 @@ export interface FinalSettlementDnttBreakdown {
   priorPaidItems: PriorPaidInstallmentDetail[];
   /** Chuỗi tóm tắt chi tiết các đợt đã chi (VD: "Đợt 1 đã chi 20.055.600 VND (ngày 05/06/2026)") */
   priorPaidDetailText: string;
+  /**
+   * Lũy kế đã thanh toán đến thời điểm xem phiếu.
+   * Phiếu chưa chi: bằng priorPaidTotal. Phiếu đã chi: gồm cả đợt hiện tại.
+   */
+  cumulativePaidTotal: number;
+  cumulativePaidItems: PriorPaidInstallmentDetail[];
+  cumulativePaidDetailText: string;
   /** (6) Giá trị giữ lại Bảo hành (VNĐ) */
   warrantyRetentionAmount: number;
   /** Phần trăm giữ lại Bảo hành (%) */
@@ -1382,7 +1389,9 @@ export function computeFinalSettlementDnttBreakdown(
     | 'requestedAmount'
     | 'status'
   > &
-    Partial<Pick<PaymentRequest, 'isLaborTncnContract' | 'laborGrossAmount' | 'isAdHocSplit'>>,
+    Partial<
+      Pick<PaymentRequest, 'isLaborTncnContract' | 'laborGrossAmount' | 'isAdHocSplit' | 'paidDate'>
+    >,
   override?: {
     actualBaseAcceptanceAmount?: number | null;
     volumeAdjustmentNote?: string;
@@ -1415,6 +1424,22 @@ export function computeFinalSettlementDnttBreakdown(
       priorPaidTotal: 0,
       priorPaidItems: [],
       priorPaidDetailText: '',
+      cumulativePaidTotal: paymentRequest.status === 'PAID' ? thisPay : 0,
+      cumulativePaidItems:
+        paymentRequest.status === 'PAID' && thisPay > 0
+          ? [
+              {
+                id: paymentRequest.id,
+                label: paymentRequest.installmentLabel?.trim() || 'Đợt hiện tại',
+                amount: thisPay,
+                paidDate: paymentRequest.paidDate,
+              },
+            ]
+          : [],
+      cumulativePaidDetailText:
+        paymentRequest.status === 'PAID' && thisPay > 0
+          ? `${paymentRequest.installmentLabel?.trim() || 'Đợt hiện tại'} đã chi ${new Intl.NumberFormat('vi-VN').format(thisPay)} VND`
+          : '',
       warrantyRetentionAmount: 0,
       warrantyRetentionPercent: 0,
       warrantyMonths: 0,
@@ -1538,16 +1563,18 @@ export function computeFinalSettlementDnttBreakdown(
     }
   }
   const priorPaidTotal = priorPaidItems.reduce((s, item) => s + item.amount, 0);
-  const priorPaidDetailText = priorPaidItems
-    .map((item) => {
-      const dateStr = item.paidDate
-        ? /^\d{4}-\d{2}-\d{2}/.test(item.paidDate.trim())
-          ? ` (ngày ${item.paidDate.slice(8, 10)}/${item.paidDate.slice(5, 7)}/${item.paidDate.slice(0, 4)})`
-          : ` (ngày ${item.paidDate})`
-        : '';
-      return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${dateStr}`;
-    })
-    .join('; ');
+  const formatPaidDetailText = (items: PriorPaidInstallmentDetail[]) =>
+    items
+      .map((item) => {
+        const dateStr = item.paidDate
+          ? /^\d{4}-\d{2}-\d{2}/.test(item.paidDate.trim())
+            ? ` (ngày ${item.paidDate.slice(8, 10)}/${item.paidDate.slice(5, 7)}/${item.paidDate.slice(0, 4)})`
+            : ` (ngày ${item.paidDate})`
+          : '';
+        return `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND${dateStr}`;
+      })
+      .join('; ');
+  const priorPaidDetailText = formatPaidDetailText(priorPaidItems);
 
   // (6) Giá trị giữ lại Bảo hành (tính trên Tổng giá trị quyết toán cuối cùng)
   const warrantyRetentionPercent =
@@ -1600,6 +1627,22 @@ export function computeFinalSettlementDnttBreakdown(
     totalFinalSettlement - priorPaidTotal - currentEquivalentGross - warrantyRetentionAmount
   );
 
+  const currentPaidAmount =
+    paymentRequest.status === 'PAID' ? Math.max(0, Math.round(currentEquivalentGross)) : 0;
+  const cumulativePaidItems = [...priorPaidItems];
+  if (currentPaidAmount > 0) {
+    const currentInst = currentInstIdx >= 0 ? currentPo.installments[currentInstIdx] : undefined;
+    cumulativePaidItems.push({
+      id: `${currentPo.id}:${paymentRequest.installmentId || paymentRequest.id}`,
+      label: paymentRequest.installmentLabel?.trim() || currentInst?.label?.trim() || 'Đợt hiện tại',
+      amount: currentPaidAmount,
+      paidDate: paymentRequest.paidDate || currentInst?.paidDate,
+      poNumber: currentPo.poNumber,
+    });
+  }
+  const cumulativePaidTotal = cumulativePaidItems.reduce((s, item) => s + item.amount, 0);
+  const cumulativePaidDetailText = formatPaidDetailText(cumulativePaidItems);
+
   const isMultiInstallmentView = Boolean(
     isFinalStage ||
       paymentRequest.installmentOrder >= 2 ||
@@ -1623,6 +1666,9 @@ export function computeFinalSettlementDnttBreakdown(
     priorPaidTotal,
     priorPaidItems,
     priorPaidDetailText,
+    cumulativePaidTotal,
+    cumulativePaidItems,
+    cumulativePaidDetailText,
     warrantyRetentionAmount,
     warrantyRetentionPercent,
     warrantyMonths,

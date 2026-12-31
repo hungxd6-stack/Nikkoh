@@ -895,7 +895,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     (!isLaborContract ||
       settlementBreakdown.hasVolumeAdjustment ||
       settlementBreakdown.hasAddendums ||
-      settlementBreakdown.priorPaidTotal > 0);
+      settlementBreakdown.priorPaidTotal > 0 ||
+      settlementBreakdown.cumulativePaidTotal > 0);
 
   const showMultiInstallmentTable = Boolean(
     linkedPo && (showFinalSettlementTable || settlementBreakdown.isMultiInstallmentView)
@@ -2306,9 +2307,17 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </strong>
                 </span>
                 <span>
-                  <span className="font-sans text-slate-600">Đã chi trước: </span>
+                  <span className="font-sans text-slate-600">
+                    {isPaid ? 'Đã thanh toán lũy kế: ' : 'Đã chi trước: '}
+                  </span>
                   <strong className="text-emerald-700">
-                    -{formatNumberPlain(settlementBreakdown.priorPaidTotal)} VND
+                    -
+                    {formatNumberPlain(
+                      isPaid
+                        ? settlementBreakdown.cumulativePaidTotal
+                        : settlementBreakdown.priorPaidTotal
+                    )}{' '}
+                    VND
                   </strong>
                 </span>
                 {settlementBreakdown.warrantyRetentionAmount > 0 && (
@@ -2871,21 +2880,37 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                   </tr>
 
-                  {/* 5. Lũy kế đã thanh toán các đợt trước */}
+                  {/* 5. Lũy kế đã thanh toán */}
                   <tr data-testid="dntt-settlement-row-prior-paid">
                     <td className="border border-slate-800 px-2.5 py-2">
-                      <span>Trừ: Lũy kế đã thanh toán các đợt trước:</span>
+                      <span>
+                        {isPaid
+                          ? 'Trừ: Lũy kế đã thanh toán:'
+                          : 'Trừ: Lũy kế đã thanh toán các đợt trước:'}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
-                      {settlementBreakdown.priorPaidTotal > 0
-                        ? `-${formatNumberPlain(settlementBreakdown.priorPaidTotal)}`
+                      {(isPaid
+                        ? settlementBreakdown.cumulativePaidTotal
+                        : settlementBreakdown.priorPaidTotal) > 0
+                        ? `-${formatNumberPlain(
+                            isPaid
+                              ? settlementBreakdown.cumulativePaidTotal
+                              : settlementBreakdown.priorPaidTotal
+                          )}`
                         : '0'}
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                      {settlementBreakdown.priorPaidItems.length > 0 ? (
+                      {(isPaid
+                        ? settlementBreakdown.cumulativePaidItems
+                        : settlementBreakdown.priorPaidItems
+                      ).length > 0 ? (
                         <div className="space-y-0.5">
-                          {settlementBreakdown.priorPaidItems.map((item) => (
+                          {(isPaid
+                            ? settlementBreakdown.cumulativePaidItems
+                            : settlementBreakdown.priorPaidItems
+                          ).map((item) => (
                             <div key={item.id}>
                               • {item.label}:{' '}
                               <strong className="font-mono-tabular">
@@ -2899,7 +2924,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           ))}
                         </div>
                       ) : (
-                        'Chưa thanh toán đợt trước'
+                        isPaid ? 'Chưa ghi nhận khoản đã chi' : 'Chưa thanh toán đợt trước'
                       )}
                     </td>
                   </tr>
@@ -3057,6 +3082,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ? settlementBreakdown.warrantyRetentionAmount > 0
                           ? 'Đã thanh toán hết phần đến hạn (chưa tính tiền giữ BH)'
                           : 'Đã thanh toán đủ 100% giá trị quyết toán'
+                        : isPaid
+                        ? 'Còn lại = quyết toán − lũy kế đã thanh toán'
                         : 'Số dư còn lại thanh toán các đợt tiếp theo'}
                     </td>
                   </tr>
