@@ -35,6 +35,7 @@ export type BankMatchKind =
   | 'CLIENT_IN'
   | 'DNTT_OUT'
   | 'KT02_OUT'
+  | 'EXPENSE_ATTACH'
   | 'CREATE_EXPENSE'
   | 'ALREADY_RECORDED'
   | 'UNMATCHED';
@@ -47,6 +48,8 @@ export interface BankTransactionMatch {
   stage?: ClientPaymentStageKey;
   paymentRequestId?: string;
   kt02EntryId?: string;
+  expenseId?: string;
+  alreadyPaid?: boolean;
   expenseCategory?: ExpenseCategory;
   label: string;
   reason: string;
@@ -163,6 +166,74 @@ function haystackOf(tx: BankStatementTransaction): string {
   return stripDiacritics(
     `${tx.description} ${tx.counterpartyName} ${tx.counterpartyAccount} ${tx.reference}`
   );
+}
+
+const NAME_STOPWORDS = new Set([
+  'cong',
+  'ty',
+  'tnhh',
+  'co',
+  'phan',
+  'dich',
+  'vu',
+  'thuong',
+  'mai',
+  'xay',
+  'dung',
+  'noi',
+  'that',
+  'va',
+  'viet',
+  'nam',
+  'cty',
+  'dv',
+  'tm',
+  'sx',
+  'san',
+  'xuat',
+]);
+
+function compactName(value: string): string {
+  return stripDiacritics(value).replace(/[^a-z0-9]+/g, '');
+}
+
+function distinctiveNameTokens(value: string): string[] {
+  return stripDiacritics(value)
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 2 && !NAME_STOPWORDS.has(token));
+}
+
+function nameHitsHaystack(haystack: string, name: string): boolean {
+  const compact = compactName(name);
+  if (compact.length >= 6 && haystack.replace(/[^a-z0-9]+/g, '').includes(compact)) {
+    return true;
+  }
+  const tokens = distinctiveNameTokens(name);
+  if (tokens.length === 0) return false;
+  const last = tokens[tokens.length - 1];
+  if (!haystack.includes(last)) return false;
+  if (tokens.length === 1) return last.length >= 4;
+  return tokens.slice(0, -1).some((token) => token.length >= 3 && haystack.includes(token));
+}
+
+function requestNameHit(
+  tx: BankStatementTransaction,
+  project: Project,
+  partnerName: string,
+  poId?: string
+): boolean {
+  const hay = haystackOf(tx);
+  const po = (project.purchaseOrders ?? []).find((item) => item.id === poId);
+  return [partnerName, po?.partnerName, po?.bankAccountHolder]
+    .filter((value): value is string => Boolean(value && String(value).trim()))
+    .some((value) => nameHitsHaystack(hay, value));
+}
+
+function expenseAmount(expense: { preTaxAmount?: number; vatPercent?: number; tncnPercent?: number }): number {
+  const preTax = Math.max(0, Math.round(Number(expense.preTaxAmount) || 0));
+  const vat = Math.max(0, Number(expense.vatPercent) || 0);
+  const tncn = Math.max(0, Number(expense.tncnPercent) || 0);
+  return Math.round(preTax * (1 + vat / 100) * (1 - tncn / 100)) || preTax;
 }
 
 function findPoByBankPaymentCode(
@@ -443,6 +514,90 @@ export function matchBankTransaction(
         kt02EntryId: entry.id,
         label: `${project.code} · KT-02 ${entry.vendorName}`,
         reason: `Khớp khoản còn phải trả ${remaining.toLocaleString('vi-VN')} đ.`,
+      };
+    }
+  }
+
+  for (const project of outProjects) {
+    const cancelledPoIds = new Set(
+      (project.purchaseOrders ?? []).filter((po) => po.status === 'CANCELLED').map((po) => po.id)
+    );
+    for (const pr of project.paymentRequests ?? []) {
+      if (pr.status !== 'PAID' || cancelledPoIds.has(pr.poId)) continue;
+      const due = Math.round(pr.actualPaymentAmount || pr.requestedAmount || 0);
+      if (!amountClose(tx.amount, due)) continue;
+      const nameHit = requestNameHit(tx, project, pr.partnerName || '', pr.poId);
+      if (!nameHit) continue;
+      if (hinted && hinted.id !== project.id && !nameHit) continue;
+      const existingVoucher = String(pr.voucherNumber || '').trim();
+      if (existingVoucher && normalizeBankReference(existingVoucher) !== normalizeBankReference(tx.reference)) {
+        return {
+          kind: 'ALREADY_RECORDED',
+          projectId: project.id,
+          projectCode: project.code,
+          projectName: project.name,
+          paymentRequestId: pr.id,
+          label: `${project.code} · ĐNTT ${pr.requestNumber}`,
+          reason: `Khoản này đã thanh toán trên ĐNTT ${pr.partnerName} ${due.toLocaleString('vi-VN')} đ.`,
+        };
+      }
+      return {
+        kind: 'DNTT_OUT',
+        projectId: project.id,
+        projectCode: project.code,
+        projectName: project.name,
+        paymentRequestId: pr.id,
+        alreadyPaid: true,
+        label: `${project.code} · ĐNTT ${pr.requestNumber}`,
+        reason: `ĐNTT ${pr.partnerName} ${due.toLocaleString('vi-VN')} đ đã thanh toán. Gắn mã sao kê vào hồ sơ đã có.`,
+      };
+    }
+  }
+
+  for (const project of outProjects) {
+    for (const expense of project.expenses ?? []) {
+      if (expense.recordState === 'DELETED' || expense.recordState === 'TRANSFERRED_OUT') continue;
+      if (expense.approvalStatus && expense.approvalStatus !== 'Đã duyệt') continue;
+      const due = expenseAmount(expense);
+      if (!amountClose(tx.amount, due) && !amountClose(tx.amount, Math.round(Number(expense.preTaxAmount) || 0))) {
+        continue;
+      }
+      const hay = haystackOf(tx);
+      const nameHit = [expense.recipientName, expense.dntt?.recipientName, expense.description]
+        .filter((value): value is string => Boolean(value && String(value).trim()))
+        .some((value) => nameHitsHaystack(hay, value));
+      const managementHit =
+        Boolean(hinted && hinted.id === project.id) &&
+        expense.category === 'Chi phí quản lý' &&
+        (project.expenses ?? []).filter(
+          (item) =>
+            item.recordState !== 'DELETED' &&
+            item.recordState !== 'TRANSFERRED_OUT' &&
+            item.category === 'Chi phí quản lý' &&
+            amountClose(tx.amount, Math.round(Number(item.preTaxAmount) || 0))
+        ).length === 1;
+      if (!nameHit && !managementHit) continue;
+      if (hinted && hinted.id !== project.id && !nameHit) continue;
+      const existingVoucher = String(expense.companyPrepaidVoucher || '').trim();
+      if (existingVoucher && normalizeBankReference(existingVoucher) !== normalizeBankReference(tx.reference)) {
+        return {
+          kind: 'ALREADY_RECORDED',
+          projectId: project.id,
+          projectCode: project.code,
+          projectName: project.name,
+          expenseId: expense.id,
+          label: `${project.code} · ${expense.category}`,
+          reason: `Khoản ${expense.description} ${due.toLocaleString('vi-VN')} đ đã có trên sổ chi phí.`,
+        };
+      }
+      return {
+        kind: 'EXPENSE_ATTACH',
+        projectId: project.id,
+        projectCode: project.code,
+        projectName: project.name,
+        expenseId: expense.id,
+        label: `${project.code} · ${expense.category}`,
+        reason: `Khớp khoản đã khai báo ${expense.description} ${due.toLocaleString('vi-VN')} đ. Gắn mã sao kê, không ghi thêm chi phí mới.`,
       };
     }
   }

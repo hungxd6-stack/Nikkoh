@@ -295,6 +295,101 @@ test('matchBankTransaction treats a full PO transfer as one payment when DNTT wa
   assert.match(match.reason, /tổng PO/);
 });
 
+test('matchBankTransaction attaches a paid DNTT instead of creating Chi phí khác', () => {
+  const project = {
+    id: 'p-582',
+    code: 'NK-2026-582',
+    name: 'Starkitchen 11A LQS',
+    purchaseOrders: [
+      {
+        id: 'po-dha',
+        poNumber: 'THẠCH CAO - 07',
+        partnerName: 'CÔNG TY TNHH NỘI THẤT VÀ XÂY DỰNG DŨNG HÀ',
+        bankAccountHolder: 'CONG TY TNHH NOI THAT VA XAY DUNG DUNG HA',
+        status: 'COMPLETED',
+        installments: [{ id: 'i1', amount: 2711383, isPaid: true }],
+      },
+    ],
+    paymentRequests: [
+      {
+        id: 'pr-dha',
+        poId: 'po-dha',
+        requestNumber: 'DNTT-DHA',
+        status: 'PAID',
+        partnerName: 'CÔNG TY TNHH NỘI THẤT VÀ XÂY DỰNG DŨNG HÀ',
+        requestedAmount: 2711383,
+        actualPaymentAmount: 2711383,
+        voucherNumber: '',
+      },
+    ],
+    expenses: [],
+  } as unknown as Project;
+
+  const match = matchBankTransaction(
+    {
+      id: 'FTDHA|2026-11-11|2711383|OUT',
+      reference: 'FTDHA',
+      date: '2026-11-11',
+      amount: 2711383,
+      direction: 'OUT',
+      description: 'TT CTY DUNG HA thach cao STAR KITCHEN LY QUOC SU',
+      counterpartyName: 'CONG TY TNHH NOI THAT VA XAY DUNG DUNG HA',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '1903',
+      source: 'STATEMENT',
+    },
+    [project]
+  );
+
+  assert.equal(match.kind, 'DNTT_OUT');
+  assert.equal(match.paymentRequestId, 'pr-dha');
+  assert.equal(match.alreadyPaid, true);
+});
+
+test('matchBankTransaction attaches a declared management expense instead of creating a duplicate', () => {
+  const project = {
+    id: 'p-582',
+    code: 'NK-2026-582',
+    name: 'Starkitchen 11A LQS',
+    purchaseOrders: [],
+    paymentRequests: [],
+    expenses: [
+      {
+        id: 'exp-mgmt',
+        category: 'Chi phí quản lý',
+        description: 'Chi phí quản lý',
+        preTaxAmount: 40000000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        recipientName: 'Trần Tăng Cường',
+        date: '2026-12-03',
+      },
+    ],
+  } as unknown as Project;
+
+  const match = matchBankTransaction(
+    {
+      id: 'FTTTC|2026-12-04|40000000|OUT',
+      reference: 'FTTTC',
+      date: '2026-12-04',
+      amount: 40000000,
+      direction: 'OUT',
+      description: 'TT THEO HD TU VAN GIAM SAT STAR KITCHEN LY QUOC SU',
+      counterpartyName: 'TRAN TANG CUONG',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '1903',
+      source: 'STATEMENT',
+    },
+    [project]
+  );
+
+  assert.equal(match.kind, 'EXPENSE_ATTACH');
+  assert.equal(match.expenseId, 'exp-mgmt');
+});
+
 test('saveBankTxInbox frees rebuildable cache and retries after localStorage quota error', () => {
   const store = new Map<string, string>();
   let failNextInboxWrite = true;

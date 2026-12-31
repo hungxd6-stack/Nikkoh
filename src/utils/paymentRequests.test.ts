@@ -1022,4 +1022,43 @@ test('settlement follow-up DNTT appends installment 2 without absorbing the draf
   assert.equal(created.paymentRequest?.requestedAmount, 40_000_000);
 });
 
+test('confirmPaymentRequestPaid attaches a bank voucher when the DNTT is already paid', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Purchasing');
+  const acct = mkUser('u-kt', 'ACCOUNTANT', 'Nguyễn Kế Toán');
+  const project = normalizeLegacyProject(mkProject([mkPo()]));
+  const req = project.paymentRequests![0];
+  const paidProject: Project = {
+    ...project,
+    paymentRequests: (project.paymentRequests ?? []).map((item) =>
+      item.id === req.id
+        ? { ...item, status: 'PAID', actualPaymentAmount: item.requestedAmount, paidDate: '2026-11-11', voucherNumber: '' }
+        : item
+    ),
+    purchaseOrders: (project.purchaseOrders ?? []).map((po) => ({
+      ...po,
+      installments: po.installments.map((inst, index) =>
+        index === 0 ? { ...inst, isPaid: true, paidDate: '2026-11-11', voucherNumber: '' } : inst
+      ),
+    })),
+  };
+
+  const attached = confirmPaymentRequestPaid(
+    paidProject,
+    acct,
+    req.id,
+    {
+      paidAmount: req.requestedAmount,
+      paidDate: '2026-11-11',
+      voucherNumber: 'FTDHA',
+      fromBankReceipt: true,
+    },
+    '2026-11-11T10:00:00.000Z'
+  );
+
+  assert.equal(attached.ok, true);
+  assert.equal(attached.paidRequest?.voucherNumber, 'FTDHA');
+  assert.equal(attached.project?.purchaseOrders?.[0].installments[0].voucherNumber, 'FTDHA');
+  assert.equal(attached.project?.paymentRequests?.find((item) => item.id === req.id)?.status, 'PAID');
+});
+
 

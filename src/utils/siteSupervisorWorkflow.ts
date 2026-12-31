@@ -578,6 +578,45 @@ export function getDisbursedOpenAdvancesForUser(
   });
 }
 
+export function resolveSiteAdvancePettySpent(
+  advance: Pick<SiteAdvanceRequest, 'manualSpentAmount' | 'expenseItems'>
+): number {
+  const items = Array.isArray(advance.expenseItems) ? advance.expenseItems : [];
+  if (items.length > 0) {
+    return items.reduce(
+      (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
+      0
+    );
+  }
+  return Math.max(0, Math.round(Number(advance.manualSpentAmount) || 0));
+}
+
+function receiptStem(value?: string): string {
+  return String(value || '')
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.[a-z0-9]+$/i, '')
+    .toLowerCase()
+    .trim() || '';
+}
+
+export function listUnmatchedSettlementAttachments(
+  advance: Pick<SiteAdvanceRequest, 'expenseItems' | 'settlementAttachments'>
+): SiteAdvanceAttachment[] {
+  const items = advance.expenseItems ?? [];
+  return (advance.settlementAttachments ?? []).filter((attachment) => {
+    const url = String(attachment.url || '').trim();
+    const stem = receiptStem(attachment.name);
+    return !items.some((item) => {
+      const itemUrl = String(item.receiptUrl || '').trim();
+      const itemStem = receiptStem(item.receiptName);
+      if (url && itemUrl && url === itemUrl) return true;
+      if (stem && itemStem && (itemStem.includes(stem) || stem.includes(itemStem))) return true;
+      return false;
+    });
+  });
+}
+
 export function computeAdvanceReconciliation(
   advance: SiteAdvanceRequest,
   project: Project
@@ -588,7 +627,7 @@ export function computeAdvanceReconciliation(
     (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
     0
   );
-  const manualSpentAmount = expenseItemsTotal;
+  const manualSpentAmount = resolveSiteAdvancePettySpent(advance);
 
   const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
   const validAdvanceIds = new Set(
@@ -1637,7 +1676,13 @@ export function submitSiteAdvanceSettlement(
     (sum, item) => sum + item.amount,
     0
   );
-  const manualSpentAmount = computedItemsSum;
+  const hasExpenseItems = Array.isArray(normalizedExpenseItems) && normalizedExpenseItems.length > 0;
+  const manualSpentAmount = hasExpenseItems
+    ? computedItemsSum
+    : Math.max(
+        0,
+        Math.round(Number(payload.manualSpentAmount) || Number(existing.manualSpentAmount) || 0)
+      );
   const nextAttachments = payload.attachments ?? [];
   const hasAnyRowReceipt = (normalizedExpenseItems ?? []).some((row) => Boolean(row.receiptUrl));
   const nextCandidate: SiteAdvanceRequest = {

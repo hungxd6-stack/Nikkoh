@@ -49,7 +49,11 @@ import {
   DnttPoLimitEvaluation,
   evaluateDnttPoLimit,
 } from '../../utils/documentApprovals';
-import { DisburseSiteAdvancePayload } from '../../utils/siteSupervisorWorkflow';
+import {
+  DisburseSiteAdvancePayload,
+  listUnmatchedSettlementAttachments,
+  resolveSiteAdvancePettySpent,
+} from '../../utils/siteSupervisorWorkflow';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { ProjectBankReceiptDropzone } from '../bank-receipt-import/ProjectBankReceiptDropzone';
 
@@ -375,9 +379,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
           ...(adv.requestAttachments ?? []),
           ...(adv.settlementAttachments ?? []),
         ].map((a) => ({ name: a.name, url: a.url }));
-        const spent =
-          (adv.manualSpentAmount || 0) +
-          (adv.expenseItems ?? []).reduce((s, it) => s + (Number(it.amount) || 0), 0);
+        const spent = resolveSiteAdvancePettySpent(adv);
         list.push({
           kind: 'SITE_ADVANCE',
           id: `adv-${adv.id}`,
@@ -1728,9 +1730,9 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
             ) : (
               filteredSiteAdvances.map((adv) => {
                 const disbursed = adv.disbursedAmount || adv.requestedAmount;
-                const reportedSpent =
-                  (adv.manualSpentAmount || 0) +
-                  (adv.expenseItems ?? []).reduce((s, it) => s + (Number(it.amount) || 0), 0);
+                const reportedSpent = resolveSiteAdvancePettySpent(adv);
+                const expenseLines = adv.expenseItems ?? [];
+                const unmatchedFiles = listUnmatchedSettlementAttachments(adv);
                 const rawInput =
                   advanceFinalSpentMap[adv.id] !== undefined
                     ? advanceFinalSpentMap[adv.id]
@@ -1778,7 +1780,7 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                           Đã tạm ứng: <strong className="text-slate-900">{formatVND(disbursed)}</strong>
                         </p>
                         <p className="text-slate-500">
-                          Giám sát kê chi: <strong className="text-slate-900">{formatVND(reportedSpent)}</strong>
+                          Bảng kê đã nộp: <strong className="text-slate-900">{formatVND(reportedSpent)}</strong>
                         </p>
                         <p
                           className={`font-bold ${
@@ -1803,6 +1805,55 @@ export const AccountantUnifiedLedger: React.FC<AccountantUnifiedLedgerProps> = (
                         </p>
                       </div>
                     </div>
+
+                    {expenseLines.length > 0 && (
+                      <div className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+                        {expenseLines.map((line) => (
+                          <div key={line.id} className="px-3 py-2 flex items-start justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">{line.description || 'Khoản chi lẻ'}</p>
+                              <p className="text-slate-500 tabular-nums">{formatDateVN(line.date)}</p>
+                              {line.receiptUrl ? (
+                                <a
+                                  href={line.receiptUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 mt-0.5 text-[11px] font-semibold text-blue-700 hover:underline"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>{line.receiptName || 'Xem chứng từ'}</span>
+                                </a>
+                              ) : (
+                                <p className="mt-0.5 text-[11px] font-semibold text-amber-700">Chưa có chứng từ</p>
+                              )}
+                            </div>
+                            <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                              {formatVND(line.amount)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {unmatchedFiles.length > 0 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <p className="font-bold">File đã upload nhưng chưa có dòng chi</p>
+                        <div className="mt-1 flex flex-wrap gap-2">
+                          {unmatchedFiles.map((file) => (
+                            <a
+                              key={file.id}
+                              href={file.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+                            >
+                              <FileText className="w-3 h-3" />
+                              <span>{file.name}</span>
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     {canAccountantAct && adv.status === 'SETTLEMENT_SUBMITTED' && (
                       <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-end justify-between gap-3">

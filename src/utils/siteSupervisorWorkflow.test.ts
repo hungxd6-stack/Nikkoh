@@ -23,6 +23,8 @@ import { syncPurchaseOrderToKt02, upsertPurchaseOrder } from './purchaseOrders';
 import { normalizeLegacyProject } from './questBoard';
 import {
   accountantDisburseSiteAdvance,
+  listUnmatchedSettlementAttachments,
+  resolveSiteAdvancePettySpent,
   computeAdvanceReconciliation,
   createFieldPoProposal,
   createSiteAdvanceRequest,
@@ -874,5 +876,52 @@ test('Auto-syncs existing construction advance ("Tạm ứng chi phí thi công"
   const recAfterRedirect = computeAdvanceReconciliation(synced[0], projAfterRedirect);
   assert.equal(recAfterRedirect.linkedPoSpent, 0);
   assert.equal(recAfterRedirect.difference, 20_000_000);
+});
+
+test('resolveSiteAdvancePettySpent counts expense lines once and keeps unmatched receipts visible', () => {
+  const spent = resolveSiteAdvancePettySpent({
+    manualSpentAmount: 500_000,
+    expenseItems: [
+      {
+        id: 'line-1',
+        date: '2026-11-28',
+        description: 'Taxi',
+        amount: 500_000,
+        receiptUrl: 'https://cdn.example/taxi.jpg',
+      },
+    ],
+  });
+  assert.equal(spent, 500_000);
+
+  const unmatched = listUnmatchedSettlementAttachments({
+    expenseItems: [
+      {
+        id: 'line-1',
+        date: '2026-11-28',
+        description: 'Taxi',
+        amount: 500_000,
+        receiptUrl: 'https://cdn.example/reupload-taxi.jpg',
+        receiptName: '1797270823037_taxi.jpg',
+      },
+    ],
+    settlementAttachments: [
+      {
+        id: 'att-1',
+        name: 'mb.jpg',
+        url: 'https://cdn.example/mb.jpg',
+        uploadedAt: '2026-12-14T17:33:57.318Z',
+        uploadedByName: 'PM',
+      },
+      {
+        id: 'att-2',
+        name: 'taxi.png',
+        url: 'https://cdn.example/taxi.jpg',
+        uploadedAt: '2026-12-14T17:53:43.900Z',
+        uploadedByName: 'PM',
+      },
+    ],
+  });
+  assert.equal(unmatched.length, 1);
+  assert.equal(unmatched[0].name, 'mb.jpg');
 });
 

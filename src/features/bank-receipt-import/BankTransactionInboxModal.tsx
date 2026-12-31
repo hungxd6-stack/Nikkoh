@@ -312,6 +312,25 @@ export function BankTransactionInboxModal({
             fromBankReceipt: true,
           })
         );
+      } else if (match.kind === 'EXPENSE_ATTACH' && match.expenseId && match.projectId === draft.projectId) {
+        const project = projects.find((item) => item.id === draft.projectId);
+        const existing = project?.expenses.find((item) => item.id === match.expenseId);
+        if (!existing) {
+          setMessage('Không tìm thấy khoản chi phí đã khai báo để gắn sao kê.');
+          setBusy(false);
+          return;
+        }
+        result = asResult(
+          await onAddExpense(draft.projectId, {
+            ...existing,
+            companyPrepaidVoucher: existing.companyPrepaidVoucher || tx.reference,
+            companyPrepaidDate: existing.companyPrepaidDate || tx.date,
+            recipientName: existing.recipientName || tx.counterpartyName || undefined,
+            note: [existing.note, `${tx.reference} · ${tx.description}`].filter(Boolean).join(' · '),
+          })
+        );
+      } else if (match.kind === 'ALREADY_RECORDED') {
+        result = { ok: true };
       } else {
         const expense: ExpenseItem = {
           id: `exp-bank-${tx.reference || Date.now()}`,
@@ -542,9 +561,13 @@ export function BankTransactionInboxModal({
                       ) : (
                         <div className="text-xs text-slate-600 flex items-center px-1">
                           {match.kind === 'DNTT_OUT'
-                            ? 'Sẽ ghi sổ từ biên lai, kể cả khi ĐNTT chưa duyệt trên app'
+                            ? match.alreadyPaid
+                              ? 'ĐNTT đã thanh toán. Sẽ gắn mã sao kê vào hồ sơ đã có'
+                              : 'Sẽ ghi sổ từ biên lai, kể cả khi ĐNTT chưa duyệt trên app'
                             : match.kind === 'KT02_OUT'
                             ? 'Sẽ ghi đợt chi KT-02 từ biên lai ngân hàng'
+                            : match.kind === 'EXPENSE_ATTACH'
+                            ? 'Sẽ gắn mã sao kê vào khoản chi phí đã khai báo'
                             : 'Sẽ ghi chi phí dự án'}
                         </div>
                       )}

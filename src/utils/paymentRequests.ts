@@ -1121,7 +1121,63 @@ export function confirmPaymentRequestPaid(
     return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
   }
   if (targetReq.status === 'PAID') {
-    return { ok: false, error: 'Phiếu ĐNTT này đã được xác nhận thanh toán trước đó.' };
+    const voucherNumber = payload.voucherNumber?.trim() || '';
+    if (!payload.fromBankReceipt || !voucherNumber) {
+      return { ok: false, error: 'Phiếu ĐNTT này đã được xác nhận thanh toán trước đó.' };
+    }
+    const existingVoucher = String(targetReq.voucherNumber || '').trim();
+    if (existingVoucher && existingVoucher !== voucherNumber) {
+      return {
+        ok: true,
+        project,
+        paidRequest: targetReq,
+      };
+    }
+    const paidDate = payload.paidDate?.trim() || targetReq.paidDate || nowIso.slice(0, 10);
+    const paidRequest: PaymentRequest = {
+      ...targetReq,
+      voucherNumber,
+      paidDate: targetReq.paidDate || paidDate,
+      updatedAt: nowIso,
+    };
+    const targetPo = synced.purchaseOrders.find((p) => p.id === targetReq.poId);
+    if (!targetPo) {
+      return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) liên kết với phiếu ĐNTT.' };
+    }
+    const updatedPo: PurchaseOrder = {
+      ...targetPo,
+      installments: targetPo.installments.map((inst) =>
+        inst.id === targetReq.installmentId || inst.linkedPaymentRequestId === targetReq.id
+          ? { ...inst, voucherNumber: inst.voucherNumber || voucherNumber, paidDate: inst.paidDate || paidDate }
+          : inst
+      ),
+    };
+    const nextPosBeforeSync = synced.purchaseOrders.map((p) =>
+      p.id === updatedPo.id ? updatedPo : p
+    );
+    const nextReqsBeforeSync = synced.paymentRequests.map((r) =>
+      r.id === paidRequest.id ? paidRequest : r
+    );
+    const kt02Sync = syncPurchaseOrderToKt02(
+      updatedPo,
+      project.kt02Entries ?? [],
+      actor,
+      nowIso,
+      nextReqsBeforeSync,
+      nextPosBeforeSync
+    );
+    return {
+      ok: true,
+      project: {
+        ...project,
+        purchaseOrders: nextPosBeforeSync.map((p) =>
+          p.id === updatedPo.id ? { ...p, linkedKt02EntryId: kt02Sync.entryId } : p
+        ),
+        paymentRequests: nextReqsBeforeSync,
+        kt02Entries: kt02Sync.entries,
+      },
+      paidRequest,
+    };
   }
   const fromBankReceipt = Boolean(payload.fromBankReceipt);
   const paidAmountPreview = Math.max(0, Math.round(Number(payload.paidAmount) || 0));

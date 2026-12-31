@@ -7032,6 +7032,9 @@ export default function App() {
     }));
 
     const paidReq = res.paidRequest;
+    if (targetPr?.status === 'PAID') {
+      return { ok: true };
+    }
     const linkedPoAfter = (reconciledProj.purchaseOrders ?? []).find(
       (p) => p.id === paidReq.poId
     );
