@@ -211,7 +211,12 @@ export function BankTransactionInboxModal({
         toDate?: string;
       };
       if (!res.ok || data.ok === false) {
-        setMessage(data.error || 'Chưa lấy được sao kê từ Casso.');
+        const rawError = data.error || 'Chưa lấy được sao kê từ Casso.';
+        setMessage(
+          /429|giới hạn số lần lấy sao kê/i.test(rawError)
+            ? 'Casso đang giới hạn số lần lấy sao kê. Đợi khoảng 1 phút rồi bấm lại.'
+            : rawError
+        );
         return;
       }
       const next = mergeBankTransactions(items, data.transactions || []);

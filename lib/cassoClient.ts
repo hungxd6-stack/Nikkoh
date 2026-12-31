@@ -73,6 +73,19 @@ async function fetchJson(url: string, init?: RequestInit): Promise<{ status: num
   return { status: res.status, body };
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchCasso(url: string, init?: RequestInit): Promise<{ status: number; body: unknown }> {
+  let result = await fetchJson(url, init);
+  for (let attempt = 1; attempt <= 2 && result.status === 429; attempt++) {
+    await wait(1500 * attempt);
+    result = await fetchJson(url, init);
+  }
+  return result;
+}
+
 async function getV3AccessToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (cachedV3Token && cachedV3Token.exp - 60 > now) return cachedV3Token.token;
@@ -108,9 +121,12 @@ async function pullPagedTransactions(opts: {
   const all: BankStatementTransaction[] = [];
   for (let page = 1; page <= 20; page++) {
     const url = `${opts.urlBase}?fromDate=${opts.fromDate}&toDate=${opts.toDate}&page=${page}&pageSize=100&sort=DESC`;
-    const { status, body } = await fetchJson(url, { headers: opts.headers });
+    const { status, body } = await fetchCasso(url, { headers: opts.headers });
     if (status === 401 || status === 403) {
       throw new Error('Casso từ chối khóa API. Kiểm tra lại thông tin trên Vercel.');
+    }
+    if (status === 429) {
+      throw new Error('Casso đang giới hạn số lần lấy sao kê. Đợi khoảng 1 phút rồi bấm lại.');
     }
     if (status >= 400) {
       throw new Error(`Casso trả lỗi HTTP ${status} khi lấy sao kê.`);
@@ -208,7 +224,8 @@ export async function pullCassoTransactions(opts?: {
     note = await forceSyncAccounts(headers, v3);
   }
 
-  const accounts = await listLinkedAccounts(headers, v3);
+  const configuredAccount = env('CASSO_BANK_ACCOUNT');
+  const accounts = configuredAccount ? [configuredAccount] : [];
   const transactions = await pullPagedTransactions({ urlBase, headers, fromDate, toDate });
   return { transactions, note, accounts, fromDate, toDate };
 }
