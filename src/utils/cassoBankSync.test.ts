@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  loadBankTxInbox,
   matchBankTransaction,
   normalizeCassoPayload,
   parseStatementRows,
+  saveBankTxInbox,
 } from './cassoBankSync.ts';
 import type { Project } from '../types/nikkoh.ts';
 
@@ -291,4 +293,56 @@ test('matchBankTransaction treats a full PO transfer as one payment when DNTT wa
   assert.equal(match.kind, 'DNTT_OUT');
   assert.equal(match.paymentRequestId, 'pr-d08-1');
   assert.match(match.reason, /tổng PO/);
+});
+
+test('saveBankTxInbox frees rebuildable cache and retries after localStorage quota error', () => {
+  const store = new Map<string, string>();
+  let failNextInboxWrite = true;
+  const localStorage = {
+    get length() {
+      return store.size;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      if (key === 'nikkoh_bank_tx_inbox_v1' && failNextInboxWrite) {
+        failNextInboxWrite = false;
+        const err = new Error("Failed to execute 'setItem' on 'Storage': Setting the value of 'nikkoh_bank_tx_inbox_v1' exceeded the quota.");
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      store.set(key, value);
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+  };
+  store.set('nikkoh_auth_session', '{"ok":true}');
+  store.set('nikkoh_staff_avatar_cache', 'x'.repeat(2000));
+  (globalThis as { window?: { localStorage: typeof localStorage } }).window = { localStorage };
+
+  const saved = saveBankTxInbox([
+    {
+      id: 'FT1|2026-12-18|1000|OUT',
+      reference: 'FT1',
+      date: '2026-12-18',
+      amount: 1000,
+      direction: 'OUT',
+      description: 'TT NCC',
+      counterpartyName: 'NCC',
+      counterpartyAccount: '',
+      bankName: 'Techcombank',
+      accountNumber: '',
+      source: 'CASSO',
+    },
+  ]);
+
+  assert.equal(saved.ok, true);
+  assert.equal(store.has('nikkoh_staff_avatar_cache'), false);
+  assert.equal(store.has('nikkoh_auth_session'), true);
+  assert.equal(loadBankTxInbox().length, 1);
 });

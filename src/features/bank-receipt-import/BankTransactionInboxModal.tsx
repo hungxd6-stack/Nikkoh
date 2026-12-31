@@ -18,6 +18,10 @@ import type {
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { getClientPaymentStageLabel } from '../../utils/clientPayments';
 import {
+  CASSO_DEFAULT_LOOKBACK_DAYS,
+  defaultCassoLookbackRange,
+} from '../../utils/cassoLookback';
+import {
   loadAppliedBankTxIds,
   loadBankTxInbox,
   markBankTxApplied,
@@ -93,6 +97,9 @@ export function BankTransactionInboxModal({
   const [message, setMessage] = useState('');
   const [filter, setFilter] = useState<'ALL' | 'IN' | 'OUT' | 'OPEN'>('OPEN');
   const [drafts, setDrafts] = useState<Record<string, { projectId: string; stage: ClientPaymentStageKey | '' }>>({});
+  const defaultRange = defaultCassoLookbackRange();
+  const [fromDate, setFromDate] = useState(defaultRange.fromDate);
+  const [toDate, setToDate] = useState(defaultRange.toDate);
 
   const matches = useMemo(() => {
     const map = new Map<string, BankTransactionMatch>();
@@ -149,7 +156,8 @@ export function BankTransactionInboxModal({
       if (Array.isArray(data.webhookTransactions) && data.webhookTransactions.length > 0) {
         setItems((prev) => {
           const next = mergeBankTransactions(prev, data.webhookTransactions || []);
-          saveBankTxInbox(next);
+          const saved = saveBankTxInbox(next);
+          if (!saved.ok) setMessage(saved.error);
           return next;
         });
       }
@@ -170,17 +178,27 @@ export function BankTransactionInboxModal({
 
   const persistItems = (next: BankStatementTransaction[]) => {
     setItems(next);
-    saveBankTxInbox(next);
+    const saved = saveBankTxInbox(next);
+    if (!saved.ok) setMessage(saved.error);
+    return saved.ok;
   };
 
   const handlePull = async () => {
+    if (!fromDate || !toDate) {
+      setMessage('Chọn đủ từ ngày và đến ngày trước khi lấy sao kê.');
+      return;
+    }
+    if (fromDate > toDate) {
+      setMessage('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
       const res = await fetch('/api/bank-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forceSync: true }),
+        body: JSON.stringify({ forceSync: true, fromDate, toDate }),
       });
       const data = (await readJson(res)) as {
         ok?: boolean;
@@ -189,17 +207,23 @@ export function BankTransactionInboxModal({
         transactions?: BankStatementTransaction[];
         configured?: boolean;
         mode?: BankSyncStatus['mode'];
+        fromDate?: string;
+        toDate?: string;
       };
       if (!res.ok || data.ok === false) {
         setMessage(data.error || 'Chưa lấy được sao kê từ Casso.');
         return;
       }
       const next = mergeBankTransactions(items, data.transactions || []);
-      persistItems(next);
-      setMessage(
-        data.note ||
-          `Đã lấy ${data.transactions?.length || 0} giao dịch 14 ngày gần nhất. Kiểm tra từng dòng rồi mới ghi sổ.`
-      );
+      const saved = persistItems(next);
+      if (saved) {
+        const pulledFrom = data.fromDate || fromDate;
+        const pulledTo = data.toDate || toDate;
+        setMessage(
+          data.note ||
+            `Đã lấy ${data.transactions?.length || 0} giao dịch từ ${pulledFrom} đến ${pulledTo}. Kiểm tra từng dòng rồi mới ghi sổ.`
+        );
+      }
       await refreshStatus();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Không gọi được máy chủ đồng bộ ngân hàng.');
@@ -221,8 +245,10 @@ export function BankTransactionInboxModal({
         setMessage('Không đọc được dòng giao dịch. File cần có cột ngày và số tiền / ghi nợ / ghi có.');
         return;
       }
-      persistItems(mergeBankTransactions(items, parsed));
-      setMessage(`Đã nhập ${parsed.length} giao dịch từ file sao kê. Chưa ghi vào sổ cho đến khi xác nhận.`);
+      const saved = persistItems(mergeBankTransactions(items, parsed));
+      if (saved) {
+        setMessage(`Đã nhập ${parsed.length} giao dịch từ file sao kê. Chưa ghi vào sổ cho đến khi xác nhận.`);
+      }
     } catch {
       setMessage('Không đọc được file sao kê. Dùng file Excel hoặc CSV xuất từ Techcombank.');
     } finally {
@@ -333,7 +359,7 @@ export function BankTransactionInboxModal({
               Sao kê ngân hàng
             </div>
             <p className="text-xs text-slate-600 mt-1 leading-5">
-              Lấy giao dịch Techcombank rồi đối chiếu. Kế toán xác nhận từng dòng mới ghi vào thu chủ đầu tư, ĐNTT, KT-02 hoặc chi phí.
+              Lấy giao dịch Techcombank rồi đối chiếu. Mặc định kéo {CASSO_DEFAULT_LOOKBACK_DAYS} ngày gần nhất. Kế toán xác nhận từng dòng mới ghi vào thu chủ đầu tư, ĐNTT, KT-02 hoặc chi phí.
             </p>
           </div>
           <button
@@ -347,7 +373,25 @@ export function BankTransactionInboxModal({
         </div>
 
         <div className="px-4 py-3 border-b border-slate-100 space-y-3">
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs text-slate-600">
+              Từ ngày
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                className="mt-1 block border border-slate-300 rounded-lg px-2 py-2 text-sm bg-white"
+              />
+            </label>
+            <label className="text-xs text-slate-600">
+              Đến ngày
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                className="mt-1 block border border-slate-300 rounded-lg px-2 py-2 text-sm bg-white"
+              />
+            </label>
             <button
               type="button"
               onClick={() => void handlePull()}

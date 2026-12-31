@@ -411,6 +411,7 @@ export const VendorDossierWorkspace: React.FC<{
         ) : (
           <ZoomableDocumentViewport label={`PO ${po.poNumber}`} baseWidthPx={820} hideControls wheelZoom>
             <PurchaseOrderPdfModal
+              key={po.id}
               embedded
               project={project}
               po={po}
@@ -507,6 +508,7 @@ export const VendorDossierWorkspace: React.FC<{
             wheelZoom
           >
             <PaymentRequestPdfModal
+              key={selectedRequest.id}
               embedded
               project={project}
               paymentRequest={selectedRequest}

@@ -2,6 +2,7 @@ import {
   normalizeCassoPayload,
   type BankStatementTransaction,
 } from './cassoNormalize';
+import { resolveCassoDateRange } from '../src/utils/cassoLookback';
 
 export interface CassoStatus {
   configured: boolean;
@@ -105,7 +106,7 @@ async function pullPagedTransactions(opts: {
   toDate: string;
 }): Promise<BankStatementTransaction[]> {
   const all: BankStatementTransaction[] = [];
-  for (let page = 1; page <= 5; page++) {
+  for (let page = 1; page <= 20; page++) {
     const url = `${opts.urlBase}?fromDate=${opts.fromDate}&toDate=${opts.toDate}&page=${page}&pageSize=100&sort=DESC`;
     const { status, body } = await fetchJson(url, { headers: opts.headers });
     if (status === 401 || status === 403) {
@@ -182,17 +183,13 @@ export async function pullCassoTransactions(opts?: {
   fromDate?: string;
   toDate?: string;
   forceSync?: boolean;
-}): Promise<{ transactions: BankStatementTransaction[]; note?: string; accounts: string[] }> {
+}): Promise<{ transactions: BankStatementTransaction[]; note?: string; accounts: string[]; fromDate: string; toDate: string }> {
   const status = getCassoStatus();
   if (!status.configured) {
     throw new Error('Chưa cấu hình Casso trên máy chủ. Dùng nhập file sao kê Techcombank hoặc gắn CASSO_APP_ID/CASSO_APP_SECRET.');
   }
 
-  const today = new Date();
-  const toDate = opts?.toDate || today.toISOString().slice(0, 10);
-  const from = new Date(today);
-  from.setDate(from.getDate() - 14);
-  const fromDate = opts?.fromDate || from.toISOString().slice(0, 10);
+  const { fromDate, toDate } = resolveCassoDateRange(opts);
 
   let headers: Record<string, string>;
   let urlBase: string;
@@ -213,5 +210,5 @@ export async function pullCassoTransactions(opts?: {
 
   const accounts = await listLinkedAccounts(headers, v3);
   const transactions = await pullPagedTransactions({ urlBase, headers, fromDate, toDate });
-  return { transactions, note, accounts };
+  return { transactions, note, accounts, fromDate, toDate };
 }

@@ -481,10 +481,94 @@ export function loadAppliedBankTxIds(): string[] {
   }
 }
 
+const BANK_INBOX_SAVE_ERROR =
+  'Bộ nhớ tạm trên trình duyệt đã đầy nên chưa lưu được sao kê. Danh sách vẫn xem được trong phiên này.';
+
+const REBUILDABLE_CACHE_KEYS = new Set([
+  'nikkoh_staff_avatar_cache',
+  'nikkoh_staff_signature_cache',
+  'nikkoh_staff_bank_cache',
+  'nikkoh_partner_knowledge_base_v1',
+  'nikkoh_silent_client_templates_v1',
+  'nikkoh_silent_client_templates',
+  'nikkoh_contract_templates',
+]);
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String(err.name) : '';
+  const message = 'message' in err ? String(err.message) : '';
+  return name === 'QuotaExceededError' || /exceeded the quota/i.test(message);
+}
+
+function listLocalStorageKeys(): string[] {
+  const keys: string[] = [];
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i);
+    if (key) keys.push(key);
+  }
+  return keys;
+}
+
+function freeRebuildableLocalStorage(): void {
+  for (const key of listLocalStorageKeys()) {
+    if (key === 'nikkoh_auth_session' || key === INBOX_STORAGE_KEY || key === APPLIED_STORAGE_KEY) {
+      continue;
+    }
+    const raw = window.localStorage.getItem(key) || '';
+    const rebuildable =
+      REBUILDABLE_CACHE_KEYS.has(key) ||
+      key.startsWith('nikkoh_draft_') ||
+      key.startsWith('nikkoh_dntt_free_edit_') ||
+      key.startsWith('nikkoh_po_contract_free_edit_') ||
+      key.startsWith('nikkoh_po_custom_labels_') ||
+      key.startsWith('nikkoh_dntt_custom_labels_');
+    const bulkyVault =
+      (key.startsWith('nikkoh_po_doc_vault_') ||
+        key.startsWith('nikkoh_contract_doc_vault_') ||
+        key.startsWith('nikkoh_bank_receipt_ledger_')) &&
+      (raw.length > 40_000 || /data:(image|application)\//.test(raw) || raw.includes('originalFileBase64'));
+    if (rebuildable || bulkyVault) window.localStorage.removeItem(key);
+  }
+}
+
+function slimBankTxInbox(items: BankStatementTransaction[]): BankStatementTransaction[] {
+  return items.slice(0, 800).map((tx) => ({
+    id: tx.id,
+    reference: tx.reference,
+    date: tx.date,
+    amount: tx.amount,
+    direction: tx.direction,
+    description: tx.description,
+    counterpartyName: tx.counterpartyName,
+    counterpartyAccount: tx.counterpartyAccount,
+    bankName: tx.bankName,
+    accountNumber: tx.accountNumber,
+    ...(typeof tx.balance === 'number' ? { balance: tx.balance } : {}),
+    source: tx.source,
+  }));
+}
+
+function writeLocalStorage(key: string, value: string): boolean {
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    if (!isQuotaExceededError(err)) return false;
+  }
+  try {
+    freeRebuildableLocalStorage();
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function markBankTxApplied(txId: string): void {
   if (typeof window === 'undefined') return;
   const next = Array.from(new Set([...loadAppliedBankTxIds(), txId]));
-  window.localStorage.setItem(APPLIED_STORAGE_KEY, JSON.stringify(next));
+  writeLocalStorage(APPLIED_STORAGE_KEY, JSON.stringify(next));
 }
 
 export function loadBankTxInbox(): BankStatementTransaction[] {
@@ -498,9 +582,14 @@ export function loadBankTxInbox(): BankStatementTransaction[] {
   }
 }
 
-export function saveBankTxInbox(items: BankStatementTransaction[]): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(INBOX_STORAGE_KEY, JSON.stringify(items.slice(0, 400)));
+export function saveBankTxInbox(
+  items: BankStatementTransaction[]
+): { ok: true } | { ok: false; error: string } {
+  if (typeof window === 'undefined') return { ok: true };
+  const slim = slimBankTxInbox(items);
+  if (writeLocalStorage(INBOX_STORAGE_KEY, JSON.stringify(slim))) return { ok: true };
+  if (writeLocalStorage(INBOX_STORAGE_KEY, JSON.stringify(slim.slice(0, 80)))) return { ok: true };
+  return { ok: false, error: BANK_INBOX_SAVE_ERROR };
 }
 
 export function mergeBankTransactions(

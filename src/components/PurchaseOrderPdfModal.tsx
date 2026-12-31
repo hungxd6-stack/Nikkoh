@@ -106,6 +106,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+  useEffect(() => {
+    setApprovalFeedback(null);
+  }, [po.id]);
 
   const isPoSettled = isPoSettledOrCancelled(po, project.paymentRequests ?? []);
   const isPoFullyPaid = isPoSettled && po.status !== 'CANCELLED';

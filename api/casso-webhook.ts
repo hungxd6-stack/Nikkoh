@@ -285,7 +285,7 @@ async function pullPagedTransactions(opts: {
   toDate: string;
 }): Promise<BankStatementTransaction[]> {
   const all: BankStatementTransaction[] = [];
-  for (let page = 1; page <= 5; page++) {
+  for (let page = 1; page <= 20; page++) {
     const url = `${opts.urlBase}?fromDate=${opts.fromDate}&toDate=${opts.toDate}&page=${page}&pageSize=100&sort=DESC`;
     const { status, body } = await fetchJson(url, { headers: opts.headers });
     if (status === 401 || status === 403) {
@@ -358,21 +358,42 @@ async function forceSyncAccounts(headers: Record<string, string>, v3: boolean): 
   return notes[0];
 }
 
+function resolveCassoDateRange(opts?: {
+  fromDate?: string;
+  toDate?: string;
+}): { fromDate: string; toDate: string } {
+  const today = new Date();
+  const fallbackTo = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const toDate = /^\d{4}-\d{2}-\d{2}$/.test(opts?.toDate || '') ? String(opts?.toDate) : fallbackTo;
+  const shift = (isoDate: string, days: number) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+    if (!match) return isoDate;
+    const next = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    next.setUTCDate(next.getUTCDate() + days);
+    return next.toISOString().slice(0, 10);
+  };
+  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(opts?.fromDate || '') ? String(opts?.fromDate) : shift(toDate, -90);
+  if (fromDate > toDate) {
+    throw new Error('Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.');
+  }
+  const days = Math.round((Date.parse(`${toDate}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86_400_000);
+  if (days > 180) {
+    throw new Error('Mỗi lần chỉ lấy được tối đa 180 ngày sao kê.');
+  }
+  return { fromDate, toDate };
+}
+
 export async function pullCassoTransactions(opts?: {
   fromDate?: string;
   toDate?: string;
   forceSync?: boolean;
-}): Promise<{ transactions: BankStatementTransaction[]; note?: string; accounts: string[] }> {
+}): Promise<{ transactions: BankStatementTransaction[]; note?: string; accounts: string[]; fromDate: string; toDate: string }> {
   const status = getCassoStatus();
   if (!status.configured) {
     throw new Error('Chưa cấu hình Casso trên máy chủ. Dùng nhập file sao kê Techcombank hoặc gắn CASSO_APP_ID/CASSO_APP_SECRET.');
   }
 
-  const today = new Date();
-  const toDate = opts?.toDate || today.toISOString().slice(0, 10);
-  const from = new Date(today);
-  from.setDate(from.getDate() - 14);
-  const fromDate = opts?.fromDate || from.toISOString().slice(0, 10);
+  const { fromDate, toDate } = resolveCassoDateRange(opts);
 
   let headers: Record<string, string>;
   let urlBase: string;
@@ -393,7 +414,7 @@ export async function pullCassoTransactions(opts?: {
 
   const accounts = await listLinkedAccounts(headers, v3);
   const transactions = await pullPagedTransactions({ urlBase, headers, fromDate, toDate });
-  return { transactions, note, accounts };
+  return { transactions, note, accounts, fromDate, toDate };
 }
 
 

@@ -44,7 +44,7 @@ import {
   resolveLaborTncnRateForPo,
   resolvePoBankCode,
 } from '../utils/purchaseOrders';
-import { resolveDnttDisbursementLabel } from '../utils/poAddendumWorkflow';
+import { isPoSettledOrCancelled, resolveDnttDisbursementLabel } from '../utils/poAddendumWorkflow';
 import { COMPANY_LEGAL_NAME } from '../utils/companyInfo';
 import {
   calculateLockedPoTaxBreakdown,
@@ -486,6 +486,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const [inlineDirty, setInlineDirty] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setCreatedRemainderReq(null);
+  }, [paymentRequest.id]);
   const [createdRemainderReq, setCreatedRemainderReq] = useState<PaymentRequest | null>(
     null
   );
@@ -911,7 +916,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     ]
   );
 
+  const poFullySettled = Boolean(
+    linkedPoForLock &&
+      linkedPoForLock.status !== 'CANCELLED' &&
+      isPoSettledOrCancelled(linkedPoForLock, project.paymentRequests ?? [])
+  );
   const canEditFinalSettlement =
+    !poFullySettled &&
     (!isPaid || isPostPayAdjUnlocked) &&
     !isUnsavedDraft &&
     (settlementBreakdown.isFinalStage || isFirstInstallmentView) &&
